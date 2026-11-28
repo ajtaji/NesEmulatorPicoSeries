@@ -360,7 +360,7 @@ ProcedureNaked NesShowRecWriteback(rec.i)
     cache 0x19, 48(a0)
     cache 0x19, 64(a0)
     cache 0x19, 80(a0)
-    ld t0, #NES_B_OAM(a0)            ; the snapshot: NesOamBase + index x 256
+    lbu t0, #NES_B_OAM(a0)           ; the snapshot: NesOamBase + index x 256 (the index is a byte)
     dsll t0, t0, 8
     la t1, global_nesoambase
     ld t1, 0(t1)
@@ -662,7 +662,7 @@ Declare NesShowPollE(wait.i, early.i)
 ;   If NesShowFreeCur = 0 : NesShowAcquire() : EndIf        ; the set's first write: its last frame drawn (N.62)
 ;   t0 = Count : idx = (rec - NesBandBase) / 96
 ;   f = NesShowRecFence(idx) : If f And LpmRspqFenceDone(f) = 0 : LpmRspqWait(f) : NesShowStat(3) + 1 : EndIf
-;   reads = PPUMASK bit 3 of the record And it is not a split line's (+56 = 0)   ; the job reads the image (N.66)
+;   reads = PPUMASK bit 3 of the record And it is not a split line's (+41 = 0)   ; the job reads the image (N.66)
 ;   NesNtLogBand(rec, reads) : NesShowRecWriteback(rec)
 ;   t = (Count - t0) & $FFFFFFFF : NesShowStat(9) + t : NesShowStat(10) + 1 : NesShowStat(11) = max
 ;   If NesShowSetupP <> p : NesShowSetupCmd(p) : EndIf
@@ -733,7 +733,7 @@ nsb_free:
     sd t1, 24(t0)                    ; NesShowStat(3): waits
 nsb_rec_free:
     ld t0, 24(s0)                    ; +24: PPUCTRL | PPUMASK << 8 | ...
-    lw t1, 56(s0)                    ; +56: a split line's segment count (0 for a band)
+    lbu t1, #NES_B_SEGN(s0)          ; +41: a split line's segment count (0 for a band)
     andi t0, t0, 0x800               ; PPUMASK bit 3: the background layer, the only reader of the name tables
     sltu s4, zero, t0
     beqz t1, nsb_reads

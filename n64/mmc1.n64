@@ -137,9 +137,10 @@ mmc1_chr_slot:
     sll t0, s3, 10
     la a0, global_nesmappattern
     addu a0, a0, t0
-    la a1, global_decoded
+    la a1, global_nesdecodedbase
+    ld a1, 0(a1)                     ; the decoded table in use (chrpairs.n64)
     sll t0, s6, 10
-    addu a1, a1, t0
+    daddu a1, a1, t0
     jal mapcopy
     addiu a2, zero, 1024
     sd s6, 0(s1)

@@ -9,13 +9,24 @@ ProcedureNaked MapperWrite(addr.i,value.i,stamp.i)
 EndProcedure
 
 
+; MapperPrg(slot, bank) - 8 KB slot 0-3 shows PRG bank `bank`: the slot's bias (NesMmc3Bias, the hot core's pointer) and
+; MapPrgSlots. The bank number is wrapped to the ROM by AND (banks - 1) WHEN THE PRG IS A POWER OF TWO (the board's
+; address lines); a PRG that is not one (Action 52: 1.5 MB = 192 banks, three 512 KB chips) is published as the module
+; computed it, since banks - 1 = 191 lacks bit 6 and would fold chip 1 onto chip 0 (the one such board, 228, keeps its
+; numbers below 192 itself).
 ProcedureNaked MapperPrg(slot.i,bank.i)
   ASM
     la t0, global_mapprgbytes
     ld t1, 0(t0)
-    dsrl t1, t1, 13
+    dsrl t1, t1, 13                 ; the 8 KB banks
     addiu t1, t1, -1
-    and a1, a1, t1
+    and t2, t1, a1                  ; (bank & (banks - 1): the wrap, if a power of two)
+    daddiu t3, t1, 1
+    and t3, t3, t1                  ; banks & (banks - 1) = 0 for a power of two
+    bnez t3, mmc3_prg_nomask
+    nop
+    move a1, t2
+mmc3_prg_nomask:
     sll t1, a0, 3
     la t0, global_mapprgslots
     daddu t0, t0, t1
@@ -62,8 +73,8 @@ ProcedureNaked MapperChr(slot.i,bank.i)
     daddu t0, t0, a2
     ld t2, 0(t0)
     andi a2, a0, 3
-    sll a2, a2, 3
-    ori t3, zero, 255
+    sll a2, a2, 4                 ; the slot's HALFWORD lane of its table's tag (bank numbers reach 511: step 5)
+    ori t3, zero, 0xFFFF
     dsllv t3, t3, a2
     nor t3, t3, zero
     and t2, t2, t3
@@ -88,7 +99,8 @@ ProcedureNaked MapperChr(slot.i,bank.i)
     sd t0, 0(t3)
     la t3, global_nesmmc3patternbias
     daddu t3, t3, t1
-    la t0, global_decoded
+    la t0, global_nesdecodedbase
+    ld t0, 0(t0)                     ; the decoded table in use (chrpairs.n64: the arenas by base pointers)
     daddu t0, t0, t2
     jr ra
     sd t0, 0(t3)
@@ -119,7 +131,8 @@ mmc3_chr_ram:
     ld t2, 16(sp)
     ld ra, 0(sp)
     la a0, global_nesmappattern
-    la a1, global_decoded
+    la a1, global_nesdecodedbase
+    ld a1, 0(a1)                     ; the decoded table in use
     daddu a0, a0, t3
     daddu a1, a1, t2
     addiu a2, zero, 1024
@@ -266,7 +279,8 @@ ProcedureNaked MapperChrWrite(addr.i,value.i)
     andi t0, t0, 0x3F0
     sll t1, t1, 1
     or a7, t0, t1
-    la t2, global_decoded
+    la t2, global_nesdecodedbase
+    ld t2, 0(t2)                     ; the decoded table in use
     daddu t2, t2, a5
     daddu t2, t2, a7
     sh a6, 0(t2)

@@ -14,7 +14,8 @@
 ;      NesChrMask (one byte a tile: bit r = row r has a pixel other than 0), Rgb64 (512 colours), the CI4 pairs
 ;      (NesChrPairBase), the TLUT blocks the words name (32 x 256 B), the TLUT blocks this program writes, the frame
 ;      command area (4,096 doublewords, then 16 bytes of status). All 8-byte aligned (the CPU checks).
-;    NES_RSP_BAND (129), at every band record: RspqArg 0 the record (96 B), 1 its OAM snapshot (256 B), 2 the
+;    NES_RSP_BAND (129), at every band record: RspqArg 0 the record (96 B; +48 the eight 1 KB CHR bank numbers as
+;      HALFWORDS, +41 a split line's segment count, +44 its first entry - nes.n64's layout), 1 its OAM snapshot (256 B), 2 the
 ;      band's index in the frame | its frame set << 8. Index 0 starts a frame: the words go from the area's start, and
 ;      the RDP's state is taken as unknown (every sync owed, no pair resident) - as the twin does. WITH RECORD 0 IT IS
 ;      THE HAND STEP (design note N.62; NesRspHand, segment 6): RspqArg 1 the set's area, 2 the set | 256 for the
@@ -74,7 +75,7 @@
 ;  write pointer and its half's end - carried from A to B in nb_bs (nb_enter / nb_leave), the caller's s0-s7 kept
 ;  in nb_sv, as lpm_mixer.n64rsp keeps them; sp is never touched; ra kept in nb_ra. The background layer uses
 ;  s0 and s2-s5 for its own (nb_bs holds the band's; they are loaded again after it). VECTOR REGISTERS: VCO is
-;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (byte x 256 a lane), loaded in A and
+;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, at, v0.
 ;    nbsend  the half being filled out (what fits under the area's end), the other half next. CLOBBERS nbw's.
@@ -111,6 +112,7 @@ Global nb_ra.l, nb_rabg.l, nb_raspr.l, nb_rapair.l, nb_rafl.l, nb_raroom.l, nb_r
 Global Dim nb_sv.l[8]
 Global Dim nb_bs.l[8]                   ; the band's s0-s7 from NesRspBandA to NesRspBandB
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
+Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
 ; THE HAND-OVER (N.62): the band's frame set (0 / 1, RspqArg 2 bit 8), each set's attached flag (bit = set), its
 ; words written and handed (bytes from the area's start)
 Global nb_set.l, nb_att.l
@@ -152,7 +154,8 @@ nba_band:
     addiu v0, zero, 255
     addu t0, zero, zero                      ; the bank slot, 0-7
 nb_mk:
-    lbu t1, global_rspq_scratch+48(t0)       ; its 1 KB bank number
+    sll t1, t0, 1
+    lhu t1, global_rspq_scratch+48(t1)       ; its 1 KB bank number (a halfword: 0-511)
     sll t1, t1, 6                            ; 64 tiles a bank, a byte each
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
@@ -311,7 +314,7 @@ nb_nf:
     ; ---- the vector constants: VCO 0, $v16 the bank numbers, $v20 lane 0 = 8 / lane 1 = 1, $v21 = 0 ----
     ctc2 zero, $0
     addiu t0, zero, global_rspq_scratch+48
-    lpv $v16[0], 0(t0)                       ; bank slot b in lane b, x 256
+    lqv $v16[0], 0(t0)                       ; bank slot b in lane b (the record's eight halfwords, 16-byte aligned)
     vxor $v21, $v21, $v21
     addiu t0, zero, 8
     mtc2 t0, $v20[0]
@@ -610,7 +613,7 @@ Procedure NesRspBandB()
     nop
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
     addiu t0, zero, global_rspq_scratch+48
-    lpv $v16[0], 0(t0)
+    lqv $v16[0], 0(t0)
     ; ---- the three layers ----
     andi t0, s3, 16
     beq t0, zero, nb_ph0
@@ -618,7 +621,7 @@ Procedure NesRspBandB()
     jal nbspr
     addiu a0, zero, 1                        ; (delay slot) phase 0: the behind-background sprites
 nb_ph0:
-    lw t0, global_rspq_scratch+56(zero)      ; a split line's record (N.60): its segments next (segment 6), then
+    lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments next (segment 6), then
     beq t0, zero, nb_ph0b                    ; the front sprites and the end (segments 7, 6)
     addiu t0, zero, 6                        ; (#NES_RSP_SEG_S)
     sw t0, global_rspq_scratch+1012(zero)
@@ -1094,7 +1097,8 @@ EndProcedure
 ; xlo = 8 k0 (8 when k0 = 0 and PPUMASK bit 1 is clear), xhi = 8 k1 - the twin's NesTwinBand, split records. A segment
 ; whose banks are not those in force takes them (the empty-row bytes, $v16, the pair table: nbs_banks); after the last
 ; the record's are put back for the front sprites. The rectangles are written after each segment. Then segment 7.
-; SCRATCH used here: 960 the record's banks (8), 968 the segments left, 972 the next entry's address.
+; SCRATCH used here: 968 the segments left, 972 the next entry's address; the record's banks (16 bytes: eight halfwords)
+; are kept in the DMEM globals nb_kbk (an entry's 104 bytes at 864 reach 967).
 ; REGISTERS in the strip: as nbbg's (segment 2), with s1 = xhi.
 Procedure NesRspBandS()
   ASM
@@ -1104,15 +1108,19 @@ Procedure NesRspBandS()
     ctc2 zero, $0
     vxor $v21, $v21, $v21
     addiu t0, zero, global_rspq_scratch+48
-    lpv $v16[0], 0(t0)
-    lw t0, global_rspq_scratch+48(zero)      ; the record's banks kept
-    sw t0, global_rspq_scratch+960(zero)
+    lqv $v16[0], 0(t0)
+    lw t0, global_rspq_scratch+48(zero)      ; the record's banks kept (eight halfwords)
+    sw t0, global_nb_kbk+0(zero)
     lw t0, global_rspq_scratch+52(zero)
-    sw t0, global_rspq_scratch+964(zero)
+    sw t0, global_nb_kbk+4(zero)
     lw t0, global_rspq_scratch+56(zero)
-    sw t0, global_rspq_scratch+968(zero)     ; the segments
+    sw t0, global_nb_kbk+8(zero)
     lw t0, global_rspq_scratch+60(zero)
-    sw t0, global_rspq_scratch+972(zero)     ; the first entry
+    sw t0, global_nb_kbk+12(zero)
+    lbu t0, global_rspq_scratch+41(zero)
+    sw t0, global_rspq_scratch+968(zero)     ; the segments (the record's +41)
+    lw t0, global_rspq_scratch+44(zero)
+    sw t0, global_rspq_scratch+972(zero)     ; the first entry (the record's +44)
     jal nbdesc
     addu a0, zero, zero                      ; (delay slot) tiles 0-3: the background's palettes
     sll s2, s0, 2                            ; L << 2 (the line, for every segment)
@@ -1125,24 +1133,32 @@ nbs_seg:
     beq t0, zero, nbs_done
     addiu t0, t0, -1                         ; (delay slot)
     sw t0, global_rspq_scratch+968(zero)
-    addiu k0, zero, global_rspq_scratch+864  ; the entry's 96 bytes
+    addiu k0, zero, global_rspq_scratch+864  ; the entry's 104 bytes (to 967: the words at 968 / 972 are kept)
     lw k1, global_rspq_scratch+972(zero)
     jal nbdi
-    addiu v0, zero, 95
+    addiu v0, zero, 103
     lw t0, global_rspq_scratch+972(zero)
-    addiu t0, t0, 96
+    addiu t0, t0, 104                        ; (#NES_SEG_BYTES)
     sw t0, global_rspq_scratch+972(zero)
-    lw t0, global_rspq_scratch+952(zero)     ; its banks those in force?
+    lw t0, global_rspq_scratch+952(zero)     ; its banks (eight halfwords at the entry's +88) those in force?
+    lw t2, global_rspq_scratch+956(zero)
+    lw t8, global_rspq_scratch+960(zero)
+    lw t9, global_rspq_scratch+964(zero)
     lw t1, global_rspq_scratch+48(zero)
     bne t0, t1, nbs_bank
-    lw t2, global_rspq_scratch+956(zero)     ; (delay slot)
-    lw t1, global_rspq_scratch+52(zero)
-    beq t2, t1, nbs_bank_ok
+    lw t1, global_rspq_scratch+52(zero)      ; (delay slot)
+    bne t2, t1, nbs_bank
+    lw t1, global_rspq_scratch+56(zero)      ; (delay slot)
+    bne t8, t1, nbs_bank
+    lw t1, global_rspq_scratch+60(zero)      ; (delay slot)
+    beq t9, t1, nbs_bank_ok
     nop
 nbs_bank:
     sw t0, global_rspq_scratch+48(zero)
+    sw t2, global_rspq_scratch+52(zero)
+    sw t8, global_rspq_scratch+56(zero)
     jal nbs_banks
-    sw t2, global_rspq_scratch+52(zero)      ; (delay slot)
+    sw t9, global_rspq_scratch+60(zero)      ; (delay slot)
 nbs_bank_ok:
     lbu t0, global_rspq_scratch+944(zero)    ; k0
     lbu t1, global_rspq_scratch+948(zero)    ; PPUMASK
@@ -1262,17 +1278,25 @@ nbs_miss:
     j nbs_slot
     nop
 nbs_done:
-    lw t0, global_rspq_scratch+960(zero)     ; the record's banks back for the front sprites
+    lw t0, global_nb_kbk+0(zero)             ; the record's banks back for the front sprites
+    lw t2, global_nb_kbk+4(zero)
+    lw t8, global_nb_kbk+8(zero)
+    lw t9, global_nb_kbk+12(zero)
     lw t1, global_rspq_scratch+48(zero)
     bne t0, t1, nbs_rb
-    lw t2, global_rspq_scratch+964(zero)     ; (delay slot)
-    lw t1, global_rspq_scratch+52(zero)
-    beq t2, t1, nbs_end
+    lw t1, global_rspq_scratch+52(zero)      ; (delay slot)
+    bne t2, t1, nbs_rb
+    lw t1, global_rspq_scratch+56(zero)      ; (delay slot)
+    bne t8, t1, nbs_rb
+    lw t1, global_rspq_scratch+60(zero)      ; (delay slot)
+    beq t9, t1, nbs_end
     nop
 nbs_rb:
     sw t0, global_rspq_scratch+48(zero)
+    sw t2, global_rspq_scratch+52(zero)
+    sw t8, global_rspq_scratch+56(zero)
     jal nbs_banks
-    sw t2, global_rspq_scratch+52(zero)      ; (delay slot)
+    sw t9, global_rspq_scratch+60(zero)      ; (delay slot)
 nbs_end:
     lw s0, global_nb_bs+0(zero)              ; the band's registers again
     lw s1, global_nb_bs+4(zero)
@@ -1297,7 +1321,8 @@ nbs_banks:
     sw ra, global_nb_raroom(zero)
     addu t0, zero, zero
 nbs_mk:
-    lbu t1, global_rspq_scratch+48(t0)
+    sll t1, t0, 1
+    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
     sll t1, t1, 6
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
@@ -1310,7 +1335,7 @@ nbs_mk:
     bne t1, zero, nbs_mk
     nop
     addiu t0, zero, global_rspq_scratch+48
-    lpv $v16[0], 0(t0)
+    lqv $v16[0], 0(t0)
     addiu t0, zero, global_rspq_scratch+2304
     addiu t1, zero, global_rspq_scratch+2560
 nbs_tz:
@@ -1505,7 +1530,7 @@ Procedure NesRspBandQ()
     jal nb_enter
     nop
     addiu t0, zero, global_rspq_scratch+48   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
-    lpv $v16[0], 0(t0)
+    lqv $v16[0], 0(t0)
     andi t0, s3, 16
     beq t0, zero, nbq_end
     nop
@@ -2143,8 +2168,7 @@ nbsl:
     ; entry of the key's pair = a1. a0 < 0 (no key): nothing ====
 nbtab:
     bltz a0, nbret
-    srl t8, a0, 10                           ; (delay slot) the bank number
-    sll t8, t8, 8                            ; as lpv put the 8 in the lanes: x 256
+    srl t8, a0, 10                           ; (delay slot) the bank number (as lqv put the eight halfwords in the lanes)
     mtc2 t8, $v9[0]
     veq $v10, $v16, $v9[0]                   ; VCC lane b: bank slot b holds it
     cfc2 t8, $1
@@ -2255,7 +2279,8 @@ nbld_free:
     addu a1, zero, zero                      ; (delay slot)
     lw a0, global_nb_key(zero)
     srl t8, a0, 5
-    lbu t8, global_rspq_scratch+48(t8)
+    sll t8, t8, 1
+    lhu t8, global_rspq_scratch+48(t8)       ; the slot's bank number (a halfword)
     sll t8, t8, 10
     andi a0, a0, 31
     sll a0, a0, 5

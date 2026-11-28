@@ -121,11 +121,16 @@ CompilerIf #NES_UNIT
   ; each, written by the band cut in the unit's cold part (unit/ppu_cold.n64), and the OAM
   ; snapshots they name, 256 bytes each. Read by the emitter (the CPU twin today, the RSP next);
   ; never by the hot code. 16-byte aligned for the RSP's DMA; NesBandBase / NesOamBase hold the
-  ; addresses. A record, 8-byte fields:
+  ; addresses. A record, 8-byte fields but where said:
   ;   +0 first line   +8 end line (exclusive)   +16 v at the first line's dot 0
   ;   +24 PPUCTRL | PPUMASK << 8 | fine X << 16 | t << 32        +32 the mirroring (MapMirrorMode)
-  ;   +40 the OAM snapshot's index   +48 the eight 1 KB CHR banks (MapChrSlots), a byte each
-  ;   +56 zero   +64 the 32 palette bytes (Pal)
+  ;   +40 the OAM snapshot's index (ONE BYTE)   +41 a split line's segment count (one byte; 0 for a band)
+  ;   +42 zero   +44 a split line's first segment entry, physical (a word; rspband.n64, design note N.60)
+  ;   +48 the eight 1 KB CHR banks (MapChrSlots), A HALFWORD EACH (big-endian, slot 0 first: Action 52's 512 KB
+  ;       CHR has bank numbers up to 511; the RSP loads the eight as one vector, lqv)
+  ;   +64 the 32 palette bytes (Pal)
+  ; (Before the halfword banks the OAM index was a doubleword at +40, the banks bytes at +48, the count and the
+  ; entry words at +56 / +60. The size stayed 96: the RSP's scratch lays the record out at 0 and the snapshot at 96.)
   #NES_BAND_BYTES = 96
   #NES_B_FIRST = 0
   #NES_B_END = 8
@@ -133,6 +138,8 @@ CompilerIf #NES_UNIT
   #NES_B_STATE = 24
   #NES_B_MIRROR = 32
   #NES_B_OAM = 40
+  #NES_B_SEGN = 41
+  #NES_B_SEGE = 44
   #NES_B_BANKS = 48
   #NES_B_PAL = 64
   ; THE APU SPLIT (step N6, design note N.25): the entries of the timing's two logs for the synthesis
@@ -152,7 +159,7 @@ CompilerIf #NES_UNIT
   CompilerEndIf
   CompilerIf #NES_PPU_CHECK
     Global Dim NesPpuCheck.i(16)
-    Global Dim NesPpuCheckImage.i(80)  ; two band-input images of 312 bytes (unit/ppu_check.n64)
+    Global Dim NesPpuCheckImage.i(80)  ; two band-input images of 320 bytes (unit/ppu_check.n64)
   CompilerEndIf
   Macro NesMmc3ChrPointer(address)
     (NesMmc3ChrBias((address)>>10)+(address))
@@ -348,8 +355,9 @@ CompilerEndIf
 
 Procedure.i LoadGame()
   Protected i.i, bank.i
+  NesChrArenaDefault()              ; the CHR arenas in the image's variables (chrpairs.n64); a loader may move them
   CompilerIf #NES_RUNTIME_ROM
-    If NesRuntimeLoad()=0 : ProcedureReturn 0 : EndIf
+    If NesRuntimeLoad()=0 : LpmDebugPrint("NES REFUSED "+Str(NesRuntimeRefusal)) : ProcedureReturn 0 : EndIf
     NesExtraBoard=ExtraManaged(CartMapper) : NesA12Board=ExtraA12(CartMapper)
     If CartChrRam : GuestClear(CartChr,MapChrBytes) : EndIf
     PrgBase=CartPrg : PrgBias=PrgBase-$8000 : WorkerPrgBase=PrgBase
@@ -370,10 +378,10 @@ Procedure.i LoadGame()
     PixelSpread(i)=(i&3)|(((i>>2)&3)<<8)|(((i>>4)&3)<<16)|(((i>>6)&3)<<24)
   Next
   For bank=0 To CartChrBanks-1
-    NesChrWindow=CartChr+bank*8192 : Pattern=@Decoded(bank*8192)
+    NesChrWindow=CartChr+bank*8192 : Pattern=NesDecodedBase+bank*8192
     For i=0 To 8191 : If (i&8)=0 : PpuDecode(i) : EndIf : Next
   Next
-  NesChrWindow=CartChr : Pattern=@Decoded(0)
+  NesChrWindow=CartChr : Pattern=NesDecodedBase
   NesChrPairsInit()
   CompilerIf #NES_UNIT
     NesUnitPlace()

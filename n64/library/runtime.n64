@@ -5,6 +5,8 @@ XIncludeFile "boot.n64"
 XIncludeFile "romfix.n64"         ; the header-override rule (step 4): reads the ROM at #NES_RUNTIME_BASE
 Global Dim NesRuntimeHeader.a[32]
 Global NesRuntimeSaveBytes.i
+Global NesRuntimeRefusal.i        ; why NesRuntimeLoad refused: 0 none, 1 the cartridge needs the Expansion Pak (its CHR is
+                                  ; past the image's arenas and this console has 4 MB), 2 it does not fit any arena
 
 ; NesRuntimeLoad - the runtime cartridge's ROM loader, in assembly (the owner's order: everything emulator related
 ; is assembly but the menu and the settings; the mapper-modules design note, sections 2 and 5).
@@ -17,7 +19,7 @@ Global NesRuntimeSaveBytes.i
 ; header helpers): nescartread, nesromsize, nesrommapper, nesromsubmapper, nesromchrram, nesromram, nesromsavebytes,
 ; mapcopy, lpmmemorysize, nesmoduleinstall (assembly). Clobbers what a compiled call may.
 ; FRAME (128 B): 0 ra | 8 header | 16 prg | 24 chrBytes | 32 size | 40 chrStorage | 48 base | 56 total | 64 offset |
-;   72 dest | 80 mapper | 88 flags | 96 submapper
+;   72 dest | 80 mapper | 88 flags | 96 submapper | 104 arena (1: the CHR arenas go behind the CHR in the Expansion Pak's arena)
 ; THE PLAIN TWIN (the compiled procedure, as it was, but the module look-up in place of the #GAME_MAPPER test):
 ;   header = (@NesRuntimeHeader[0] + 15) & ~15
 ;   If NesCartRead(#NES_RUNTIME_BASE, header, 16) = 0 : ProcedureReturn 0 : EndIf
@@ -29,15 +31,31 @@ Global NesRuntimeSaveBytes.i
 ;   prg = PeekA(header + 4) * 16384 : chrBytes = PeekA(header + 5) * 8192
 ;   size = prg : If prg = 16384 : size = 32768 : EndIf : If CartMapper = #NRL_PAIRED_MAPPER : size = prg * 2 : EndIf
 ;   chrStorage = chrBytes : If chrStorage = 0 : chrStorage = NesRomChrRam(CartMapper) : EndIf
-;   If chrStorage > #CART_CHR_BANKS * 8192 : ProcedureReturn 0 : EndIf
-;   total = size + chrStorage : NesPrgOnCart = 0 : base = #NES_CART_LOW
-;   If total > #NES_CART_LOW_END - #NES_CART_LOW
-;     If total <= #NES_CART_HIGH_END - #NES_CART_HIGH And LpmMemorySize() >= $800000 : base = #NES_CART_HIGH
-;     ElseIf (CartMapper = 5 Or CartMapper = 228) And prg >= 32768 And chrStorage <= #NES_CART_LOW_END - #NES_CART_LOW
-;       NesPrgOnCart = #NES_RUNTIME_BASE + 16 : size = 0
-;     Else : ProcedureReturn 0 : EndIf
+;   NesPrgOnCart = 0 : NesRuntimeRefusal = 0 : arena = 0
+;   If chrStorage > #CART_CHR_BANKS * 8192
+;     ; THE CHR ARENAS IN THE EXPANSION PAK'S ARENA (step 5, Action 52's 512 KB CHR): the decoded table (= CHR), the CI4
+;     ; pairs (2 x CHR) and the empty-row bytes (CHR / 16) are placed behind the CHR there - PRG | CHR | Decoded | pairs |
+;     ; mask - and the bases point at them (chrpairs.n64); the image's arenas (#CART_CHR_BANKS x 8 KB) are not used.
+;     ; Action 52: 1.5 MB + 512 KB x 4.0625 = 3,702,784 B of the arena's 3,932,160. A 4 MB console cannot hold it:
+;     ; refused with NesRuntimeRefusal = 1 (the menu says so before the boot, naming the game).
+;     If LpmMemorySize() < $800000 : NesRuntimeRefusal = 1 : ProcedureReturn 0 : EndIf
+;     If size + chrStorage * 4 + chrStorage / 16 > #NES_CART_HIGH_END - #NES_CART_HIGH : NesRuntimeRefusal = 2 : ProcedureReturn 0 : EndIf
+;     base = #NES_CART_HIGH : arena = 1
+;   Else
+;     total = size + chrStorage : base = #NES_CART_LOW
+;     If total > #NES_CART_LOW_END - #NES_CART_LOW
+;       If total <= #NES_CART_HIGH_END - #NES_CART_HIGH And LpmMemorySize() >= $800000 : base = #NES_CART_HIGH
+;       ElseIf (CartMapper = 5 Or CartMapper = 228) And prg >= 32768 And chrStorage <= #NES_CART_LOW_END - #NES_CART_LOW
+;         NesPrgOnCart = #NES_RUNTIME_BASE + 16 : size = 0
+;       Else : NesRuntimeRefusal = 2 : ProcedureReturn 0 : EndIf
+;     EndIf
 ;   EndIf
-;   CartPrg = base : CartChr = base + size
+;   CartPrg = base : CartChr = base + size : NesCartFree = CartChr + chrStorage
+;   If arena
+;     NesDecodedBase = CartChr + chrStorage : NesChrPairBase = (NesDecodedBase + chrStorage) | $A0000000
+;     NesChrMaskBase = (NesDecodedBase + 3 * chrStorage) | $A0000000 : NesChrArenaBanks = chrStorage / 8192
+;     NesCartFree = NesDecodedBase + 3 * chrStorage + chrStorage / 16     ; after the mask (the RAM-wait index goes there)
+;   EndIf
 ;   If NesPrgOnCart = 0
 ;     If CartMapper = #NRL_PAIRED_MAPPER       ; UxROM: each 16 KB bank paired with the fixed last one, 32 KB a view
 ;       dest = base
@@ -74,6 +92,9 @@ ProcedureNaked.i NesRuntimeLoad()
   ASM
     daddiu sp, sp, -128
     sd ra, 0(sp)
+    sd zero, 104(sp)                ; arena = 0
+    la a1, global_nesruntimerefusal
+    sd zero, 0(a1)                  ; NesRuntimeRefusal = 0
     la a1, global_nesruntimeheader
     daddiu a1, a1, 15
     daddiu t0, zero, -16
@@ -147,15 +168,15 @@ nrl_size_done:
     move a0, t0
 nrl_chr_storage:
     sd a0, 40(sp)                   ; chrStorage
+    la t0, global_nesprgoncart
+    sd zero, 0(t0)
     li t0, #CART_CHR_BANKS
     sll t0, t0, 13                  ; #CART_CHR_BANKS x 8 KB
     slt t0, t0, a0
-    bnez t0, nrl_fail               ; more CHR than this cart's pair / mask tables hold
+    bnez t0, nrl_arena              ; more CHR than the image's arenas hold: the Expansion Pak's arena (below)
     ld t1, 32(sp)
     daddu t1, t1, a0
     sd t1, 56(sp)                   ; total = size + chrStorage
-    la t0, global_nesprgoncart
-    sd zero, 0(t0)
     li t0, #NES_CART_LOW
     sd t0, 48(sp)                   ; base
     li t0, #NES_CART_LOW_END-#NES_CART_LOW
@@ -180,22 +201,54 @@ nrl_on_cart:                        ; MMC5 / Action 52 with a large PRG: PRG rea
     addiu t1, zero, 5
     beq t0, t1, nrl_on_cart_board
     addiu t1, zero, 228
-    bne t0, t1, nrl_fail
+    bne t0, t1, nrl_nofit
     nop
 nrl_on_cart_board:
     ld t0, 16(sp)
     ori t1, zero, 0x8000
     slt t0, t0, t1
-    bnez t0, nrl_fail
+    bnez t0, nrl_nofit
     ld t0, 40(sp)
     li t1, #NES_CART_LOW_END-#NES_CART_LOW
     slt t0, t1, t0
-    bnez t0, nrl_fail
+    bnez t0, nrl_nofit
     nop
     li t0, #NES_RUNTIME_BASE+16
     la t1, global_nesprgoncart
     sd t0, 0(t1)
+    b nrl_placed
     sd zero, 32(sp)                 ; size = 0
+nrl_arena:                          ; the CHR arenas behind the CHR in the Expansion Pak's arena (the twin above)
+    jal lpmmemorysize
+    nop
+    li t0, 0x800000
+    slt t0, a0, t0
+    beqz t0, nrl_arena_room
+    addiu t1, zero, 1
+    la t0, global_nesruntimerefusal
+    b nrl_fail
+    sd t1, 0(t0)                    ; NesRuntimeRefusal = 1: a 4 MB console
+nrl_arena_room:
+    ld t0, 40(sp)                   ; chrStorage
+    dsll t1, t0, 2
+    dsrl t0, t0, 4
+    daddu t1, t1, t0                ; CHR x 4 + CHR / 16 (CHR, Decoded, 2 x pairs, the mask)
+    ld t0, 32(sp)
+    daddu t1, t1, t0                ; + size (the PRG)
+    sd t1, 56(sp)                   ; total
+    li t0, #NES_CART_HIGH_END-#NES_CART_HIGH
+    slt t0, t0, t1
+    bnez t0, nrl_nofit              ; past the Expansion Pak's arena
+    addiu t1, zero, 1
+    sd t1, 104(sp)                  ; arena = 1
+    li t0, #NES_CART_HIGH
+    b nrl_placed
+    sd t0, 48(sp)                   ; base = the Expansion Pak's arena
+nrl_nofit:
+    addiu t1, zero, 2
+    la t0, global_nesruntimerefusal
+    b nrl_fail
+    sd t1, 0(t0)                    ; NesRuntimeRefusal = 2: fits no arena
 nrl_placed:
     ld t0, 48(sp)
     la t1, global_cartprg
@@ -204,6 +257,41 @@ nrl_placed:
     daddu t2, t0, t2
     la t1, global_cartchr
     sd t2, 0(t1)                    ; CartChr = base + size
+    ld t1, 40(sp)                   ; chrStorage
+    daddu t3, t2, t1
+    la t0, global_nescartfree
+    sd t3, 0(t0)                    ; NesCartFree = CartChr + chrStorage (the arena's room after the image)
+    ld t0, 104(sp)
+    beqz t0, nrl_arena_done         ; the image's arenas (NesChrArenaDefault set the bases)
+    nop
+    daddu t2, t2, t1
+    la t0, global_nesdecodedbase
+    sd t2, 0(t0)                    ; NesDecodedBase = CartChr + chrStorage
+    daddu t2, t2, t1
+    lui t3, 0x2000
+    or t3, t2, t3                   ; | $A0000000: the KSEG1 alias of a KSEG0 address
+    la t0, global_neschrpairbase
+    sd t3, 0(t0)                    ; NesChrPairBase = (NesDecodedBase + chrStorage) | $A0000000
+    daddu t2, t2, t1
+    daddu t2, t2, t1
+    lui t3, 0x2000
+    or t3, t2, t3
+  EndASM
+  CompilerIf #NES_RSP_CHECK Or #NES_RDP_SHOW
+    ASM
+    la t0, global_neschrmaskbase
+    sd t3, 0(t0)                    ; NesChrMaskBase = (NesDecodedBase + 3 x chrStorage) | $A0000000
+    EndASM
+  CompilerEndIf
+  ASM
+    dsrl t3, t1, 4
+    daddu t2, t2, t3                ; the mask's end: NesDecodedBase + 3 x chrStorage + chrStorage / 16
+    la t0, global_nescartfree
+    sd t2, 0(t0)                    ; NesCartFree = after the mask
+    dsrl t1, t1, 13
+    la t0, global_neschrarenabanks
+    sd t1, 0(t0)                    ; NesChrArenaBanks = chrStorage / 8192
+nrl_arena_done:
     la t1, global_nesprgoncart
     ld t1, 0(t1)
     bnez t1, nrl_prg_done

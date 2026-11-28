@@ -15,11 +15,11 @@
 ; #NES_WB_MEASURE (the measuring build): the Count register before and after, summed in NesWbStat: [0] all ticks,
 ; [1] bands, [2] the largest, [3] the Nt part's ticks. A Count tick is 2 CPU cycles.
 ; the split lines' segment entries (below, design note N.60)
-#NES_SEG_BYTES = 96
+#NES_SEG_BYTES = 104                    ; (96 before the halfword banks: +88 holds eight halfwords now)
 CompilerIf #NES_RDP_SHOW
-  #NES_SEG_POOL = 42                    ; the show's: a 4 KB gap between two band-input slots (show.n64)
+  #NES_SEG_POOL = 39                    ; the show's: a 4 KB gap between two band-input slots (show.n64); 39 x 104 = 4,056
 CompilerElse
-  #NES_SEG_POOL = 64                    ; the checking builds' (6 KB; ppu_cold.n64's line 0 says 6144)
+  #NES_SEG_POOL = 64                    ; the checking builds' (6,656 B; ppu_cold.n64's line 0 says 6656)
 CompilerEndIf
 
 ; ======================================================================
@@ -432,9 +432,9 @@ Procedure NesRspBand(rec.i)
   Protected idx.i, oam.i, reads.i, f.i
   If NesRspProg = 0 : ProcedureReturn : EndIf
   idx = (rec - NesBandBase) / #NES_BAND_BYTES
-  oam = NesOamBase + PeekI(rec + #NES_B_OAM) * 256
+  oam = NesOamBase + PeekA(rec + #NES_B_OAM) * 256
   ; the job reads the image only in its background layer, and a split line's record not at all (N.66)
-  reads = Bool((PeekI(rec + #NES_B_STATE) >> 8) & 8 And PeekL(rec + #NES_B_BANKS + 8) = 0)
+  reads = Bool((PeekI(rec + #NES_B_STATE) >> 8) & 8 And PeekA(rec + #NES_B_SEGN) = 0)
   NesNtLogBand(rec, reads)
   LpmCacheWritebackData(rec + 32, 16)   ; the record's +32 / +36, written after the cut's write-back
   LpmRspqCmd(NesRspProg, #NES_RSP_BAND, rec & $1FFFFFFF, oam & $1FFFFFFF, idx)
@@ -593,11 +593,12 @@ CompilerEndIf
 ;                  PPUCTRL / fine X / banks / OAM snapshot, PPUMASK bits 0, 5-7 now with bits 1, 2, 4 of segment 0 and
 ;                  bit 3 when a segment draws, the palette now; +56 the segment count, +60 the first entry's physical
 ;                  address) and its job as a band's.
-; A SEGMENT ENTRY, 96 bytes, written UNCACHED (the RSP DMAs it; no cache line taken, nothing to write back):
+; A SEGMENT ENTRY, #NES_SEG_BYTES = 104 bytes, written UNCACHED (the RSP DMAs it; no cache line taken, nothing to write back):
 ;   +0 the row of the table with bit 10 = 0 (32 bytes)   +32 bit 10 = 1   +64 / +72 their attribute rows (8 each)
-;   +80 k0  +81 k1 (spans [k0, k1))  +82 fine X  +83 PPUCTRL  +84 PPUMASK  +85 0  +86 v (16 bits)  +88 the 8 bank numbers
+;   +80 k0  +81 k1 (spans [k0, k1))  +82 fine X  +83 PPUCTRL  +84 PPUMASK  +85 0  +86 v (16 bits)
+;   +88 the 8 bank numbers, A HALFWORD EACH (slot 0 first, as the record's +48; Action 52's banks reach 511)
 ; A segment with PPUMASK bit 3 clear draws no tile and stores nothing. THE POOL: a frame set's (the show's two
-; sets by NesShowCur: 42 entries each, in the gaps between the band-input slots; the checking builds one set of 64,
+; sets by NesShowCur: 39 entries each, in the gaps between the band-input slots; the checking builds one set of 64,
 ; NesSegCheckSpace, which they wait on at every line 240). A line has at most 32 segments that store (one span each at least), so 32 free
 ; entries at the first cut make the line's segments certain.
 ; ======================================================================
@@ -605,7 +606,8 @@ CompilerIf #NES_TWIN_CHECK Or #NES_RDP_SHOW
 Global NesSegOn.i                       ; 1 while the current line is a split line drawn by a record
 Global NesSegOpen.i                     ; 0 no segment open, 1 one open (NesSegCur), 2 one open that draws nothing
 Global NesSegCur.i, NesSegNext.i, NesSegEnd.i, NesSegFirstE.i, NesSegCount.i   ; KSEG1 entries
-Global NesSeg0St.i, NesSeg0Banks.i, NesSeg0Oam.i, NesSeg0V.i   ; segment 0's sprite state; v at dot 0
+Global NesSeg0St.i, NesSeg0Oam.i, NesSeg0V.i   ; segment 0's sprite state; v at dot 0
+Global Dim NesSeg0Banks.q(2)            ; segment 0's eight bank halfwords (16 bytes, slot 0 first: the record's +48 form)
 Global Dim NesSegBaseP.i(2)             ; each frame set's pool (KSEG1)
 Global Dim NesSegStat.i(8)              ; [0] split lines by record [1] segments stored [2] split lines on the old path
                                         ; [3] most segments in a line [4] of [2]: no record free
@@ -746,19 +748,18 @@ nes_seg_store_bg:
     andi t9, a2, 0xFFFF
     or v1, v1, t9
     sd v1, 80(t0)
-    la t1, global_mapchrslots        ; the eight 1 KB CHR banks, a byte each
-    move v1, zero
-    addiu t2, zero, 8
+    la t1, global_mapchrslots        ; the eight 1 KB CHR banks (64-bit each), a halfword each at +88
+    daddiu t2, t0, 88
+    daddiu t8, t0, 104               ; the entry's end
 nes_seg_store_bank:
     ld t9, 0(t1)
-    andi t9, t9, 255
-    dsll v1, v1, 8
-    or v1, v1, t9
-    addiu t2, t2, -1
-    bnez t2, nes_seg_store_bank
+    sh t9, 0(t2)
     daddiu t1, t1, 8
+    daddiu t2, t2, 2
+    bne t2, t8, nes_seg_store_bank
+    nop
     jr ra
-    sd v1, 88(t0)
+    nop
   EndASM
 EndProcedure
 
@@ -823,7 +824,7 @@ nes_seg_first_free:
     EndASM
   CompilerEndIf
   ASM
-    ; segment 0's sprite state: PPUCTRL | PPUMASK << 8 | fine X << 16, the banks (packed as an entry's +88)
+    ; segment 0's sprite state: PPUCTRL | PPUMASK << 8 | fine X << 16, the banks (eight halfwords, as an entry's +88)
     la t1, global_ppuctrl
     ld t0, 0(t1)
     andi t0, t0, 255
@@ -838,19 +839,16 @@ nes_seg_first_free:
     or t0, t0, t2
     la t1, global_nesseg0st
     sd t0, 0(t1)
-    la t1, global_mapchrslots
-    move t0, zero
-    addiu t2, zero, 8
+    la t1, global_mapchrslots        ; the eight banks as halfwords into NesSeg0Banks (16 bytes)
+    la t0, global_nesseg0banks
+    daddiu t2, t0, 16
 nes_seg_first_bank:
     ld t3, 0(t1)
-    andi t3, t3, 255
-    dsll t0, t0, 8
-    or t0, t0, t3
-    addiu t2, t2, -1
-    bnez t2, nes_seg_first_bank
+    sh t3, 0(t0)
     daddiu t1, t1, 8
-    la t1, global_nesseg0banks
-    sd t0, 0(t1)
+    daddiu t0, t0, 2
+    bne t0, t2, nes_seg_first_bank
+    nop
     ; segment 0: spans [0, k1), k1 = ceil(dot / 8); v at dot 0 = v now less k1 coarse-X steps when rendering is on
     la t1, global_ppudot
     ld a1, 0(t1)
@@ -975,9 +973,9 @@ EndProcedure
 ;   PokeQ(rec + #NES_B_V, NesSeg0V)
 ;   PokeQ(rec + #NES_B_STATE, (st & 255) | (m << 8) | (((st >> 16) & 7) << 16) | ((PpuT & $7FFF) << 32))
 ;   PokeQ(rec + #NES_B_MIRROR, MapMirrorMode)
-;   PokeQ(rec + #NES_B_OAM, NesSeg0Oam)
-;   PokeQ(rec + #NES_B_BANKS, NesSeg0Banks)                ; (big-endian: slot 0's number in the first byte)
-;   PokeL(rec + #NES_B_BANKS + 8, NesSegCount) : PokeL(rec + #NES_B_BANKS + 12, NesSegFirstE & $1FFFFFFF)
+;   PokeQ(rec + #NES_B_OAM, NesSeg0Oam << 56) : PokeA(rec + #NES_B_SEGN, NesSegCount)   ; the index a byte, the count a byte
+;   PokeQ(rec + #NES_B_BANKS, NesSeg0Banks(0)) : PokeQ(rec + #NES_B_BANKS + 8, NesSeg0Banks(1))   ; eight halfwords, slot 0 first
+;   PokeL(rec + #NES_B_SEGE, NesSegFirstE & $1FFFFFFF)
 ;   For n = 0 To 24 Step 8 : PokeQ(rec + #NES_B_PAL + n, PeekQ(@Pal(0) + n)) : Next
 ;   If (m & $18) = 0 And (NesSeg0V & $3F00) = $3F00                      ; N.79 item 2: the rendering-off backdrop
 ;     i = NesSeg0V & 31 : If (i & $13) = $10 : i = i & $0F : EndIf : PokeA(rec + #NES_B_PAL, Pal(i))
@@ -1077,17 +1075,20 @@ nsp_m:
     sd t0, #NES_B_MIRROR(s0)
     la t0, global_nesseg0oam
     ld t0, 0(t0)
-    sd t0, #NES_B_OAM(s0)            ; segment 0's OAM snapshot
+    dsll32 t0, t0, 24
+    sd t0, #NES_B_OAM(s0)            ; segment 0's OAM snapshot (byte +40; +41..47 cleared)
+    sb t8, #NES_B_SEGN(s0)           ; the segment count (byte +41)
     la t0, global_nesseg0banks
+    ld t1, 8(t0)
     ld t0, 0(t0)
-    sd t0, #NES_B_BANKS(s0)          ; its 8 bank numbers
-    sw t8, #NES_B_BANKS+8(s0)        ; the segment count
+    sd t0, #NES_B_BANKS(s0)          ; its 8 bank numbers, halfwords
+    sd t1, #NES_B_BANKS+8(s0)
     la t0, global_nessegfirste
     ld t0, 0(t0)
     lui t1, 0x1FFF
     ori t1, t1, 0xFFFF
     and t0, t0, t1
-    sw t0, #NES_B_BANKS+12(s0)       ; the first entry, physical
+    sw t0, #NES_B_SEGE(s0)           ; the first entry, physical (word +44)
     la t0, global_pal
     ld t1, 0(t0)
     ld t2, 8(t0)

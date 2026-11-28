@@ -16,6 +16,12 @@ CompilerEndIf
 #NES_PRG_SLOT_BYTES = 8192
 
 Global NesPrgOnCart.i
+; NesCartFree: the first byte of the cartridge arena after everything the loader placed there (the PRG, the CHR and, when
+; the CHR arenas are in the Expansion Pak's arena, the decoded table, the pairs and the mask - library/runtime.n64).
+; What else wants arena room (the RAM-wait index, library/wait.n64) starts here, in the same arena (its end is
+; #NES_CART_LOW_END or #NES_CART_HIGH_END by CartPrg). Found by Action 52: the index used CartChr + MapChrBytes and
+; wrote its bytes over the decoded table placed there.
+Global NesCartFree.i
 
 Procedure.i NesCartRead(cartAddress.i, target.i, bytes.i)
   Protected ticket.i
@@ -45,6 +51,7 @@ Procedure.i NesStorageLoad()
       If #GAME_CHR>#NES_CART_LOW_END-#NES_CART_LOW : ProcedureReturn 0 : EndIf
       If NesCartRead(file+#GAME_VIEWS,base,chrRomBytes)=0 : ProcedureReturn 0 : EndIf
       CartChr=base : CartPrg=0 : NesPrgOnCart=file
+      NesCartFree=CartChr+#GAME_CHR
       ProcedureReturn 1
     CompilerElse
       ProcedureReturn 0
@@ -52,6 +59,7 @@ Procedure.i NesStorageLoad()
   EndIf
   If NesCartRead(file,base,stored)=0 : ProcedureReturn 0 : EndIf
   CartChr=base+#GAME_VIEWS
+  NesCartFree=CartChr+#GAME_CHR
   ProcedureReturn 1
 EndProcedure
 

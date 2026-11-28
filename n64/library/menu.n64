@@ -9,6 +9,7 @@ XIncludeFile "cores.pmi"
 #NES_LIB_ROWS=8
 Global NesLibCount.i, NesLibDir.i, NesLibCursor.i, NesLibFirst.i, NesLibSettings.i, NesLibShowTags.i=1, NesLibSaveDir.i
 Global NesLibLaunch.i, NesLibError.s, NesLibAlphabet.i, NesLibLetterIndex.i
+#NES_LIB_CHR_IMAGE=262144         ; the runtime's CHR arenas in its image (build.py UNIT_CHR_BANKS x 8 KB); more needs the Expansion Pak
 Global Dim NesLibLetterFirst.i[27]
 Global Dim NesLibNames.s[#NES_LIB_LIMIT]
 Global Dim NesLibClusters.l[#NES_LIB_LIMIT]
@@ -102,6 +103,13 @@ Procedure.i NesLibPrepare(item.i)
     ProcedureReturn 0
   EndIf
   mapper=NesRomMapper(NesFatBufferAddress())
+  ; A CHR past the runtime's arenas in the image (256 KB: build.py's UNIT_CHR_BANKS x 8 KB) has its decoded table, CI4
+  ; pairs and empty-row bytes placed in the Expansion Pak's arena by the runtime's loader (library/runtime.n64): on a
+  ; 4 MB console the game cannot run - said here, before the boot, with the game's name (Action 52's 512 KB CHR).
+  If PeekA(NesFatBufferAddress()+5)*8192>#NES_LIB_CHR_IMAGE And LpmMemorySize()<$800000
+    NesLibError=Left(NesLibTitle(item),20)+" needs the Expansion Pak."
+    ProcedureReturn 0
+  EndIf
   battery=Bool(NesRomSaveBytes(NesFatBufferAddress(),mapper))
   If battery
     saveType=3

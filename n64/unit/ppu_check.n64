@@ -196,9 +196,9 @@ ppu_chk_sig_pal:
     nop
 
 ; ---- the band record (step N4): codes 6-9 ----
-; An image of a band's inputs, 39 doublewords (312 bytes), in the band log's own form: +0 PPUCTRL |
-; PPUMASK << 8 | fine X << 16 | t << 32, +8 the mirroring, +16 the eight CHR bank numbers (a byte
-; each), +24 the 32 palette bytes, +56 the 256 bytes of OAM. NesPpuCheckImage holds image A (the
+; An image of a band's inputs, 40 doublewords (320 bytes), in the band log's own form: +0 PPUCTRL |
+; PPUMASK << 8 | fine X << 16 | t << 32, +8 the mirroring, +16 the eight CHR bank numbers (a halfword
+; each, as the record's +48), +32 the 32 palette bytes, +64 the 256 bytes of OAM. NesPpuCheckImage holds image A (the
 ; band's first line, from the live state) at +0 and image B (the line or record compared) at +320.
 ppu_check_line:                     ; at every line inside a band, after the OAM rule (ppu_line_oam)
     move a3, ra
@@ -303,18 +303,18 @@ ppu_chk_live:                       ; leaf: a0 = the image to fill from the live
     la v1, global_mapmirrormode
     ld t9, 0(v1)
     sd t9, 8(a0)
-    la v1, global_mapchrslots
+    la v1, global_mapchrslots       ; the eight banks, a halfword each (as the record's +48)
     move v0, a0
-    daddiu t3, a0, 8
+    daddiu t3, a0, 16
 ppu_chk_live_bank:
     ld t9, 0(v1)
-    sb t9, 16(v0)
-    daddiu v0, v0, 1
+    sh t9, 16(v0)
+    daddiu v0, v0, 2
     bne v0, t3, ppu_chk_live_bank
     daddiu v1, v1, 8
     la v1, global_pal
-    daddiu v0, a0, 24
-    daddiu t3, a0, 56
+    daddiu v0, a0, 32
+    daddiu t3, a0, 64
 ppu_chk_live_pal:
     ld t9, 0(v1)
     sd t9, 0(v0)
@@ -341,10 +341,10 @@ ppu_chk_live_pal_byte:
     la v1, global_pal
     daddu v1, v1, t9
     lbu t9, 0(v1)
-    sb t9, 24(a0)
+    sb t9, 32(a0)
 ppu_chk_live_pal_done:
     la v1, global_oam
-    daddiu t3, a0, 312
+    daddiu t3, a0, 320
 ppu_chk_live_oam:
     ld t9, 0(v1)
     sd t9, 0(v0)
@@ -359,24 +359,26 @@ ppu_chk_rec:                        ; leaf: a0 = the image to fill, a1 = a band 
     sd t9, 0(a0)
     ld t9, #NES_B_MIRROR(a1)
     sd t9, 8(a0)
-    ld t9, #NES_B_BANKS(a1)
+    ld t9, #NES_B_BANKS(a1)         ; the eight bank halfwords
     sd t9, 16(a0)
+    ld t9, #NES_B_BANKS+8(a1)
+    sd t9, 24(a0)
     move v1, a1
     move v0, a0
     daddiu t3, a0, 32
 ppu_chk_rec_pal:
     ld t9, #NES_B_PAL(v1)
-    sd t9, 24(v0)
+    sd t9, 32(v0)
     daddiu v0, v0, 8
     bne v0, t3, ppu_chk_rec_pal
     daddiu v1, v1, 8
-    ld v1, #NES_B_OAM(a1)
+    lbu v1, #NES_B_OAM(a1)          ; the snapshot's index (a byte)
     dsll v1, v1, 8
     la t9, global_nesoambase
     ld t9, 0(t9)
     daddu v1, v1, t9                ; the band's OAM snapshot
-    daddiu v0, a0, 56
-    daddiu t3, a0, 312
+    daddiu v0, a0, 64
+    daddiu t3, a0, 320
 ppu_chk_rec_oam:
     ld t9, 0(v1)
     sd t9, 0(v0)
@@ -388,7 +390,7 @@ ppu_chk_rec_oam:
 
 ppu_chk_cmp:                        ; leaf: v0 = 0 when the images at a0 and a1 are equal, else the
     move v0, zero                   ; first differing doubleword + 1. Clobbers t3, t8, t9
-    addiu t3, zero, 39
+    addiu t3, zero, 40              ; 320 bytes an image
 ppu_chk_cmp_word:
     dsll t9, v0, 3
     daddu t8, a0, t9

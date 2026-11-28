@@ -54,7 +54,7 @@ ppu_line_frame:                     ; line 0 opens a frame: clear its band log a
       ld t2, 0(t0)
       la t0, global_nessegnext
       sd t2, 0(t0)
-      daddiu t2, t2, 6144                  ; #NES_SEG_POOL x #NES_SEG_BYTES
+      daddiu t2, t2, 6656                  ; #NES_SEG_POOL x #NES_SEG_BYTES (64 x 104)
       la t0, global_nessegend
       sd t2, 0(t0)
     EndASM
@@ -515,6 +515,7 @@ ppu_cut_close:
     ld t9, #NES_U_BANDV(v0)
     sd t9, #NES_B_V(t2)
     ld t9, #NES_U_BANDOAM(v0)
+    dsll32 t9, t9, 24               ; the snapshot's index in byte +40; +41 the segment count 0, +44 no entry
     sd t9, #NES_B_OAM(t2)
     la v1, global_ppuctrl
     ld t9, 0(v1)
@@ -534,24 +535,23 @@ ppu_cut_close:
     la v1, global_mapmirrormode
     ld t9, 0(v1)
     sd t9, #NES_B_MIRROR(t2)
-    la v1, global_mapchrslots       ; the eight 1 KB CHR banks (64-bit each), a byte each
+    la v1, global_mapchrslots       ; the eight 1 KB CHR banks (64-bit each), a halfword each (512 KB CHR: 0-511)
     ld t9, 0(v1)
-    sb t9, #NES_B_BANKS(t2)
+    sh t9, #NES_B_BANKS(t2)
     ld t9, 8(v1)
-    sb t9, #NES_B_BANKS+1(t2)
+    sh t9, #NES_B_BANKS+2(t2)
     ld t9, 16(v1)
-    sb t9, #NES_B_BANKS+2(t2)
+    sh t9, #NES_B_BANKS+4(t2)
     ld t9, 24(v1)
-    sb t9, #NES_B_BANKS+3(t2)
+    sh t9, #NES_B_BANKS+6(t2)
     ld t9, 32(v1)
-    sb t9, #NES_B_BANKS+4(t2)
+    sh t9, #NES_B_BANKS+8(t2)
     ld t9, 40(v1)
-    sb t9, #NES_B_BANKS+5(t2)
+    sh t9, #NES_B_BANKS+10(t2)
     ld t9, 48(v1)
-    sb t9, #NES_B_BANKS+6(t2)
+    sh t9, #NES_B_BANKS+12(t2)
     ld t9, 56(v1)
-    sb t9, #NES_B_BANKS+7(t2)
-    sd zero, #NES_B_BANKS+8(t2)
+    sh t9, #NES_B_BANKS+14(t2)
     la v1, global_pal               ; the 32 palette bytes
     ld t9, 0(v1)
     sd t9, #NES_B_PAL(t2)

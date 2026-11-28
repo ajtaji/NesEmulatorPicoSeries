@@ -128,9 +128,10 @@ nes_m5_tile_bank:
     la a6, global_waddr
 
 nes_m5_tile_load:
-    la t0, global_decoded
+    la t0, global_nesdecodedbase
+    ld t0, 0(t0)                     ; the decoded table in use (chrpairs.n64)
     sll a4, a4, 10
-    addu t0, t0, a4
+    daddu t0, t0, a4
     addu t0, t0, t2
     lhu t0, 0(t0)
     andi t3, t3, 3

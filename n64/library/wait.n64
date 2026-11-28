@@ -283,9 +283,9 @@ Declare.i NesMmc3RamWaitBatch(n.i, coalesce.i, rule.i)
 ; unit (u_nesramwaitrule, unit/window.n64) reads the index byte only for a PC in such a page (design note N.47a).
 Procedure NesRuntimeIndexMmc3Waits()
   Protected bank.i, pc.i, rule.i, slot.i, index.i, rules.i, base.i, limit.i, saved.i, pages.i
-  ; Place the immutable index after the cart image, inside the same arena.
-  ; Large images leave the existing bounded on-demand cache available.
-  base=(CartChr+MapChrBytes+7)&~7
+  ; Place the immutable index after what the loader put in the arena (NesCartFree: the cart image, and the CHR arenas
+  ; when they are there - storage.n64). Large images leave the existing bounded on-demand cache available.
+  base=(NesCartFree+7)&~7
   limit=#NES_CART_LOW_END
   If CartPrg>=#NES_CART_HIGH : limit=#NES_CART_HIGH_END : EndIf
   rules=base+MapPrgBytes

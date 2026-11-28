@@ -183,7 +183,8 @@ nes_shared_chr_raw:
     ld t1, 24(sp)
     ld t2, 32(sp)
     la a0, global_nesmappattern
-    la a1, global_decoded
+    la a1, global_nesdecodedbase
+    ld a1, 0(a1)                     ; the decoded table in use (chrpairs.n64: the arenas by base pointers)
   EndASM
   CompilerIf #GAME_MAPPER=119
     ASM
@@ -353,7 +354,8 @@ nes_shared_chr_write_raw:
     lhu a4, 0(t1)
     andi t0, t0, 1023
     move t1, a2
-    la t2, global_decoded
+    la t2, global_nesdecodedbase
+    ld t2, 0(t2)                     ; the decoded table in use
   EndASM
   CompilerIf #GAME_MAPPER=119
     ASM

@@ -202,7 +202,8 @@ MODULES = {4: "mmc3", 1: "mmc1",
 # staged for the cartridge's mapper: #GAME_MAPPER is UNIT_MAPPER ("chosen at load") and the sources' unit branches
 # test #NES_UNIT; the mapper's own code is its module, installed into the two slots at load (modules/install.n64).
 UNIT_MAPPER = -1
-UNIT_CHR_BANKS = 32     # the unit's CHR arenas: 32 x 8 KB (see CART_CHR_BANKS below)
+UNIT_CHR_BANKS = 32     # the unit's CHR arenas in the image: 32 x 8 KB (see CART_CHR_BANKS below); a larger CHR has its
+                        # arenas in the Expansion Pak's arena (library/runtime.n64, chrpairs.n64: the bases)
 
 
 def header_fix_store(csv_path):
@@ -491,11 +492,11 @@ def build(args, *, controller_trace=()):
         "GAME_FOUR_SCREEN": int(bool(header[6] & 8)),
         "GAME_PRG": header[4] * 16384, "GAME_VIEWS": len(program),
         "GAME_CHR": chr_size, "GAME_CHR_RAM": int(not cart.chr),
-        # the unit's CHR arenas (Decoded, NesChrPairs, NesChrMask: 3.5 x the CHR in the image's variables) are sized by
-        # the largest CHR over the modules, CAPPED AT 256 KB (UNIT_CHR_BANKS): 228's 512 KB (Action 52) would put the
-        # variables into the stack (+784 KB); a CHR above the cap is refused at load (the loader's size rule) until the
-        # arenas move to the cartridge arena with the band record's halfword banks (the design note, step 4's 228)
-        "CART_CHR_BANKS": (max(4, min(UNIT_CHR_BANKS if unit else 64, max(BOARD_LIMITS.get(m, (524288, 262144))[1] for m in
+        # the unit's CHR arenas in the image (Decoded, NesChrPairs, NesChrMask: 3.5 x the CHR in the image's variables) are
+        # sized by the largest CHR over the modules, CAPPED AT 256 KB (UNIT_CHR_BANKS): 228's 512 KB (Action 52) would put
+        # the variables into the stack (+784 KB); a CHR above the cap has its arenas placed behind the CHR in the Expansion
+        # Pak's arena by the loader (NesRuntimeLoad; the bases of chrpairs.n64; a 4 MB console refuses it, the menu says so)
+        "CART_CHR_BANKS": (max(4, min(UNIT_CHR_BANKS, max(BOARD_LIMITS.get(m, (524288, 262144))[1] for m in
                                               (MODULES if unit else (cart.mapper,))) // 8192))
                            if runtime else max(2, chr_size // 8192)),
     }
@@ -511,6 +512,12 @@ def build(args, *, controller_trace=()):
                     raise ValueError("shared NES audio rate declaration changed")
                 code = code.replace("#NES_AUDIO_RATE=48000", f"#NES_AUDIO_RATE={audio_rate}")
             code = stage_expansion(name, code)
+            # THE CHR ARENAS BY BASE POINTERS (mapper modules, step 5; chrpairs.n64): the staged shared sources reach the
+            # decoded table through NesDecodedBase (Decoded's address, or the Expansion Pak arena's), never @Decoded
+            code = re.sub(r"@Decoded\(((?:[^()]|\([^()]*\))*)\)",
+                          lambda m: "NesDecodedBase" if m.group(1) == "0" else f"(NesDecodedBase+({m.group(1)}))", code)
+            if "@Decoded" in code:
+                raise ValueError(f"{name}: a @Decoded reference the staging could not rewrite to NesDecodedBase")
             if name == "lookup_tables":
                 code = code.split("CartridgeData:", 1)[0] + "EndDataSection\n"
             elif name == "cpu2a03" and cpu_core == "asm":

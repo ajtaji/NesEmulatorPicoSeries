@@ -178,15 +178,16 @@ Procedure NesTwinTexRect(x0.i, x1.i, y0.i, y1.i, d.i, s.i, t.i, ds.i, dt.i)
   NesTwinRects + 1
 EndProcedure
 
-; The decoded row (8 two-bit pixels, the first in the low bits) of pattern address a, the band's banks at rec.
+; The decoded row (8 two-bit pixels, the first in the low bits) of pattern address a, the band's banks at rec (the
+; record's eight 1 KB bank numbers, a halfword each; the decoded table at NesDecodedBase - chrpairs.n64).
 Procedure.i NesTwinRow(rec.i, a.i)
-  ProcedureReturn PeekU(@Decoded(0) + (PeekA(rec + #NES_B_BANKS + ((a >> 10) & 7)) << 10) + (a & $3FF))
+  ProcedureReturn PeekU(NesDecodedBase + (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) + (a & $3FF))
 EndProcedure
 
 ; A split line's segment (design note N.60, rspband.n64): the decoded row of pattern address a under the segment's
-; eight bank numbers (packed, slot 0 in the top byte, as the entry's +88).
+; eight bank numbers (banks = the address of the entry's +88: eight halfwords, slot 0 first, as the record's).
 Procedure.i NesTwinRowB(banks.i, a.i)
-  ProcedureReturn PeekU(@Decoded(0) + (((banks >> (56 - 8 * ((a >> 10) & 7))) & 255) << 10) + (a & $3FF))
+  ProcedureReturn PeekU(NesDecodedBase + (PeekU(banks + ((a >> 9) & 14)) << 10) + (a & $3FF))
 EndProcedure
 
 ; THE PRIORITY RULE's data (N.60): behind sprite k's opaque pixels on line L, bit c = screen x x_k + c (k's own
@@ -234,7 +235,7 @@ Procedure NesTwinBand(rec.i)
   first = PeekI(rec + #NES_B_FIRST) : last = PeekI(rec + #NES_B_END)
   st = PeekI(rec + #NES_B_STATE)
   ctrl = st & 255 : mask = (st >> 8) & 255 : fx = (st >> 16) & 7 : t = (st >> 32) & $7FFF
-  oam = NesOamBase + PeekI(rec + #NES_B_OAM) * 256
+  oam = NesOamBase + PeekA(rec + #NES_B_OAM) * 256
   NesTwinF(0) + 1
   For L = first To last - 1 : NesTwinLine(L) = 1 : Next
   ; -- the modes, the backdrop --
@@ -324,17 +325,17 @@ Procedure NesTwinBand(rec.i)
   ; -- the three layers --
   For phase = 0 To 2
     If phase = 1
-      If mask & 8 And PeekL(rec + #NES_B_BANKS + 8)
+      If mask & 8 And PeekA(rec + #NES_B_SEGN)
         ; A SPLIT LINE'S RECORD (N.60): its background is its segments, each a one-line strip of the spans [k0, k1)
         ; under the segment's own v, fine X, PPUCTRL, PPUMASK, banks and name-table bytes: tile j = T(p - k0 + j) at
         ; x 8j - fine X, cut to [xlo, xhi); the rectangles written after each segment.
         NesTwinDescriptors(0)
-        sn = PeekL(rec + #NES_B_BANKS + 8)
+        sn = PeekA(rec + #NES_B_SEGN)
         L = first
         For sk = 0 To sn - 1
-          seg = ((PeekL(rec + #NES_B_BANKS + 12) & $1FFFFFFF) | $A0000000) + sk * 96
+          seg = ((PeekL(rec + #NES_B_SEGE) & $1FFFFFFF) | $A0000000) + sk * #NES_SEG_BYTES
           k0 = PeekA(seg + 80) : k1 = PeekA(seg + 81) : sfx = PeekA(seg + 82) & 7 : sctrl = PeekA(seg + 83)
-          smask = PeekA(seg + 84) : sv = PeekU(seg + 86) : sbanks = PeekQ(seg + 88)
+          smask = PeekA(seg + 84) : sv = PeekU(seg + 86) : sbanks = seg + 88
           xlo = k0 * 8 : If k0 = 0 And (smask & 2) = 0 : xlo = 8 : EndIf
           xhi = k1 * 8
           fy = (sv >> 12) & 7
@@ -352,7 +353,7 @@ Procedure NesTwinBand(rec.i)
               If NesTwinRowB(sbanks, a | (fy << 1)) = 0
                 NesTwinF(8) + 1
               Else
-                key = (((sbanks >> (56 - 8 * ((a >> 10) & 7))) & 255) << 10) | (a & $3E0)
+                key = (PeekU(sbanks + ((a >> 9) & 14)) << 10) | (a & $3E0)
                 slot = NesTwinPair(key)
                 NesTwinTexRect(xs, xe, L, L + 1, pal, (tile & 1) * 8 + (xs - x0), slot * 8 + fy, 1, 1)
                 NesTwinF(7) + 1
@@ -388,7 +389,7 @@ Procedure NesTwinBand(rec.i)
               If empty
                 NesTwinF(8) + 1
               Else
-                key = (PeekA(rec + #NES_B_BANKS + ((a >> 10) & 7)) << 10) | (a & $3E0)
+                key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
                 slot = NesTwinPair(key)
                 NesTwinTexRect(xs, xe, L, L1, pal, (tile & 1) * 8 + (xs - x0), slot * 8 + fy, 1, 1)
                 NesTwinF(7) + 1
@@ -439,7 +440,7 @@ Procedure NesTwinBand(rec.i)
                 Next
                 If am
                   NesTwinDescriptors(4)
-                  key = (PeekA(rec + #NES_B_BANKS + ((a >> 10) & 7)) << 10) | (a & $3E0)
+                  key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
                   slot = NesTwinPair(key)
                   c = 0
                   While c < 8
@@ -478,7 +479,7 @@ Procedure NesTwinBand(rec.i)
             Next
             If empty = 0
               NesTwinDescriptors(4)
-              key = (PeekA(rec + #NES_B_BANKS + ((a >> 10) & 7)) << 10) | (a & $3E0)
+              key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
               slot = NesTwinPair(key)
               If at & 64
                 NesTwinTexRect(xs, xe, L, L1, at & 3, (ta & 1) * 8 + 7 - (xs - x0), slot * 8 + (r & 7), -1, 1 - 2 * flip)
