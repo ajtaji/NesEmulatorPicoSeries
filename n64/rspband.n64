@@ -798,7 +798,7 @@ nes_seg_first_free:
     lw t1, 4(t1)                     ; (both as KSEG1, sign-extended: compiled code and nes_seg_store write them)
     la t2, global_nessegend
     lw t2, 4(t2)
-    daddiu t1, t1, 3072                  ; 32 entries
+    daddiu t1, t1, 3328                  ; 32 entries x #NES_SEG_BYTES (104; the assembler takes no product here)
     sltu t1, t2, t1
     bnez t1, nes_seg_first_no        ; fewer than 32 entries free
     nop
