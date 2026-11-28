@@ -15,12 +15,8 @@
 ; #NES_WB_MEASURE (the measuring build): the Count register before and after, summed in NesWbStat: [0] all ticks,
 ; [1] bands, [2] the largest, [3] the Nt part's ticks. A Count tick is 2 CPU cycles.
 ; the split lines' segment entries (below, design note N.60)
-#NES_SEG_BYTES = 104                    ; (96 before the halfword banks: +88 holds eight halfwords now)
-CompilerIf #NES_RDP_SHOW
-  #NES_SEG_POOL = 39                    ; the show's: a 4 KB gap between two band-input slots (show.n64); 39 x 104 = 4,056
-CompilerElse
-  #NES_SEG_POOL = 64                    ; the checking builds' (6,656 B; ppu_cold.n64's line 0 says 6656)
-CompilerEndIf
+; (#NES_SEG_BYTES = 104 and #NES_SEG_POOL are declared in nes.n64 beside the band record's constants: twin.n64, which
+; comes before this file, reads them too)
 
 ; ======================================================================
 ; THE NAME-TABLE WRITE LOG (design note, section N.66). The shipped build (#NES_RDP_SHOW) and --rsp-check.

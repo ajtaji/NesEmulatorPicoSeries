@@ -142,6 +142,15 @@ CompilerIf #NES_UNIT
   #NES_B_SEGE = 44
   #NES_B_BANKS = 48
   #NES_B_PAL = 64
+  ; the split lines' segment entries (rspband.n64, design note N.60): 104 bytes each (96 before the halfword banks:
+  ; +88 holds eight halfwords now); the show's pool 39 entries in a 4 KB gap between two band-input slots (39 x 104
+  ; = 4,056), the checking builds' 64 (6,656 B; unit/ppu_cold.n64's line 0 says 6656)
+  #NES_SEG_BYTES = 104
+  CompilerIf #NES_RDP_SHOW
+    #NES_SEG_POOL = 39
+  CompilerElse
+    #NES_SEG_POOL = 64
+  CompilerEndIf
   ; THE APU SPLIT (step N6, design note N.25): the entries of the timing's two logs for the synthesis
   ; (unit/apu_cold.n64 writes them, apusynth.n64 reads them; the layout is in apu_cold.n64's header)
   #NES_APU_LOG_ENTRIES = 256
