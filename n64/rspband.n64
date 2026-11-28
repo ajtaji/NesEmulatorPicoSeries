@@ -339,7 +339,7 @@ nes_bwb_nt:
     cache 0x19, 48(t2)
     cache 0x19, 64(t2)
     cache 0x19, 80(t2)
-    ld t3, #NES_B_OAM(t2)            ; the band's OAM snapshot: NesOamBase + index x 256
+    lbu t3, #NES_B_OAM(t2)           ; the band's OAM snapshot: NesOamBase + index x 256 (the index is a byte)
     dsll t3, t3, 8
     la t8, global_nesoambase
     ld t8, 0(t8)
@@ -746,16 +746,17 @@ nes_seg_store_bg:
     sd v1, 80(t0)
     la t1, global_mapchrslots        ; the eight 1 KB CHR banks (64-bit each), a halfword each at +88
     daddiu t2, t0, 88
-    daddiu t8, t0, 104               ; the entry's end
-nes_seg_store_bank:
+    daddiu t8, t0, 102               ; slot 7's halfword: stored in the return's delay slot (the pinned run below
+nes_seg_store_bank:                  ; needs this procedure to end in a delay slot that is not a nop)
     ld t9, 0(t1)
     sh t9, 0(t2)
     daddiu t1, t1, 8
     daddiu t2, t2, 2
     bne t2, t8, nes_seg_store_bank
     nop
+    ld t9, 0(t1)
     jr ra
-    nop
+    sh t9, 0(t2)
   EndASM
 EndProcedure
 

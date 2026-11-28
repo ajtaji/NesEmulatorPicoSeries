@@ -776,8 +776,8 @@ nsb_cmd:
     ld s5, 0(t0)                     ; b: the band's index in its frame
     lui t2, 0x1FFF
     ori t2, t2, 0xFFFF               ; physical addresses
-    ld t1, 40(s0)                    ; +40: the OAM snapshot's index
-    dsll t1, t1, 8
+    lbu t1, #NES_B_OAM(s0)           ; +40: the OAM snapshot's index (ONE BYTE since the halfword banks: a doubleword
+    dsll t1, t1, 8                   ; read shifted the index out and every band drew from snapshot 0 - step 5's red check)
     la t0, global_nesoambase
     ld t0, 0(t0)
     daddu t1, t1, t0

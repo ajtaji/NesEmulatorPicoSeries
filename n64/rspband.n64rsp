@@ -65,8 +65,8 @@
 ;  (#RSP_SEGMENT_BASE), run one after the other by RspqCommand's loop - each names the next in the job's scratch
 ;  (+1012 the segment, +1016 the procedure; 0 ends the job): NesRspBandA (segment 1: inputs, modes, backdrop, the pair
 ;  table, TLUT, sprite selection, the behind sprites' bitmap at 976 / 980), NesRspBandB (segment 2: the three layers,
-;  the band's end), and since design note N.60 NesRspBandS (segment 6: a split line's segments - the record's +56 the
-;  count, +60 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule) and NesRspBandE
+;  the band's end), and since design note N.60 NesRspBandS (segment 6: a split line's segments - the record's +41 the
+;  count, +44 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule) and NesRspBandE
 ;  (segment 6: the end after segment 7). A plain band runs A, B; a band a behind sprite meets A, B, Q, E; a split
 ;  line's record A, B, S, Q, E. What they call is resident in NesRspCommon. Scratch 960-1023 is the chain's and the
 ;  new steps' (each says what it uses).
@@ -1936,9 +1936,9 @@ nbqa_16:
     or k0, k0, v0
 nbqa_ta:
     sw t9, global_rspq_scratch+964(zero)     ; ta
-    srl v0, k0, 10
-    andi v0, v0, 7
-    lbu v0, global_rspq_scratch+48(v0)       ; its bank number
+    srl v0, k0, 9                            ; (k0 >> 10) x 2: the slot's halfword
+    andi v0, v0, 14
+    lhu v0, global_rspq_scratch+48(v0)       ; its bank number (a halfword, as the record's +48 holds them)
     sll v0, v0, 10
     andi k0, k0, 0x3E0
     or k0, k0, v0                            ; the key
