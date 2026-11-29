@@ -2114,10 +2114,9 @@ c65_rd_dev:                  ; $2000-$7FFF
     nop                      ; open bus - step 4, Action 52's nibble RAM)
     ld t1, global_mapramenable-global_nesmmc3bias(a3)
     beqz t1, c65_rd_open
-    andi t1, t2, 0x1FFF
-    la t0, global_mapram     ; enabled work RAM
-    addu t0, t0, t1
-    jr ra
+    ld t0, 32(a3)            ; (delay slot) enabled work RAM: NesMmc3Bias(4) = the 8 KB shown at $6000 - $6000 (MapRam
+    addu t0, t0, t2          ; for every board; the MMC5 module points it at the RAM bank $5113 selects, mapper
+    jr ra                    ; modules step 8; LoadGame sets it, nes.n64) - two instructions fewer than the fixed MapRam
     lbu v1, 0(t0)
 c65_rd_open:
     jr ra
@@ -2226,8 +2225,8 @@ c65_wr_call:                 ; everything else: the call-out to NesWrite
     jal c65_in
     nop
     ld t2, global_c65ea-global_nesmmc3bias(a3)
-    sltiu t1, t2, 0x6000     ; a write at $6000-$FFFF may change what is mapped (MMC3 banks,
-    bnez t1, c65_wr_kept     ; work RAM enable): rebuild the fetch region
+    sltiu t1, t2, 0x5000     ; a write at $5000-$FFFF may change what is mapped (MMC3 banks, work RAM enable;
+    bnez t1, c65_wr_kept     ; the MMC5's registers at $5100-$5117, mapper modules step 8): rebuild the fetch region
     nop
     or s4, zero, zero
 c65_wr_kept:
@@ -2427,9 +2426,8 @@ c65_rebase:                  ; a1 = PC
     nop
     ld t1, global_mapramenable-global_nesmmc3bias(a3)
     beqz t1, c65_fetch_slow
-    ori s2, zero, 0x6000     ; enabled work RAM: one 8 KB region
-    la t1, global_mapram
-    subu s3, t1, s2
+    ori s2, zero, 0x6000     ; enabled work RAM: one 8 KB region, through NesMmc3Bias(4) (the $6000 bias, as c65_rd_dev)
+    ld s3, 32(a3)
     b c65_refetch
     ori s4, zero, 0x1FFD
 c65_rebase_ram:              ; one 2 KB mirror of internal RAM
@@ -2502,9 +2500,8 @@ c65_peek:                    ; leaf: t1 = the byte at guest address t2 (no side 
     nop
     ld t1, global_mapramenable-global_nesmmc3bias(a3)
     beqz t1, c65_bad_fetch
-    andi t1, t2, 0x1FFF
-    la t0, global_mapram
-    addu t0, t0, t1
+    ld t0, 32(a3)            ; (delay slot) the $6000 bias (NesMmc3Bias(4), as c65_rd_dev)
+    addu t0, t0, t2
     jr ra
     lbu t1, 0(t0)
 c65_peek_ram:

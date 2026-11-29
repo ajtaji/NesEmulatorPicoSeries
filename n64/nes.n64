@@ -407,10 +407,14 @@ Procedure.i LoadGame()
     NameDescDirty=0
   CompilerEndIf
   NesTiming(#GAME_PAL)
+  ; the core's $6000-$7FFF read goes through NesMmc3Bias(4) (cpu6502.n64, c65_rd_dev): MapRam for every board; the
+  ; MMC5 module points it at the RAM bank $5113 selects (modules/mmc5_cold.n64, m5_prg_update)
+  NesMmc3Bias(4)=@MapRam(0)-$6000
   CompilerIf #NES_UNIT
     ; the shared MapperInit for the mappers whose modules start from it (MMC1, CNROM, AxROM, Color Dreams); MMC3's
-    ; module does its work in assembly (modules/mmc3_cold.n64), and NROM / UxROM / GxROM's call it themselves
-    If CartMapper<>0 And CartMapper<>2 And CartMapper<>66 And CartMapper<>4 : MapperInit() : EndIf
+    ; module does its work in assembly (modules/mmc3_cold.n64), and NROM / UxROM / GxROM's call it themselves; MMC5's
+    ; too (modules/mmc5_cold.n64: the shared M5Init would clear the 128 KB M5Ram the unit build stages to one byte)
+    If CartMapper<>0 And CartMapper<>2 And CartMapper<>66 And CartMapper<>4 And CartMapper<>5 : MapperInit() : EndIf
     ; then the installed module's own power-on (its cold slot's init, modules/install.n64): MapperInit (the shared
     ; core's) gave every mapper the state's power-on and MMC3's bank publication; a module publishes its own banks
     NesModuleInit()

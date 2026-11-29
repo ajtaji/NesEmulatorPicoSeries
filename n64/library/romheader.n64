@@ -111,9 +111,11 @@ Procedure.i NesRomSaveBytes(header.i, mapper.i)
         If shift : size=64<<shift : EndIf
       Else
         size=NesRomRam(header,mapper)
-        If mapper=5 And size=16384 : size=8192 : EndIf
         If mapper=24 Or mapper=26 : size=8192 : EndIf
       EndIf
+      ; MMC5: the first 8 KB chip is the one the battery keeps (the save profile's rule); the unit's save backing is
+      ; MapRam, which is that chip - RAM bank 0 (modules/mmc5_cold.n64); the other banks live in the cartridge arena
+      If mapper=5 And size>8192 : size=8192 : EndIf
       ; The runtime reserves a stable external bank before N163 internal RAM.
       If mapper=19 : ProcedureReturn 8320 : EndIf
       ProcedureReturn size
