@@ -407,9 +407,12 @@ Procedure.i LoadGame()
     NameDescDirty=0
   CompilerEndIf
   NesTiming(#GAME_PAL)
-  ; the core's $6000-$7FFF read goes through NesMmc3Bias(4) (cpu6502.n64, c65_rd_dev): MapRam for every board; the
-  ; MMC5 module points it at the RAM bank $5113 selects (modules/mmc5_cold.n64, m5_prg_update)
-  NesMmc3Bias(4)=@MapRam(0)-$6000
+  CompilerIf #GAME_MAPPER=4 Or #NES_UNIT
+    ; the core's $6000-$7FFF read goes through NesMmc3Bias(4) (cpu6502.n64, c65_rd_dev): MapRam for every board; the
+    ; MMC5 module points it at the RAM bank $5113 selects (modules/mmc5_cold.n64, m5_prg_update). The table exists in
+    ; the builds that run the assembly core (the declaration above); the compiled per-mapper cores read MapRam themselves.
+    NesMmc3Bias(4)=@MapRam(0)-$6000
+  CompilerEndIf
   CompilerIf #NES_UNIT
     ; the shared MapperInit for the mappers whose modules start from it (MMC1, CNROM, AxROM, Color Dreams); MMC3's
     ; module does its work in assembly (modules/mmc3_cold.n64), and NROM / UxROM / GxROM's call it themselves; MMC5's
