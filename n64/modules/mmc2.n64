@@ -14,11 +14,24 @@
 ; THE LATCHES (ExtraLatch0 / ExtraLatch1, 1 at power-on) flip on PPU PATTERN FETCHES, by the picture itself, never by a
 ; CPU write: a fetch of $0FD8 clears latch 0, $0FE8 sets it; a fetch in $1FD8-$1FDF clears latch 1, $1FE8-$1FEF sets
 ; it (the second pattern byte of tiles $FD / $FE; the triggering fetch reads the OLD bank). The reference applies the
-; rule per tile in its renderer (ExtraLatchTile at every background fetch, ExtraLatchSprites per sprite row). THIS
-; MODULE, AS BUILT (8m): the latches stay at their power-on value and the picture's banks are ExtraRegs(1) / ExtraRegs(3);
-; the latch rule is the next step's (the fetch walk with the deadline look-ahead for the background, the sprite latch
-; per line), decided from the PICDUMP of Punch-Out!! against the old renderer (the per-mapper compiled build, which
-; draws MMC2 with the reference renderer: visible.n64, sprites.n64 under #GAME_MAPPER=9).
+; rule per tile in its renderer (ExtraLatchTile at every background fetch, ExtraLatchSprites per sprite row of a line).
+; THIS MODULE'S FETCH WALK (ppu_ticks, m2_e_pputicks; design note 8m): the latch has no CPU-visible effect, so the walk
+; runs LATE, at every bus sync (u_workeradvance calls ppu_ticks before u_ppuadvance): it replays the fetches of
+; [PpuClock, the sync's stamp] in the reference renderer's order - for each visible line L: the sprites of L in the line's
+; cache order (at the end of line L - 1, dot 257: their LAST flip of each latch is the line's state - the per-line rule;
+; the reference reads each sprite with the state the sprites before it left, which differs only when a line's sprites
+; flip a latch twice between different banks), then the 32 background spans k of line L (the tile at v, and the tile
+; after it when fine X is not 0, as PpuRender8Reference's callback form fetches them; latch 0 flips only when fine Y is
+; 0, since $0FD8 / $0FE8 are single addresses). A flip is PUBLISHED where the renderer sees it: the PPU is first advanced
+; to the first CPU cycle whose dot is past the span's first dot (u_ppuadvance from inside the walk, NesPpuTo and
+; PpuClock moved with it; the worker advances the rest afterwards), then MapperChr republishes the half - its u_ppucut
+; lands the band cut inside the line, so the line is a split line drawn by the old path span by span with the banks
+; current at each span (spans k + 1 .. with the new bank, as the reference), or, for the sprites' flip, at dot 257 of
+; the line before (a complete line: no split). The walk's own state between calls: ExtraLatch0 / ExtraLatch1 and
+; ExtraRegs(4) = the line whose sprites were last applied. NTSC's three dots a cycle (the A12 walk's rule too).
+; THE BAND LIMIT: every mid-line flip splits its line; Punch-Out!!'s menus split 16 lines a frame, the wipe into a
+; fight up to 72 - beyond the 32 records a frame those lines go to the old path (the coordinator's ruling: accepted, as
+; Pinbot's, Klax's and Batman's; the picture is right). The fight has no background flip.
 ; Every bank is published through the common helpers (mmc3_registers.n64): MapperPrg (8 KB slots, masked by the ROM's
 ; size), MapperChr (1 KB slots, the band cut, the CHR-RAM copy), MapperMirror (0 horizontal, 1 vertical).
 ;
@@ -27,8 +40,8 @@
 ; guest-timed: a CHR bank changes the picture mid-line); $6000-$7FFF through the untimed work-RAM entry (+32). The timed
 ; path stamps the write, then branches to write_sync (+40) with its 32-byte frame on the stack (0(sp) = ra): every
 ; device is brought to the write (u_workeradvance), the register applied, then the common close, as the boards'.
-; THE ENTRIES (unit/slot.n64): budget the full window and the common DMC bound; irq_deadline never; ppu_ticks,
-; ppu_addr, clock_irq, cpu_ticks nothing; read the open bus.
+; THE ENTRIES (unit/slot.n64): budget the full window and the common DMC bound; irq_deadline never; ppu_ticks the
+; fetch walk; ppu_addr, clock_irq, cpu_ticks nothing; read the open bus.
 ; THE CONTRACT (modules/mmc3.n64's): in through the table; out by j / jal to common labels only; a relative branch
 ; never leaves the two slots (build.py, check_mapper_slot).
 ; CHECKED BY: the MMC2 conformance cart (bench: rdp-tools conform_mmc2.py, carts/conform_mmc2.s: the PRG bank, the
@@ -41,8 +54,8 @@ u_mappercpubudget:                  ; +0
 u_nesmmc3fetchdeadline:             ; +8 never: the largest positive cycle
     b m2_e_never
     nop
-u_mapperpputicks:                   ; +16 no PPU clocking (the latch rule: 8m)
-    jr ra
+u_mapperpputicks:                   ; +16 the fetch walk: the latches by the PPU's fetches (below, 8m)
+    b m2_e_pputicks
     nop
 u_mappera12:                        ; +24 no PPU-bus watch
     jr ra
@@ -289,4 +302,428 @@ m2_chr_slot:
     ld ra, 0(sp)
     jr ra
     daddiu sp, sp, 32
+
+; ---- ppu_ticks: THE FETCH WALK (the header; design note 8m). In: a0 = CPU cycles since NesMmc3FetchClock (the sync's
+; stamp = NesMmc3FetchClock + a0). Nothing while rendering is off or the PPU is at the stamp already. Otherwise the
+; lines from the PPU's position (PpuLine, PpuDot, PpuV at PpuClock) to the stamp are walked: for each visible line L,
+; the sprites of L + 1 at dot 257 (m2w_sprites: the line's end state of each latch), then the next line's spans from its
+; dot 0 (the tile at v and, with fine X, the tile after it). An event whose cut cycle lies past the stamp stops the
+; walk unapplied; the next call starts at the PPU's new position and finds it again (its span's first dot is at or
+; past that position; the sprite event is found while the dot is below 257, and ExtraRegs(4) says when it was done).
+; FRAME (112 B): 0 ra | 8-64 s0-s7 | 72 base: dots from the PPU's position to line L's dot 0 (negative on the PPU's own
+; line) | 80 k | 88 / 96 a0 / a1 across a call | 104 ra of m2w_flip / m2w_sprites.
+; REGISTERS: s0 the PPU's cycle (PpuClock), s1 the stamp, s2 / s3 unused after the start, s4 v (the next span's tile),
+; s5 flags (bit 0 background on, 1 fine X <> 0, 2 8 x 16 sprites, 3 the sprites' table, 4 the background's table),
+; s6 = @ExtraLatch0, s7 = L.
+; THE PLAIN TWIN (per call):
+;   target = NesMmc3FetchClock + a0 : If PpuClock >= target Or (PpuMask & 24) = 0 : ProcedureReturn : EndIf
+;   L = PpuLine : base = -PpuDot : v = PpuV
+;   Repeat
+;     If base > 3 (target - PpuClock) : Break : EndIf              ; every event ahead lies past the stamp
+;     If L >= 240 : base + 341 (PpuLineCount - L) - (PpuOdd) : L = 0 : v = PpuT : Continue : EndIf
+;     If PpuMask & 8 : For k = Max(0, (-base + 7) / 8) To 31 : tile v (and v + 1 with fine X): a $FD / $FE flips the
+;        background table's latch (latch 0 only with fine Y = 0) -> m2w_flip(which, value, 8 k + 1) : v = v + 1 : Next : EndIf
+;     If L + 1 < 240 And ExtraRegs(4) <> L + 1 : the end state of line L + 1's sprites -> m2w_flip(.., 257) each
+;        : ExtraRegs(4) = L + 1 : EndIf
+;     v = IncY(v) & $7BE0 | PpuT & $041F : base + 341 : L + 1
+;   ForEver
+;   m2w_flip(which, value, d): If ExtraLatch(which) = value : ProcedureReturn : EndIf
+;     n = PpuClock + Max(0, (base + d + 2) / 3) : If n > target : STOP : EndIf
+;     If n > PpuClock : NesPpuTo = n : PpuAdvance(n - PpuClock) : base - 3 (n - PpuClock) : PpuClock = n : EndIf
+;     ExtraLatch(which) = value : For i = 0 To 3 : MapperChr(4 which + i, ExtraRegs(2 which + value) * 4 + i) : Next
+m2_e_pputicks:
+    la t0, global_nesmmc3fetchclock
+    ld t1, 0(t0)
+    daddu a1, t1, a0                ; the stamp
+    la t0, global_ppuclock
+    ld t2, 0(t0)
+    slt t3, t2, a1
+    beqz t3, m2w_leaf               ; the PPU is at the stamp (or past it): nothing to walk
+    nop
+    la t0, global_ppumask
+    ld t3, 0(t0)
+    andi t3, t3, 24
+    beqz t3, m2w_leaf               ; rendering off: no fetch, no flip
+    nop
+    daddiu sp, sp, -112
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    sd s2, 24(sp)
+    sd s3, 32(sp)
+    sd s4, 40(sp)
+    sd s5, 48(sp)
+    sd s6, 56(sp)
+    sd s7, 64(sp)
+    move s0, t2                     ; the PPU's cycle
+    move s1, a1                     ; the stamp
+    la t0, global_ppuline
+    ld s7, 0(t0)                    ; L = the PPU's line
+    ld t1, global_ppudot-global_ppuline(t0)
+    dsubu t1, zero, t1
+    sd t1, 72(sp)                   ; base = -dot
+    ld s4, global_ppuv-global_ppuline(t0)
+    ld t1, global_ppumask-global_ppuline(t0)
+    andi s5, t1, 8
+    srl s5, s5, 3                   ; bit 0: the background shown
+    ld t1, global_ppufinex-global_ppuline(t0)
+    sltu t1, zero, t1
+    sll t1, t1, 1
+    or s5, s5, t1                   ; bit 1: fine X <> 0
+    ld t1, global_ppuctrl-global_ppuline(t0)
+    andi t2, t1, 32
+    srl t2, t2, 3
+    or s5, s5, t2                   ; bit 2: 8 x 16 sprites
+    andi t2, t1, 8
+    or s5, s5, t2                   ; bit 3: the sprites' table
+    andi t2, t1, 16
+    or s5, s5, t2                   ; bit 4: the background's table
+    la s6, global_extralatch0
+m2w_line:
+    dsubu t0, s1, s0
+    dsll t1, t0, 1
+    daddu t0, t0, t1                ; 3 (stamp - PpuClock): the dots the PPU can still move this call
+    ld t1, 72(sp)
+    slt t2, t0, t1
+    bnez t2, m2w_done               ; line L begins past the stamp: every event ahead does
+    sltiu t2, s7, 240
+    beqz t2, m2w_blank              ; the blank lines and the pre-render line: to the next frame's line 0
+    andi t2, s5, 1
+    beqz t2, m2w_spr                ; the background off: no tile fetch (the sprites are still evaluated)
+    dsubu t2, zero, t1              ; -base: the PPU's dot on its own line, below zero on a later line
+    blez t2, m2w_span_first
+    move t3, zero                   ; k = 0
+    daddiu t2, t2, 7
+    dsra t3, t2, 3                  ; k = ceil(dot / 8): the first span not yet consumed
+m2w_span_first:
+    sltiu t2, t3, 32
+    beqz t2, m2w_spr                ; no span left on this line
+    sd t3, 80(sp)
+m2w_span:
+    andi t0, s4, 0xFFF
+    la t1, global_nt
+    daddu t1, t1, t0
+    lbu a0, 0(t1)                   ; the tile of the span's first fetch
+    jal m2w_bgtile
+    nop
+    bnez v0, m2w_done               ; its cut lies past the stamp
+    andi t0, s5, 2
+    beqz t0, m2w_span_next          ; fine X = 0: one tile a span
+    nop
+    jal m2w_incx                    ; the tile after it: v + 1 (the coarse-X step, the table wrap)
+    move v0, s4
+    andi t0, v0, 0xFFF
+    la t1, global_nt
+    daddu t1, t1, t0
+    lbu a0, 0(t1)
+    jal m2w_bgtile
+    nop
+    bnez v0, m2w_done
+    nop
+m2w_span_next:
+    jal m2w_incx                    ; v = the next span's tile
+    move v0, s4
+    move s4, v0
+    ld t3, 80(sp)
+    daddiu t3, t3, 1
+    sltiu t2, t3, 32
+    bnez t2, m2w_span
+    sd t3, 80(sp)
+m2w_spr:
+    daddiu a0, s7, 1                ; the sprites of line L + 1, at dot 257 of line L
+    sltiu t0, a0, 240
+    beqz t0, m2w_nextline           ; line 240: no sprites to fetch
+    nop
+    la t0, global_extraregs
+    ld t1, 32(t0)
+    beq t1, a0, m2w_nextline        ; done in an earlier call
+    nop
+    jal m2w_sprites                 ; v0 / v1 = the line's end value of latch 0 / 1, or -1
+    nop
+    bltz v0, m2w_spr_1
+    sd v1, 80(sp)                   ; (k's slot: the spans are done)
+    move a1, v0
+    move a0, zero
+    jal m2w_flip                    ; latch 0 at dot 257
+    addiu a2, zero, 257
+    bnez v0, m2w_done
+    nop
+m2w_spr_1:
+    ld a1, 80(sp)
+    bltz a1, m2w_spr_done
+    addiu a0, zero, 1
+    jal m2w_flip                    ; latch 1 at dot 257
+    addiu a2, zero, 257
+    bnez v0, m2w_done
+    nop
+m2w_spr_done:
+    la t0, global_extraregs
+    daddiu t1, s7, 1
+    sd t1, 32(t0)                   ; ExtraRegs(4) = L + 1: its sprites applied
+m2w_nextline:
+    ; v of the next line: IncY, then t's horizontal bits (the PPU's rule at dots 256 / 257)
+    lui t0, 0
+    ori t0, t0, 0x7000
+    and t1, s4, t0
+    bne t1, t0, m2w_incy_fine       ; fine Y below 7: + $1000
+    daddiu t2, s4, 0x1000
+    xor t2, s4, t0                  ; fine Y = 0 ...
+    srl t1, t2, 5
+    andi t1, t1, 31                 ; ... coarse Y
+    addiu t3, t1, -29
+    beqz t3, m2w_incy_29
+    addiu t3, t1, -31
+    beqz t3, m2w_incy_31
+    nop
+    b m2w_incy_fine
+    daddiu t2, t2, 32               ; coarse Y + 1
+m2w_incy_29:
+    andi t3, t2, 0x03E0
+    xor t2, t2, t3                  ; coarse Y 29 -> 0 ...
+    b m2w_incy_fine
+    xori t2, t2, 0x0800             ; ... the vertical table flips
+m2w_incy_31:
+    andi t3, t2, 0x03E0
+    xor t2, t2, t3                  ; coarse Y 31 -> 0, no flip
+m2w_incy_fine:
+    andi t2, t2, 0x7BE0             ; the vertical bits
+    la t0, global_pput
+    ld t1, 0(t0)
+    andi t1, t1, 0x041F
+    or s4, t2, t1                   ; | t's horizontal bits
+    ld t1, 72(sp)
+    daddiu t1, t1, 341
+    sd t1, 72(sp)                   ; base: the next line's dot 0
+    b m2w_line
+    daddiu s7, s7, 1
+m2w_blank:                          ; L >= 240: to line 0 of the next frame (the odd frame's pre-render line is one
+    la t0, global_ppulinecount      ; dot short while rendering - it is on here)
+    ld t1, 0(t0)
+    dsubu t1, t1, s7                ; the lines to the wrap
+    addiu t2, zero, 341
+    mult t1, t2
+    la t0, global_ppuodd
+    ld t2, 0(t0)
+    ld t1, 72(sp)
+    mflo t0
+    daddu t1, t1, t0
+    dsubu t1, t1, t2
+    sd t1, 72(sp)                   ; base = the next frame's line 0
+    la t0, global_pput
+    ld s4, 0(t0)
+    andi s4, s4, 0x7FFF             ; v = t (the pre-render line's reload)
+    b m2w_line
+    move s7, zero
+m2w_done:
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    ld s2, 24(sp)
+    ld s3, 32(sp)
+    ld s4, 40(sp)
+    ld s5, 48(sp)
+    ld s6, 56(sp)
+    ld s7, 64(sp)
+    jr ra
+    daddiu sp, sp, 112
+m2w_leaf:
+    jr ra
+    nop
+
+; m2w_incx: v0 = v0 + 1 coarse X (31 wraps to 0 and flips the horizontal table), as PpuRender8Reference. Leaf: t0, t1.
+m2w_incx:
+    andi t0, v0, 31
+    addiu t1, zero, 31
+    bne t0, t1, m2w_incx_plain
+    nop
+    andi v0, v0, 0x7FE0
+    jr ra
+    xori v0, v0, 0x400
+m2w_incx_plain:
+    jr ra
+    daddiu v0, v0, 1
+
+; m2w_bgtile: the span's fetch of tile a0 (the span k at 80(sp), v in s4 for fine Y). $FD clears / $FE sets the latch
+; of the background's table (flags bit 4); latch 0 only with fine Y = 0. Out v0 = 1 when the cut lies past the stamp
+; (the walk stops), else 0. Clobbers t0-t3, a0-a2, v0 and what m2w_flip may.
+m2w_bgtile:
+    xori t0, a0, 0xFD
+    sltiu t0, t0, 1                 ; $FD
+    xori t1, a0, 0xFE
+    sltiu t1, t1, 1                 ; $FE
+    or t2, t0, t1
+    beqz t2, m2w_bgtile_none
+    andi t2, s5, 16
+    srl a0, t2, 4                   ; which: the background's table
+    bnez a0, m2w_bgtile_flip
+    move a1, t1                     ; the value: 1 for $FE
+    srl t2, s4, 12
+    andi t2, t2, 7
+    bnez t2, m2w_bgtile_none        ; table 0: only fine Y 0 fetches $0FD8 / $0FE8
+    nop
+m2w_bgtile_flip:
+    ld a2, 80(sp)
+    sll a2, a2, 3
+    j m2w_flip                      ; m2w_flip(which, value, 8 k + 1): a tail jump, v0 its answer
+    addiu a2, a2, 1
+m2w_bgtile_none:
+    jr ra
+    move v0, zero
+
+; m2w_sprites: the end state of the sprites of line a0 (the reference's ExtraLatchSprites, each sprite's fetch in the
+; line's cache order; the last flip of each latch wins). Out v0 = latch 0's value or -1 (no flip), v1 = latch 1's.
+; Clobbers t0-t3, a0-a7, v0, v1; the cache rebuilt when OAM changed (PpuBuildSpriteCache, as MapperSpriteFetch).
+; THE PLAIN TWIN: For i = 0 To Min(CachedCount(L), 8) - 1 : j = CachedSprite(8 L + i) : y = Oam(4 j) : tile = Oam(4 j + 1)
+;   row = L - y - 1 : If Oam(4 j + 2) & 128 : row = height - 1 - row : EndIf
+;   If 8 x 16 : which = tile & 1 : tile = (tile & $FE) + (row >> 3) : row = row & 7 : Else : which = PpuCtrl bit 3 : EndIf
+;   If tile = $FD Or tile = $FE : If which Or row = 0 : out(which) = Bool(tile = $FE) : EndIf : EndIf : Next
+m2w_sprites:
+    la t0, global_oamcachedirty
+    ld t1, 0(t0)
+    beqz t1, m2w_sprites_cached
+    sd a0, 88(sp)
+    sd ra, 104(sp)
+    jal ppubuildspritecache         ; OAM changed since the cache was built
+    nop
+    ld ra, 104(sp)
+    ld a0, 88(sp)
+m2w_sprites_cached:
+    daddiu v0, zero, -1
+    daddiu v1, zero, -1
+    la t0, global_cachedcount
+    daddu t0, t0, a0
+    lbu t1, 0(t0)
+    beqz t1, m2w_sprites_done       ; no sprite on the line
+    sltiu t2, t1, 9
+    bnez t2, m2w_sprites_count
+    sll t3, a0, 3
+    addiu t1, zero, 8               ; the overflow mark 9, and more than 8: the first eight
+m2w_sprites_count:
+    la a2, global_cachedsprite
+    daddu a2, a2, t3                ; the line's eight indices
+    daddu a3, a2, t1                ; the end
+    la a4, global_oam
+    andi a5, s5, 4
+    srl a5, a5, 2
+    sll a5, a5, 3
+    addiu a5, a5, 8                 ; the height: 8, or 16
+m2w_sprite:
+    lbu t0, 0(a2)
+    sll t0, t0, 2
+    daddu t0, a4, t0                ; the sprite's OAM bytes
+    lbu t1, 0(t0)                   ; y
+    lbu t2, 1(t0)                   ; the tile
+    lbu t3, 2(t0)                   ; the attributes
+    dsubu t1, a0, t1
+    daddiu t1, t1, -1               ; row = L - y - 1
+    andi t3, t3, 128
+    beqz t3, m2w_sprite_row
+    andi a6, s5, 4
+    dsubu t1, a5, t1
+    daddiu t1, t1, -1               ; flipped: height - 1 - row
+m2w_sprite_row:
+    beqz a6, m2w_sprite_8           ; 8 x 8: the table from PPUCTRL bit 3
+    andi a7, s5, 8
+    andi a7, t2, 1                  ; 8 x 16: the tile's bit 0 is the table ...
+    andi t2, t2, 0xFE
+    srl a6, t1, 3
+    addu t2, t2, a6                 ; ... its upper or lower half by the row
+    b m2w_sprite_tile
+    andi t1, t1, 7
+m2w_sprite_8:
+    srl a7, a7, 3                   ; which = PPUCTRL bit 3
+m2w_sprite_tile:
+    xori a6, t2, 0xFD
+    beqz a6, m2w_sprite_fd
+    xori a6, t2, 0xFE
+    bnez a6, m2w_sprite_next        ; another tile: no flip
+    nop
+    bnez a7, m2w_sprite_set1        ; $FE at $1000: latch 1 = 1
+    nop
+    bnez t1, m2w_sprite_next        ; $FE at $0000: row 0 alone fetches $0FE8
+    nop
+    b m2w_sprite_next
+    addiu v0, zero, 1
+m2w_sprite_set1:
+    b m2w_sprite_next
+    addiu v1, zero, 1
+m2w_sprite_fd:
+    bnez a7, m2w_sprite_clear1      ; $FD at $1000: latch 1 = 0
+    nop
+    bnez t1, m2w_sprite_next        ; $FD at $0000: row 0 alone fetches $0FD8
+    nop
+    b m2w_sprite_next
+    move v0, zero
+m2w_sprite_clear1:
+    move v1, zero
+m2w_sprite_next:
+    daddiu a2, a2, 1
+    bne a2, a3, m2w_sprite
+    nop
+m2w_sprites_done:
+    jr ra
+    nop
+
+; m2w_flip: the flip of latch a0 to a1 at dot a2 of line L (the header's plain twin). Out v0 = 1 when its cut cycle lies
+; past the stamp (nothing applied: the walk stops), else 0 (applied, or no change). Clobbers t0-t3, a0-a3, v0, and what
+; u_ppuadvance and MapperChr may; s0 and base move with the PPU.
+m2w_flip:
+    sll t0, a0, 3
+    daddu t0, s6, t0
+    ld t1, 0(t0)
+    beq t1, a1, m2w_flip_same       ; the latch holds the value already
+    ld t2, 72(sp)
+    daddu t2, t2, a2                ; the dots from the PPU's position to the event
+    blez t2, m2w_flip_now           ; at or behind it: the cut at the PPU's position
+    move t3, s0
+    daddiu t2, t2, 2
+    lui t3, 0xAAAA
+    ori t3, t3, 0xAAAB              ; (lui sign-extends: the 32-bit multiply reads the low word alone)
+    multu t2, t3
+    mfhi t3
+    srl t3, t3, 1                   ; (dots + 2) / 3 = ceil(dots / 3): the cycles to the first boundary past the span's first dot
+    daddu t3, s0, t3
+m2w_flip_now:
+    slt t1, s1, t3
+    bnez t1, m2w_flip_stop          ; past the stamp: the next call's
+    sd ra, 104(sp)
+    beq t3, s0, m2w_flip_apply      ; the PPU is there
+    sd a0, 88(sp)
+    sd a1, 96(sp)
+    la t0, global_nespputo
+    sd t3, 0(t0)                    ; the advance's stamp (the NMI's timing reads it)
+    la t0, global_ppuclock
+    sd t3, 0(t0)                    ; PpuClock = n (the worker advances the rest from here)
+    dsubu a0, t3, s0
+    ld t1, 72(sp)
+    dsll t2, a0, 1
+    daddu t2, t2, a0
+    dsubu t1, t1, t2
+    sd t1, 72(sp)                   ; base moves with the PPU
+    move s0, t3
+    jal u_ppuadvance                ; the PPU to the cut: the spans before it drawn with the old bank
+    nop
+    ld a0, 88(sp)
+    ld a1, 96(sp)
+m2w_flip_apply:
+    sll t0, a0, 3
+    daddu t0, s6, t0
+    sd a1, 0(t0)                    ; ExtraLatch(which) = value
+    sll t1, a0, 1
+    addu t1, t1, a1
+    sll t1, t1, 3
+    la t2, global_extraregs
+    daddu t2, t2, t1
+    ld a1, 0(t2)                    ; ExtraRegs(2 which + value)
+    sll a1, a1, 2                   ; x 4: the 4 KB bank's first 1 KB bank
+    sll a0, a0, 2                   ; the half's first slot
+    jal m2_chr_slots                ; MapperChr x 4: the band cut, the window
+    addiu a2, a0, 4
+    ld ra, 104(sp)
+m2w_flip_same:
+    jr ra
+    move v0, zero
+m2w_flip_stop:
+    jr ra
+    addiu v0, zero, 1
   EndASM
