@@ -31,6 +31,7 @@ Global NesRuntimeRefusal.i        ; why NesRuntimeLoad refused: 0 none, 1 the ca
 ;   prg = PeekA(header + 4) * 16384 : chrBytes = PeekA(header + 5) * 8192
 ;   size = prg : If prg = 16384 : size = 32768 : EndIf : If CartMapper = #NRL_PAIRED_MAPPER : size = prg * 2 : EndIf
 ;   chrStorage = chrBytes : If chrStorage = 0 : chrStorage = NesRomChrRam(CartMapper) : EndIf
+;   If CartMapper = 119 : chrStorage + 8192 : EndIf       ; TQROM: 8 KB of CHR-RAM behind the CHR-ROM (cleared after the read)
 ;   NesPrgOnCart = 0 : NesRuntimeRefusal = 0 : arena = 0
 ;   If chrStorage > #CART_CHR_BANKS * 8192
 ;     ; THE CHR ARENAS IN THE EXPANSION PAK'S ARENA (step 5, Action 52's 512 KB CHR): the decoded table (= CHR), the CI4
@@ -74,6 +75,7 @@ Global NesRuntimeRefusal.i        ; why NesRuntimeLoad refused: 0 none, 1 the ca
 ;   If NesCartRead(#NES_RUNTIME_BASE + 16 + prg, CartChr, chrBytes) = 0 : ProcedureReturn 0 : EndIf
 ;   CartPrgBanks = size / 32768 : CartChrBanks = chrStorage / 8192
 ;   CartChrRam = Bool(chrBytes = 0) : ChrWritable = CartChrRam : MapChrRam = CartChrRam : MapChrBytes = chrStorage
+;   If CartMapper = 119 : ChrWritable = 1 : MapChrRam = 1 : EndIf   ; TQROM: the window layout, writable (the ROM banks spared)
 ;   MapPrgBytes = prg : MapRamBytes = NesRomRam(header, CartMapper)
 ;   CartConflicts = Bool(((m = 2 Or m = 3 Or m = 66) And sub <> 1) Or ((m = 7 Or m = 11) And sub = 2) Or (m = 34 And chrBytes = 0) Or m = 13)
 ;   PpuMirroring = flags & 1 : MapFourScreen = Bool(flags & 8)
@@ -167,6 +169,12 @@ nrl_size_done:
     jal nesromchrram                ; CHR-RAM: the board's size
     move a0, t0
 nrl_chr_storage:
+    ld t0, 80(sp)                   ; TQROM (119): 8 KB of CHR-RAM behind the CHR-ROM in the same arena (its banks are
+    addiu t0, t0, -119              ; the ROM's count and up; the module maps a bank with bit 6 there), so that every
+    bnez t0, nrl_chr_stored         ; reader - the hot core's biases, the RSP's bank numbers, the pairs - sees one CHR
+    nop
+    daddiu a0, a0, 8192
+nrl_chr_stored:
     sd a0, 40(sp)                   ; chrStorage
     la t0, global_nesprgoncart
     sd zero, 0(t0)
@@ -383,6 +391,21 @@ nrl_prg_done:
     jal nescartread
     ld a2, 24(sp)
     beqz a0, nrl_fail
+    ld t0, 80(sp)
+    addiu t0, t0, -119
+    bnez t0, nrl_chr_read_done      ; TQROM: the CHR-RAM behind the ROM cleared (the file has no bytes for it)
+    nop
+    la t0, global_cartchr
+    ld t0, 0(t0)
+    ld t1, 24(sp)
+    daddu t0, t0, t1                ; the RAM's first byte
+    daddiu t1, t0, 8192
+nrl_chr_clear:
+    sd zero, 0(t0)
+    daddiu t0, t0, 8
+    bne t0, t1, nrl_chr_clear
+    nop
+nrl_chr_read_done:
     ld t0, 32(sp)
     dsrl t0, t0, 15
     la t1, global_cartprgbanks
@@ -401,6 +424,15 @@ nrl_prg_done:
     sd t0, 0(t1)
     la t1, global_mapchrram
     sd t0, 0(t1)
+    ld t0, 80(sp)
+    addiu t0, t0, -119
+    bnez t0, nrl_chr_flags_done     ; TQROM: CHR-ROM and CHR-RAM mixed - the window layout (MapChrRam: MapperChr copies
+    addiu t0, zero, 1               ; each bank into the window) and writable (MapperChrWrite spares the ROM banks)
+    la t1, global_chrwritable
+    sd t0, 0(t1)
+    la t1, global_mapchrram
+    sd t0, 0(t1)
+nrl_chr_flags_done:
     ld t0, 16(sp)
     la t1, global_mapprgbytes
     sd t0, 0(t1)

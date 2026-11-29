@@ -54,9 +54,15 @@ ProcedureNaked MapperChr(slot.i,bank.i)
   ASM
     la t0, global_mapchrbytes
     ld t1, 0(t0)
-    dsrl t1, t1, 10
+    dsrl t1, t1, 10               ; the 1 KB banks
     addiu t1, t1, -1
-    and a1, a1, t1
+    and t2, a1, t1                ; bank & (banks - 1): the wrap, WHEN THE CHR IS A POWER OF TWO (as MapperPrg's rule);
+    daddiu t3, t1, 1              ; TQROM's 64 KB of ROM + 8 KB of RAM (72 banks: 71 is no mask - 8 & 71 = 0) is published
+    and t3, t3, t1                ; as the module numbers it (the ROM banks & 63, the RAM banks 64-71)
+    bnez t3, mmc3_chr_nomask
+    nop
+    move a1, t2
+mmc3_chr_nomask:
     sll t1, a0, 3
     la t0, global_mapchrslots
     daddu t0, t0, t1
@@ -159,10 +165,20 @@ mmc3_mirror_mode:
     beq a0, t1, mmc3_mirror_done
     nop
     sd a0, 0(t0)
-    ; Two bits per logical table, from the low bits upward.
+    ; Two bits per logical table, from the low bits upward. THE PER-SLOT FORM (mapper modules, step 6: TxSROM's
+    ; name-table pages come from its CHR registers, Sunsoft-4's from CHR-ROM copies in CIRAM pages 2-3): a mode of
+    ; 256 or more carries the packed slots itself in its low byte (table t's CIRAM page in bits 2t, 2t + 1); the
+    ; mode value is kept as written, so each layout is its own mode (the band record's +32, the PPU check's signature).
+    sltiu t1, a0, 256
+    beqz t1, mmc3_mirror_packed
+    nop
     la t0, mmc3_mirror_slots
     daddu t0, t0, a0
+    b mmc3_mirror_decoded
     lbu t0, 0(t0)
+mmc3_mirror_packed:
+    andi t0, a0, 255
+mmc3_mirror_decoded:
     daddiu sp, sp, -32
     sd ra, 0(sp)
     sd s0, 8(sp)
@@ -240,6 +256,21 @@ ProcedureNaked MapperChrWrite(addr.i,value.i)
     sll t0, t0, 3
     daddu t0, t0, a2
     ld a3, 0(t0)
+    ; TQROM (119): the module numbers a CHR-RAM bank ROM banks + (bank & 7) - the 8 KB of RAM behind the ROM in the
+    ; CHR arena (library/runtime.n64) - so a slot holding a ROM bank (below the RAM's first) is not written
+    la t0, global_cartmapper
+    ld t0, 0(t0)
+    addiu t0, t0, -119
+    bnez t0, mmc3_chr_write_any
+    nop
+    la t0, global_mapchrbytes
+    ld t0, 0(t0)
+    dsrl t0, t0, 10
+    daddiu t0, t0, -8               ; the first RAM bank's number
+    sltu t0, a3, t0
+    bnez t0, mmc3_chr_write_done
+    nop
+mmc3_chr_write_any:
     andi a4, a0, 1023
     sll a5, a3, 10
     la t0, global_cartchr

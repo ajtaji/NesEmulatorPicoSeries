@@ -1,5 +1,5 @@
 ; modules/mmc3x_cold.n64 - the MMC3-family variants' COLD part (47: the MMC3 multicart with an outer bank; 64: Tengen
-; RAMBO-1), assembled in the cold slot (unit/cold_slot.n64). The hot part is modules/mmc3x.n64, which says what is the
+; RAMBO-1; 118: TxSROM; 119: TQROM - the hot part's header has each board's rule), assembled in the cold slot (unit/cold_slot.n64). The hot part is modules/mmc3x.n64, which says what is the
 ; MMC3's unchanged (included), copied, or this module's own.
 ;
 ; THE TABLE (the layout every module's cold part opens with, modules/mmc3_cold.n64): nes_cold_init +0 (the power-on),
@@ -14,7 +14,7 @@
 ; work RAM (MapRamEnable = 0: a $6000-$7FFF read is the open bus; the conformance cart read MapRam's 0 before this),
 ; $A001's enable / protect bits live in ExtraFlags ($80 at power-on, as the reference's MapRamEnable = 1 for 47), and
 ; MMC3's publication is not the board's: its fixed banks are the ROM's last two (30, 31), the board's are outer bank
-; 0's last two (14, 15) - m47_update (the cart found this: Super Spike V'Ball ran its second game's bytes and halted).
+; 0's last two (14, 15) - mx_update (the cart found this: Super Spike V'Ball ran its second game's bytes and halted).
 ; 64: the MMC3's publication is not RAMBO-1's (three PRG registers, the reference's ExtraRamboUpdate): m64_update.
 ; In / out: nothing; clobbers what a bank helper may.
   ASM
@@ -23,6 +23,11 @@ nes_cold_init:                      ; +0
   CompilerIf #NES_SLOT_MODULE=47
     ASM
     b m47_init                      ; 47: no work RAM, the outer-bank register enabled, every bank in outer bank 0
+    nop
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE<>64
+    ASM
+    b mx_init                       ; 118 / 119: the work RAM enabled, the MMC3's power-on banks (118: the pages)
     nop
     EndASM
   CompilerElse
@@ -41,6 +46,16 @@ nes_cold_maptable:                  ; +16: $8000 select, $8001 data, $A000 mirro
   CompilerIf #NES_SLOT_MODULE=47
     ASM
     .word mx_write_select, mx_write_data, mx_write_mirror, mx_write_protect
+    .word mx_write_latch, mx_write_reload, mx_write_ack, mx_write_enable
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE=118
+    ASM
+    .word mx_write_select, mx_write_data, mx_cold_done, mx_write_ramctl    ; TxSROM: $A000 does nothing (the pages
+    .word mx_write_latch, mx_write_reload, mx_write_ack, mx_write_enable   ; are the CHR registers' bit 7)
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE=119
+    ASM
+    .word mx_write_select, mx_write_data, mx_write_mirror, mx_write_ramctl
     .word mx_write_latch, mx_write_reload, mx_write_ack, mx_write_enable
     EndASM
   CompilerElse
@@ -84,7 +99,7 @@ mx_e_write_sync:
     la t0, global_mapselect
     ld t0, 0(t0)
   EndASM
-  CompilerIf #NES_SLOT_MODULE=47
+  CompilerIf #NES_SLOT_MODULE<>64
     ASM
     andi t0, t0, 7
     la t1, global_mapregs
@@ -143,7 +158,7 @@ mx_cold_done:
     jr ra
     nop
   EndASM
-  CompilerIf #NES_SLOT_MODULE=47
+  CompilerIf #NES_SLOT_MODULE<>64
     ASM
 mx_write_select:                    ; $8000: the bank select; a change of the PRG / CHR mode bits remaps
     la t0, global_mapselect
@@ -153,8 +168,30 @@ mx_write_select:                    ; $8000: the bank select; a change of the PR
     andi t1, t1, 0xC0
     beqz t1, mx_cold_done           ; only the register index changed
     nop
-    j m47_update                    ; (the MMC3's MapperUpdate would publish without the outer bank)
+    j mx_update                     ; (the MMC3's MapperUpdate would publish without the outer bank / the CHR-RAM)
     nop
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=118 Or #NES_SLOT_MODULE=119
+    ASM
+mx_write_ramctl:                    ; $A001: the MMC3's work-RAM control (mmc3_write.n64's mmc3_write_protect): bit 7
+    la t0, global_mapramenable      ; enables, bit 6 protects
+    srl t1, a1, 7
+    sd t1, 0(t0)
+    srl t1, a1, 6
+    andi t1, t1, 1
+    jr ra
+    sd t1, global_mapramprotect-global_mapramenable(t0)
+mx_init:                            ; the power-on (nes_cold_init): the work RAM enabled, unprotected (the reference's
+    la t0, global_mapramenable      ; ExtraMapperInit for 118 / 119), then every bank from the MMC3's power-on registers
+    addiu t1, zero, 1               ; (118: and the name-table pages from their bit 7, through mx_update's tail)
+    sd t1, 0(t0)
+    j mx_update
+    sd zero, global_mapramprotect-global_mapramenable(t0)
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=47
+    ASM
 mx_write_protect:                   ; $A001: bit 7 enables the outer-bank register, bit 6 protects it (ExtraFlags = value
     la t0, global_extraflags        ; & $C0; MapRamEnable stays 0: no work RAM on the board, $6000 reads the open bus)
     andi a1, a1, 0xC0
@@ -166,17 +203,21 @@ m47_init:                           ; the power-on (nes_cold_init): no work RAM,
     la t0, global_extraflags
     addiu t1, zero, 0x80
     sd t1, 0(t0)
-    j m47_update
+    j mx_update
     nop
-
-; ---- m47_update: every bank from the MMC3 registers in the outer bank (the reference's MapperUpdate, ExtraMmc3
-; branch, with MapperPrg / MapperChr's CartMapper = 47 lines). FRAME (32 B): 0 ra | 8 MapSelect | 16 scratch
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE<>64
+    ASM
+; ---- mx_update: every bank from the MMC3 registers (the reference's MapperUpdate, ExtraMmc3 branch) through mx_prg /
+; mx_chr: 47 with MapperPrg / MapperChr's CartMapper = 47 lines (the outer bank, below), 118 plain, then its name-table
+; pages (m118_nt, modules/mmc3x.n64), 119 with the CHR-RAM banks (mx_chr there). FRAME (32 B): 0 ra | 8 MapSelect | 16 scratch
 ; THE PLAIN TWIN: b = MapRegs(6) & 63 : If MapSelect & 64 : MapperPrg(0, P(n - 2)) : MapperPrg(2, P(b))
 ;   Else : MapperPrg(0, P(b)) : MapperPrg(2, P(n - 2)) : EndIf : MapperPrg(1, P(MapRegs(7) & 63)) : MapperPrg(3, P(n - 1))
 ;   base = 4 * Bool(MapSelect & 128) : MapperChr(base, O(r0 & 254)) : MapperChr(base + 1, O(r0 | 1))
 ;   MapperChr(base + 2, O(r1 & 254)) : MapperChr(base + 3, O(r1 | 1)) : For i = 0 To 3 : MapperChr((base ! 4) + i, O(r(i + 2))) : Next
 ;   (P(b) = (b & 15) | ExtraOuter << 4; O(b) = (b & 127) | ExtraOuter << 7; n = the ROM's 8 KB banks)
-m47_update:
+mx_update:
     daddiu sp, sp, -32
     sd ra, 0(sp)
     la t0, global_mapselect
@@ -195,11 +236,11 @@ m47_update:
     move a1, a3
     move a3, a2
 m47_prg_plain:
-    jal m47_prg                     ; MapperPrg(0, ...)
+    jal mx_prg                     ; MapperPrg(0, ...)
     nop
     la t1, global_mapregs
     ld a1, 56(t1)                   ; MapRegs(7)
-    jal m47_prg                     ; MapperPrg(1, ...)
+    jal mx_prg                     ; MapperPrg(1, ...)
     addiu a0, zero, 1
     la t2, global_mapprgbytes
     ld t2, 0(t2)
@@ -212,13 +253,13 @@ m47_prg_plain:
     nop
     addiu a1, t2, -2                ; else n - 2
 m47_prg_slot2:
-    jal m47_prg                     ; MapperPrg(2, ...)
+    jal mx_prg                     ; MapperPrg(2, ...)
     addiu a0, zero, 2
     la t2, global_mapprgbytes
     ld t2, 0(t2)
     dsrl t2, t2, 13
     addiu a1, t2, -1
-    jal m47_prg                     ; MapperPrg(3, n - 1)
+    jal mx_prg                     ; MapperPrg(3, n - 1)
     addiu a0, zero, 3
     ld t0, 8(sp)
     andi t0, t0, 128
@@ -226,25 +267,25 @@ m47_prg_slot2:
     la t1, global_mapregs
     ld a1, 0(t1)                    ; r0
     sd a0, 16(sp)
-    jal m47_chr
+    jal mx_chr
     andi a1, a1, 254
     ld a0, 16(sp)
     la t1, global_mapregs
     ld a1, 0(t1)
     addiu a0, a0, 1
-    jal m47_chr
+    jal mx_chr
     ori a1, a1, 1
     ld a0, 16(sp)
     la t1, global_mapregs
     ld a1, 8(t1)                    ; r1
     addiu a0, a0, 2
-    jal m47_chr
+    jal mx_chr
     andi a1, a1, 254
     ld a0, 16(sp)
     la t1, global_mapregs
     ld a1, 8(t1)
     addiu a0, a0, 3
-    jal m47_chr
+    jal mx_chr
     ori a1, a1, 1
     ld a0, 16(sp)
     xori a0, a0, 4                  ; the other half: registers 2-5, one slot each
@@ -257,7 +298,7 @@ m47_chr_single:
     daddu t1, t1, t2
     ld a1, 16(t1)                   ; r(i + 2)
     ld a0, 16(sp)
-    jal m47_chr
+    jal mx_chr
     addu a0, a0, t0
     ld t0, 24(sp)
     daddiu t0, t0, 1
@@ -265,16 +306,29 @@ m47_chr_single:
     bnez t1, m47_chr_single
     sd t0, 24(sp)
     ld ra, 0(sp)
+    EndASM
+  CompilerIf #NES_SLOT_MODULE=118
+    ASM
+    j m118_nt                       ; the name-table pages (modules/mmc3x.n64); it returns to the caller
+    daddiu sp, sp, 32
+    EndASM
+  CompilerElse
+    ASM
     jr ra
     daddiu sp, sp, 32
-m47_prg:                            ; MapperPrg(a0, (a1 & 15) | outer << 4)
+    EndASM
+  CompilerEndIf
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=47
+    ASM
+mx_prg:                             ; MapperPrg(a0, (a1 & 15) | outer << 4)
     la t3, global_extraouter
     ld t3, 0(t3)
     sll t3, t3, 4
     andi a1, a1, 15
     j mapperprg
     or a1, a1, t3
-m47_chr:                            ; MapperChr(a0, (a1 & 127) | outer << 7)
+mx_chr:                             ; MapperChr(a0, (a1 & 127) | outer << 7)
     la t3, global_extraouter
     ld t3, 0(t3)
     sll t3, t3, 7
@@ -282,7 +336,7 @@ m47_chr:                            ; MapperChr(a0, (a1 & 127) | outer << 7)
     j mapperchr
     or a1, a1, t3
     EndASM
-  CompilerElse
+  CompilerElseIf #NES_SLOT_MODULE=64
     ASM
 ; ======== RAMBO-1's register paths (the reference's ExtraRamboWrite) and republication (ExtraRamboUpdate) ========
 ; (m64_write_select, m64_write_latch, m64_write_ack and m64_write_enable are in the hot part, modules/mmc3x.n64: the

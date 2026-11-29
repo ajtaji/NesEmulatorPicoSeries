@@ -230,7 +230,11 @@ nes_shared_mirror_mode:
     beq a0, t1, nes_shared_mirror_done
     nop
     sd a0, 0(t0)
-    ; Modes 0–4 each use one byte with two bits per logical table.
+    ; Modes 0–4 each use one byte with two bits per logical table; a mode of 256 or more is the packed slots
+    ; themselves in its low byte (the per-slot form: mmc3_registers.n64's MapperMirror says why).
+    sltiu t1, a0, 256
+    beqz t1, nes_shared_mirror_packed
+    nop
     la t0, nes_shared_mirror_slots
     sltiu t1, a0, 5
     bnez t1, nes_shared_mirror_decode
@@ -238,7 +242,11 @@ nes_shared_mirror_mode:
     addiu a0, zero, 2
 nes_shared_mirror_decode:
     daddu t0, t0, a0
+    b nes_shared_mirror_decoded
     lbu t0, 0(t0)
+nes_shared_mirror_packed:
+    andi t0, a0, 255
+nes_shared_mirror_decoded:
     daddiu sp, sp, -32
     sd ra, 0(sp)
     sd s0, 8(sp)

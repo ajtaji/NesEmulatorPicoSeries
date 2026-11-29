@@ -192,8 +192,8 @@ MODULES = {4: "mmc3", 1: "mmc1",
            # the simple-register boards (step 4): one source, one compile each (modules/board.n64)
            8: "board", 13: "board", 34: "board", 41: "board", 71: "board", 79: "board", 113: "board", 144: "board",
            232: "board",
-           # the MMC3-family variants (step 4): the multicart 47 and RAMBO-1 (modules/mmc3x.n64)
-           47: "mmc3x", 64: "mmc3x",
+           # the MMC3-family variants (step 4): the multicart 47 and RAMBO-1; (step 6) TxSROM 118 and TQROM 119 (modules/mmc3x.n64)
+           47: "mmc3x", 64: "mmc3x", 118: "mmc3x", 119: "mmc3x",
            # Action 52 / Cheetahmen 2 (step 4): a simple board with the register in the address (modules/board.n64)
            228: "board",
            # the CPU-cycle IRQ boards (step 4; no game in the folder): Irem H3001, Sunsoft-3, Konami VRC3 (modules/cycirq.n64)

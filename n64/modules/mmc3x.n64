@@ -2,8 +2,20 @@
 ; mapper-modules design note, sections 2-3 and step 4): the MMC3 multicart board TQROM-style "47" (Super Spike V'Ball /
 ; Nintendo World Cup: two MMC3 games, an outer bank chosen by a $6000 write) and the Tengen RAMBO-1 (64: the MMC3's
 ; register shape with three PRG registers, two more 1 KB CHR registers, and an IRQ counter clocked by A12 or by CPU
-; cycles). One source, two modules (#NES_SLOT_MODULE = 47 or 64; build.py compiles once per module). The cold part is
-; modules/mmc3x_cold.n64.
+; cycles), and (step 6) TxSROM (118) and TQROM (119). One source, four modules (#NES_SLOT_MODULE = 47, 64, 118 or
+; 119; build.py compiles once per module). The cold part is modules/mmc3x_cold.n64.
+; MAPPER 118 (TxSROM; the reference: anvil/mapper_extra_bus.pi4 ExtraNtRefresh, mapper_extra.pi4 case 118): the MMC3
+; exactly, with 8 KB of work RAM, except the name tables: $A000 does nothing, and logical table t's CIRAM page is bit 7 of
+; the CHR register that maps that table - with $8000 bit 7 clear registers 0, 0, 1, 1 (the 2 KB pairs), with it set
+; registers 2, 3, 4, 5 - published after every CHR register change and every $8000 mode change through MapperMirror's
+; PER-SLOT FORM (256 | the packed pages; mmc3_registers.n64 - a form added for this board: the mode kept as written, so
+; each layout is its own mode for the band record's +32 and the PPU check). MapperChr drops the bit by the CHR's size.
+; MAPPER 119 (TQROM; the reference: anvil/mappers.pi4 MapperChr's CartMapper = 119 line, ExtraChrRamMap): the MMC3
+; exactly, with 64 KB of CHR-ROM and 8 KB of CHR-RAM: a CHR register with bit 6 set selects RAM bank (value & 7). AS
+; BUILT: the loader (library/runtime.n64) gives the cartridge 72 KB of CHR - the RAM behind the ROM, cleared - with the
+; window layout (MapChrRam) and ChrWritable; the module publishes a RAM bank as ROM banks + (value & 7) (64-71), so the
+; hot core's biases, the RSP's bank numbers, the decoded table and the pairs see one CHR; MapperChr wraps the bank only
+; when the CHR is a power of two (72 banks: 71 is no mask), and MapperChrWrite spares a slot that holds a ROM bank.
 ;
 ; WHAT IS THE MMC3'S, UNCHANGED, AND HOW IT IS SHARED: the A12 walk (modules/mmc3_a12.n64) and the window budget
 ; (modules/mmc3_window.n64) are INCLUDED here as the MMC3 module includes them; mapper 47 also includes the IRQ
@@ -22,7 +34,7 @@
 ; the open bus - MapRamEnable stays 0 and $A001's two bits live in ExtraFlags), and every PRG bank the MMC3 registers
 ; name is (bank & 15) | ExtraOuter << 4 (8 KB banks: 128 KB a game), every CHR bank (bank & 127) | ExtraOuter << 7. The outer bank applies in the bank
 ; data write (below, the four places that hand a bank to MapperPrg / MapperChr) and in the full republication after a
-; $8000 mode change or an outer change (the cold part's m47_update: the MMC3's MapperUpdate rules with the outer bank).
+; $8000 mode change or an outer change (the cold part's mx_update: the MMC3's MapperUpdate rules with the outer bank).
 ; MAPPER 64 (the reference: anvil/mapper_extra_bus.pi4 ExtraRamboWrite / ExtraRamboUpdate / ExtraRamboClock /
 ; ExtraCpuTicks / ExtraBudget): $8000 select (bits 0-3 the register, bit 5 the 1 KB CHR mode, bit 6 the PRG mode,
 ; bit 7 the CHR flip); $8001 data into ExtraRegs(select & 15): 0-5 the MMC3's CHR registers, 6, 7, 15 the three 8 KB
@@ -51,7 +63,7 @@
   ASM
 u_mappercpubudget:                  ; +0
   EndASM
-  CompilerIf #NES_SLOT_MODULE=47
+  CompilerIf #NES_SLOT_MODULE<>64
     ASM
     b mmc3_e_budget                 ; the MMC3's window budget (modules/mmc3_window.n64)
     nop
@@ -85,6 +97,11 @@ u_mapperwrite:                      ; +32 the untimed $6000-$7FFF entry
     j nes_mmc3_bus_write_timed      ; 47: the outer-bank register: stamped, synced (write_sync), then applied
     nop
     EndASM
+  CompilerElseIf #NES_SLOT_MODULE<>64
+    ASM
+    b mx_e_write                    ; 118 / 119: the MMC3's work-RAM write, untimed (mx_write_low)
+    nop
+    EndASM
   CompilerElse
     ASM
     jr ra                           ; 64: no work RAM, nothing at $6000-$7FFF
@@ -97,7 +114,7 @@ nes_slot_write_sync:                ; +40 the sync decision and the write (cold:
     nop
 nes_slot_write_fast:                ; +48
   EndASM
-  CompilerIf #NES_SLOT_MODULE=47
+  CompilerIf #NES_SLOT_MODULE<>64
     ASM
     b mx_e_write_fast               ; the MMC3's untimed look (copied below)
     nop
@@ -164,9 +181,9 @@ mx_a12_done:
     jr ra
     nop
   EndASM
-  CompilerIf #NES_SLOT_MODULE=47
+  CompilerIf #NES_SLOT_MODULE<>64
     ASM
-; ---- write_fast (47): the MMC3's untimed look (copied from modules/mmc3_write.n64's mmc3_e_write_fast, unchanged):
+; ---- write_fast (47, 118, 119): the MMC3's untimed look (copied from modules/mmc3_write.n64's mmc3_e_write_fast, unchanged):
 ; a $8000 bank-select write that keeps bits 6-7 changes nothing the raster sees: stored at once. In: a0 addr, a1 value,
 ; t0 = @NesOpenBus, t1 = addr & $E001. Clobbers t1, t2.
 mx_e_write_fast:
@@ -274,7 +291,64 @@ mx_write_prg_bank:
     sll t3, t3, 4
     j mapperprg
     or a1, a1, t3                   ; the outer bank's PRG
-; ---- 47: $C000-$E001 (modules/mmc3_write.n64's mmc3_write_latch / reload / ack / enable, unchanged) ----
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE<>64
+    ASM
+; ---- 118 / 119: $8001, the bank data (modules/mmc3_write.n64's mmc3_write_data, the banks through this module's
+; helpers: mx_prg the MMC3's & 63; mx_chr - 118 plain (MapperChr drops bit 7 by the CHR's size; the name-table page
+; the bit carries is published by m118_nt after a CHR register changes: mx_chr_nt), 119 a bank with bit 6 set onto
+; the CHR-RAM (below). THE PLAIN TWIN: the MMC3's (mmc3_write.n64), then (118) m118_nt after a CHR register.
+mx_write_data:
+    la t0, global_mapselect
+    ld t0, 0(t0)
+    la t1, global_mapregs
+    andi t2, t0, 7
+    sll t3, t2, 3
+    daddu t1, t1, t3
+    ld t3, 0(t1)
+    beq t3, a1, mx_write_done       ; the value it already holds: nothing changes
+    sltiu t3, t2, 2
+    sd a1, 0(t1)
+    bnez t3, mx_write_chr_pair      ; registers 0-1: a 2 KB CHR pair
+    andi a0, t0, 128
+    sltiu t3, t2, 6
+    beqz t3, mx_write_prg           ; registers 6-7: PRG
+    srl a0, a0, 5
+    xori a0, a0, 4
+    addu a0, a0, t2
+    b mx_chr_nt                     ; registers 2-5: one 1 KB slot, (4 ! flip) + r - 2 (then, 118, the pages)
+    addiu a0, a0, -2
+mx_write_chr_pair:
+    srl a0, a0, 5
+    sll t2, t2, 1
+    or a0, a0, t2                   ; the pair's first slot: flip | r * 2
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    jal mx_chr                      ; the even 1 KB bank in the first slot ...
+    andi a1, a1, 254
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    ld ra, 0(sp)
+    addiu a0, a0, 1
+    daddiu sp, sp, 32
+    b mx_chr_nt                     ; ... the odd one in the next (then, 118, the pages)
+    ori a1, a1, 1
+mx_write_prg:
+    addiu a0, t2, -6
+    bnez a0, mx_write_prg_bank      ; register 7: slot 1
+    andi a1, a1, 63
+    andi a0, t0, 64
+    srl a0, a0, 5                   ; register 6: slot 0, or 2 with $8000 bit 6
+mx_write_prg_bank:
+    j mapperprg
+    nop
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE<>64
+    ASM
+; ---- 47, 118, 119: $C000-$E001 (modules/mmc3_write.n64's mmc3_write_latch / reload / ack / enable, unchanged) ----
 mx_write_latch:                     ; $C000
     la t0, global_mapirqlatch
     jr ra
@@ -294,9 +368,13 @@ mx_write_enable:                    ; $E001
     addiu t1, zero, 1
     jr ra
     sd t1, 0(t0)
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=47
+    ASM
 ; ---- 47: the $6000-$7FFF write, synced: the OUTER BANK (the reference's case 47; its MapRamEnable / MapRamProtect are
 ; ExtraFlags' bits 7 / 6 here, so that MapRamEnable can stay 0 - no work RAM, the open bus on a read). THE PLAIN TWIN:
-;   If ExtraFlags & $C0 = $80 : ExtraOuter = value & 1 : m47_update() : EndIf   (nothing is stored)
+;   If ExtraFlags & $C0 = $80 : ExtraOuter = value & 1 : mx_update() : EndIf   (nothing is stored)
 mx_write_low:
     la t0, global_extraflags        ; $A001's bits 7-6 (mx_write_protect): enabled and not protected = $80
     ld t1, 0(t0)
@@ -305,9 +383,122 @@ mx_write_low:
     andi a1, a1, 1
     la t0, global_extraouter
     sd a1, 0(t0)                    ; ExtraOuter = value & 1
-    j m47_update                    ; every bank again, in the new outer bank (cold); it returns to the caller
+    j mx_update                     ; every bank again, in the new outer bank (cold); it returns to the caller
     nop
     EndASM
+  CompilerElseIf #NES_SLOT_MODULE<>64
+    ASM
+; ---- 118 / 119: the $6000-$7FFF write: the MMC3's work RAM (modules/mmc3_write.n64's mmc3_write_ram with its save
+; mark, unchanged): enabled and not protected ($A001's bits, mx_write_ramctl in the cold part). a0 addr, a1 value.
+mx_write_low:
+    la t0, global_mapramenable
+    ld t1, 0(t0)
+    beqz t1, mx_write_done
+    ld t1, global_mapramprotect-global_mapramenable(t0)
+    bnez t1, mx_write_done
+    andi a0, a0, 8191
+    la t0, global_mapram
+    daddu t0, t0, a0
+    EndASM
+    CompilerIf #GAME_SAVE_BYTES>0
+      ASM
+      sb a1, 0(t0)                  ; the store, then the save mark in place (mmc3_write.n64 says why)
+      la t0, global_nessaveonline
+      ld t1, 0(t0)
+      ld t2, global_nesruntimesavebytes-global_nessaveonline(t0)
+      beqz t1, mx_write_done
+      slt t2, a0, t2                ; offset < NesSaveLimit
+      beqz t2, mx_write_done
+      srl t1, a0, 8                 ; the page
+      la t3, global_nessavedirty
+      daddu t3, t3, t1
+      addiu t1, zero, 1
+      sb t1, 0(t3)                  ; NesSaveDirty(page) = 1
+      jr ra
+      sd t1, global_nessavepending-global_nessaveonline(t0)   ; NesSavePending = 1
+      EndASM
+    CompilerElse
+      ASM
+      jr ra
+      sb a1, 0(t0)
+      EndASM
+    CompilerEndIf
+    ASM
+; ---- 118 / 119: the bank helpers (hot: the cold slot is full to 12 bytes on 47's shape). mx_prg: the MMC3's bank & 63.
+; mx_chr: 118 MapperChr(a0, a1) as it is (the CHR's size drops bit 7); 119 a bank with bit 6 set is CHR-RAM bank
+; (a1 & 7), numbered past the ROM's banks - the loader placed 8 KB of RAM there (library/runtime.n64) - else & 63.
+; mx_chr_nt: mx_chr, then (118) m118_nt - a CHR register's bit 7 may have moved a name-table page.
+mx_prg:
+    j mapperprg
+    andi a1, a1, 63
+    EndASM
+    CompilerIf #NES_SLOT_MODULE=118
+      ASM
+mx_chr:
+    j mapperchr
+    nop
+mx_chr_nt:
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    jal mapperchr
+    nop
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+; m118_nt - TxSROM's name-table pages: table t's CIRAM page is bit 7 of the CHR register that maps that table - with
+; $8000 bit 7 clear registers 0, 0, 1, 1 (the 2 KB pairs at $0000-$0FFF), with it set registers 2, 3, 4, 5 (the
+; reference's ExtraNtRefresh, anvil/mapper_extra_bus.pi4) - published through MapperMirror's per-slot form (256 | the
+; packed pages: mmc3_registers.n64), which cuts the band and copies the pages into Nt when the layout changes.
+; THE PLAIN TWIN: m = 0 : For t = 0 To 3 : r = MapRegs(t / 2) : If MapSelect & 128 : r = MapRegs(t + 2) : EndIf
+;   m = m | ((r >> 7) & 1) << (2 t) : Next : MapperMirror(256 | m)
+m118_nt:
+    la t0, global_mapselect
+    ld t0, 0(t0)
+    andi t0, t0, 128
+    la t1, global_mapregs
+    move a0, zero
+    move t2, zero                   ; t
+m118_nt_table:
+    beqz t0, m118_nt_pair
+    addiu t3, t2, 2                 ; (delay slot) flipped: register t + 2
+    b m118_nt_reg
+    nop
+m118_nt_pair:
+    srl t3, t2, 1                   ; register t / 2
+m118_nt_reg:
+    sll t3, t3, 3
+    daddu t3, t1, t3
+    ld t3, 0(t3)
+    srl t3, t3, 7
+    andi t3, t3, 1
+    sll t8, t2, 1
+    sllv t3, t3, t8
+    or a0, a0, t3
+    addiu t2, t2, 1
+    sltiu t3, t2, 4
+    bnez t3, m118_nt_table
+    nop
+    j mappermirror
+    ori a0, a0, 256                 ; the per-slot form (the tag above the packed byte)
+      EndASM
+    CompilerElse
+      ASM
+mx_chr:
+mx_chr_nt:
+    andi t3, a1, 64
+    beqz t3, mx_chr_rom
+    nop
+    la t3, global_mapchrbytes
+    ld t3, 0(t3)
+    dsrl t3, t3, 10
+    daddiu t3, t3, -8               ; the first RAM bank: the ROM's 1 KB banks
+    andi a1, a1, 7
+    j mapperchr
+    addu a1, a1, t3
+mx_chr_rom:
+    j mapperchr
+    andi a1, a1, 63
+      EndASM
+    CompilerEndIf
   CompilerElse
     ASM
 mx_write_low:                       ; 64: no work RAM (not reached: the untimed entry returns)
