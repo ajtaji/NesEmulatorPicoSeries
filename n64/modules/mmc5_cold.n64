@@ -4,7 +4,7 @@
 ; bank publications and the name-table pages. The hot part is modules/mmc5.n64 (the board's rules are in its header;
 ; the ExRAM write, the view store, the page watch and the expansion read lie there too, for the room). No module data:
 ; the 256 bytes at +48 hold code (NesUnitPlace copies them into NesUnitData at load all the same; nothing reads that
-; copy). A base register (@M5LastRead) reaches every word the module keeps - the M5 globals, the Map* words, the PPU's -
+; copy as data: the power-on writes the ExGraphics copies' state over its first 72 bytes, #NES_U_EXG - mapper modules 8o). A base register (@M5LastRead) reaches every word the module keeps - the M5 globals, the Map* words, the PPU's -
 ; by a 16-bit offset; MapRam, MapCiram and Nt lie farther and take a la.
 ;
 ; nes_cold_init - WHAT: the board's whole power-on, in assembly, run by LoadGame (NesModuleInit). LoadGame does not call
@@ -17,7 +17,9 @@
 ; slot), m5_nt_refresh (every table CIRAM page 0: $5105 = 0). The clears are the module's own loop (m5_clear): a module
 ; may not call the compiled GuestClear (a jal to it from a module changes the image outside the slots - found here).
 ; THE PLAIN TWIN: M5Init() and MapperInit()'s common fields; home = (NesCartFree + 15) & ~15 : NesCartFree = home + MapRamBytes - 8192
-;   : ExtraOuter = home : NesExtraBoard = 1 : m5_prg_update() : m5_chr_update() : m5_nt_refresh()
+;   : ExtraOuter = home : NesExtraBoard = 1
+;   : bufs = (NesCartFree + 15) & ~15 : NesCartFree = bufs + 4096 : the ExGraphics state (8o) = mark 1, bufs, no copy, 0s
+;   : m5_prg_update() : m5_chr_update() : m5_nt_refresh()
   ASM
 nes_cold_init:                      ; +0
     b m5_cold_init
@@ -126,6 +128,28 @@ m5_ci_chr:
     jal m5_clear                    ; the power-on RAM
     move a0, t1
 m5_ci_published:
+    ; THE EXGRAPHICS COPIES (mapper modules 8o): four 1 KB buffers of the ExRAM for the RSP, 4 KB of the cartridge arena
+    ; after the RAM home; their state at NesUnitData + #NES_U_EXG (rspband.n64 NesExgSnap has the layout): the mark set,
+    ; no copy yet, buffer 0 next, no fences
+    ld t1, global_nescartfree-global_m5lastread(s0)
+    daddiu t1, t1, 15
+    dsrl t1, t1, 4
+    dsll t1, t1, 4                  ; the buffers, 16-aligned
+    daddiu t2, t1, 4096
+    sd t2, global_nescartfree-global_m5lastread(s0)
+    la t0, global_nesunitbase
+    ld t0, 0(t0)
+    daddiu t0, t0, #NES_U_EXG
+    addiu t2, zero, 1
+    sd t2, 0(t0)                    ; the mark
+    sd t1, 8(t0)                    ; the buffers
+    sd zero, 16(t0)                 ; no copy
+    sd zero, 24(t0)                 ; buffer 0 next
+    sd zero, 32(t0)
+    sd zero, 40(t0)                 ; no fences
+    sd zero, 48(t0)
+    sd zero, 56(t0)
+    sd zero, 64(t0)
     jal m5_prg_update               ; the PRG slots and the $6000 window
     nop
     jal m5_chr_update               ; the CHR slots
@@ -190,8 +214,18 @@ m5_apply:
     addiu t1, t0, -0x30
     bnez t1, m5_ap_done             ; $5108-$512F, $5131-$51FF: nothing
     andi a1, a1, 3
+    ld t0, global_m5chrhigh-global_m5lastread(t2)       ; $5130: in ExRAM mode 1 a picture input (ExGraphics' bank
+    beq t0, a1, m5_ap_done                              ; bits, the record's +43 - mapper modules 8o): a change cuts
+    ld t1, global_m5exmode-global_m5lastread(t2)        ; (delay slot) the open band first (the write is synced: the
+    xori t1, t1, 1                                      ; full class, modules/mmc5.n64)
+    bnez t1, m5_ap_hiset
+    nop
+    jal u_ppucut                    ; (keeps a0-a7, t0, t1)
+    nop
+    la t2, global_m5lastread
+m5_ap_hiset:
     b m5_ap_done
-    sd a1, global_m5chrhigh-global_m5lastread(t2)       ; $5130
+    sd a1, global_m5chrhigh-global_m5lastread(t2)
 m5_ap_prgmode:
     andi a1, a1, 3
     sd a1, global_m5prgmode-global_m5lastread(t2)
@@ -212,6 +246,19 @@ m5_ap_protect2:
     sd a1, global_m5protect2-global_m5lastread(t2)
 m5_ap_exmode:
     andi a1, a1, 3
+    ld t0, global_m5exmode-global_m5lastread(t2)        ; ExGraphics turning on or off (mode 1 in or out: the record's
+    beq t0, a1, m5_ap_exset                             ; +43, mapper modules 8o; MapperMirror's key does not see
+    xori t1, t0, 1                                      ; (delay slot) 0 <-> 1) cuts the open band first
+    sltiu t1, t1, 1
+    xori t3, a1, 1
+    sltiu t3, t3, 1
+    or t1, t1, t3
+    beqz t1, m5_ap_exset
+    nop
+    jal u_ppucut                    ; (keeps a0-a7, t0, t1)
+    nop
+    la t2, global_m5lastread
+m5_ap_exset:
     b m5_ap_nt
     sd a1, global_m5exmode-global_m5lastread(t2)
 m5_ap_ntconfig:
@@ -306,7 +353,7 @@ m5_ap_done:
 ; value. Mode 3: nothing. Modes 0 / 1: the value is 0 unless the PPU is in-frame; stored, and the view (CIRAM page 2)
 ; follows through m5_view_store (its aliases and log). Mode 2: stored. Clobbers t0-t3, a0-a3 and what m5_view_store may.
 ; THE PLAIN TWIN: If M5ExMode = 3 : ProcedureReturn : EndIf : i = addr & 1023
-;   If M5ExMode < 2 And M5InFrame = 0 : value = 0 : EndIf : M5Ex(i) = value
+;   If M5ExMode < 2 And M5InFrame = 0 : value = 0 : EndIf : If M5ExMode = 1 : u_ppucut() : EndIf : M5Ex(i) = value
 ;   If M5ExMode < 2 : m5_view_store(2048 + i, value) : EndIf
 m5_exram_write:
     la t0, global_m5exmode
@@ -321,6 +368,17 @@ m5_exram_write:
     nop
     move a1, zero                   ; outside the frame a 0 is written
 m5_ex_store:
+    addiu t3, t1, -1
+    bnez t3, m5_ex_nocut            ; mode 1 (ExGraphics, mapper modules 8o): the byte is a picture input of the bands
+    nop                             ; from here on - the open band closes first (the write is synced)
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    jal u_ppucut                    ; (keeps a0-a7, t0, t1)
+    nop
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    sltiu t2, t1, 2                 ; (t2 again: modes 0 / 1)
+m5_ex_nocut:
     daddiu t3, t0, global_m5ex-global_m5exmode
     daddu t3, t3, a0
     sb a1, 0(t3)
@@ -693,6 +751,9 @@ m5_nr_attr:
     nop
     addiu t0, zero, 1
     sd t0, global_nesntsync-global_m5lastread(s0)
+    la t1, global_nesunitbase       ; the ExGraphics copy's mark (mapper modules 8o): page 2 rebuilt
+    ld t1, 0(t1)
+    sd t0, #NES_U_EXG(t1)
     daddiu t0, zero, -1
     sd t0, global_extrachr-global_m5lastread(s0)
     ld ra, 0(sp)

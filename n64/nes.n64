@@ -124,6 +124,9 @@ CompilerIf #NES_UNIT
   ; sets wherever the layout puts the cold slot (MMC3: the A12 walk's sprite-form table; measured in the cold slot
   ; itself: ~640 D-misses a guest frame against global_noiseshift's line)
   #NES_U_MODDATA = #NES_U_PPUTABLE + 64
+  ; the MMC5's ExGraphics snapshot state (mapper modules 8o: rspband.n64, NesExgSnap - the layout there) in the module
+  ; data's copy, which the MMC5 (no module data) leaves to it; set by its power-on (modules/mmc5_cold.n64)
+  #NES_U_EXG = #NES_U_MODDATA
   #NES_UNIT_BYTES = #NES_U_PPUTABLE + 320
   #NES_UNIT_SETS = #NES_UNIT_BYTES / 16  ; its D-cache sets (unitplace.n64)
   Global Dim NesUnitSpace.a(8192+#NES_UNIT_BYTES+16)
@@ -139,6 +142,9 @@ CompilerIf #NES_UNIT
   ;   +40 the OAM snapshot's index (ONE BYTE)   +41 a split line's segment count (one byte; 0 for a band)
   ;   +42 zero   +44 a split line's first segment entry, physical (a word; rspband.n64, design note N.60)
   ;   +42 the sprites' CHR set differs from the background's (one byte, 8n)
+  ;   +43 EXGRAPHICS (the MMC5's ExRAM mode 1, 8o; one byte, 0 for every other band): bit 0 on, bits 1-2 the $5130 bits
+  ;       the CHR's size keeps (hi'), bits 3-5 k - a tile's 4 KB bank is (ExRAM byte & (63 >> k)) | hi' << 6
+  ;   +44 on an ExGraphics band: the physical address of its ExRAM copy (1 KB; rspband.n64, NesExgSnap)
   ;   +48 the eight 1 KB CHR banks (MapChrSlots), A HALFWORD EACH (big-endian, slot 0 first: Action 52's 512 KB
   ;       CHR has bank numbers up to 511; the RSP loads the eight as one vector, lqv)
   ;   +64 the 32 palette bytes (Pal)
@@ -149,6 +155,8 @@ CompilerIf #NES_UNIT
   ; entry words at +56 / +60. The size stayed 96 until the sprites' set made it 112.)
   #NES_BAND_BYTES = 112
   #NES_B_SDIFF = 42
+  #NES_B_EXG = 43
+  #NES_B_EXRAM = 44
   #NES_B_SPR = 96
   #NES_B_FIRST = 0
   #NES_B_END = 8

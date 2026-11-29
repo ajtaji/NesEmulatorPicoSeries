@@ -69,7 +69,9 @@
 ;  count, +44 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule) and NesRspBandE
 ;  (segment 6: the end after segment 7). A plain band runs A, B; a band a behind sprite meets A, B, Q, E; a split
 ;  line's record A, B, S, Q, E. What they call is resident in NesRspCommon. Scratch 960-1023 is the chain's and the
-;  new steps' (each says what it uses).
+;  new steps' (each says what it uses). SINCE 8o: NesRspBandX (segment 9) draws an ExGraphics band's background (the
+;  MMC5's ExRAM mode 1, record +43 bit 0) in B's place: A, P, X, P, E (A, P, X, Q, E behind a blocker; A, B, X, E with
+;  the sprites off - B's head names X).
 ;
 ;  REGISTERS in both: s0 first line, s1 end line, s2 PPUCTRL, s3 PPUMASK, s4 fine X, s5 t, s6 / s7 the staging's
 ;  write pointer and its half's end - carried from A to B in nb_bs (nb_enter / nb_leave), the caller's s0-s7 kept
@@ -101,6 +103,7 @@ XIncludeFile "rspband_ids.pmi"
 #RSP_SEGMENT_NesRspBandS = 6            ; #NES_RSP_SEG_S (design note N.60)
 #RSP_SEGMENT_NesRspBandQ = 7            ; #NES_RSP_SEG_Q
 #RSP_SEGMENT_NesRspBandP = 8            ; #NES_RSP_SEG_P (the sprites, design note 8n)
+#RSP_SEGMENT_NesRspBandX = 9            ; #NES_RSP_SEG_X (the MMC5's ExGraphics background, mapper modules 8o)
 #RSP_SEGMENT_NesRspHand = 6             ; (the HAND step: a frame's words handed, N.62)
 #RSP_SEGMENT_NesRspBandE = 6            ; (with NesRspBandS: the band's end after segment 7)
 
@@ -117,6 +120,11 @@ Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight hal
 Global Dim nb_sbk.l[4]                  ; THE SPRITES' CHR SET (mapper modules 8n): the record's +96, eight halfwords, in force
 Global Dim nb_bbk.l[4]                  ; while the sprites draw when the record's +42 says the sets differ; the background's
 Global nb_phase.l                       ; eight kept here meanwhile. nb_phase: the sprite step's phase (0 behind, 2 front)
+; SEGMENT X (the MMC5's ExGraphics, mapper modules 8o): the bank cache's next slot (round robin, 0-7), the ExRAM byte's
+; bank mask (63 >> k) and the $5130 bits << 6 (from the record's +43), and the one-hot-to-index table (bytes 1, 2, 4, 8 =
+; 0, 1, 2, 3: a VCC nibble's lane)
+Global nb_xnext.l, nb_xm.l, nb_xh.l
+Global Dim nb_xlog.l[4]
 ; THE HAND-OVER (N.62): the band's frame set (0 / 1, RspqArg 2 bit 8), each set's attached flag (bit = set), its
 ; words written and handed (bytes from the area's start)
 Global nb_set.l, nb_att.l
@@ -674,6 +682,10 @@ Procedure NesRspBandB()
     lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments draw
     bne t0, zero, nb_split                   ; the background (segment 6), then the front sprites and the end (7, 6);
     nop                                      ; the set in force stays the sprites' for Q
+    lbu t0, global_rspq_scratch+43(zero)     ; an ExGraphics band (the MMC5's ExRAM mode 1, mapper modules 8o: +43 bit 0)
+    andi t0, t0, 1                           ; with the sprites off (A names B then, not P): its background is segment
+    bne t0, zero, nb_tox                     ; X's, which names the steps after it itself
+    nop
     jal nbb_bgset                            ; the background's set in force (nothing when the sets are one)
     nop
     addiu t0, zero, global_rspq_scratch+48
@@ -707,6 +719,12 @@ nb_ph1b:
     addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbandp
+    j nbb_out
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+nb_tox:
+    addiu t0, zero, 9                        ; (#NES_RSP_SEG_X)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbandx
     j nbb_out
     sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
 nb_split:
@@ -1068,6 +1086,11 @@ nbp_draw:
     lbu t1, global_rspq_scratch+41(zero)     ; phase 0 done: a split line's record (+41 its segment count) to S ...
     bne t1, zero, nbp_s
     addiu t1, zero, nesrspbands              ; (delay slot)
+    lbu t2, global_rspq_scratch+43(zero)     ; ... an ExGraphics band (+43 bit 0, mapper modules 8o) to X (segment 9) ...
+    andi t2, t2, 1
+    addiu t0, zero, 9
+    bne t2, zero, nbp_s
+    addiu t1, zero, nesrspbandx              ; (delay slot)
     addiu t0, zero, 2                        ; ... else the background, B
     addiu t1, zero, nesrspbandb
 nbp_s:
@@ -1295,6 +1318,482 @@ nbsp_next:
     nop
 
 nbp_return:
+  EndASM
+EndProcedure
+
+; NesRspBandX (code segment 9, mapper modules 8o) - THE MMC5's EXGRAPHICS BACKGROUND (ExRAM mode 1): the band's strip
+; as nbbg draws it (segment 2), but each tile's CHR bank and palette come from the ExRAM byte of its position, not from
+; the band's eight bank slots and the attribute table. Named by P after phase 0 (sprites shown) or by B's head (sprites
+; off) when the record's +43 bit 0 is set; then it names Q, P (phase 2) or E as B does.
+; THE RULE (the reference core's M5FetchTile, mmc5_video.n64): e = ExRAM(coarse Y x 32 + coarse X) - the same byte for
+; all four name tables; the tile's 4 KB bank = (e & 63) | $5130 << 6, masked by the CHR's size; its 1 KB bank =
+; that x 4 + tile >> 6 (PPUCTRL's pattern bit is not used); its palette = e >> 6. The CPU's close folds the mask into
+; the record's +43: bit 0 mode 1, bits 1-2 the $5130 bits the mask keeps (hi'), bits 3-5 k, the ExRAM byte's mask
+; being 63 >> k (the CHR a power of two): 4 KB bank = (e & (63 >> k)) | hi' << 6.
+; THE ExRAM BYTES: the record's +44 is the physical address of a 1 KB copy of the ExRAM as at the band's close (the
+; CPU's snapshot, rspband.n64 NesExgSnap - the ruling E2): one 32-byte DMA a strip, of the strip's coarse-Y row, into
+; scratch 2304 (the position pair table's room: X does not use that table).
+; THE TWO PER-SLOT TABLES under X: (1) THE EMPTY-ROW BYTES become a CACHE OF EIGHT BANKS in their own 512 bytes at 352:
+; the tags are the eight halfwords at scratch 48 (0xFFFF none), kept in $v17; a tile's bank is found by one veq (the
+; VCC lane is the cache slot, its index by nb_xlog); a miss takes the next slot round robin (nb_xnext) and DMAs the
+; bank's 64 bytes from NesChrMask. (2) THE PAIR LOOKUP BY KEY: the 32 TMEM slots' pair indices (bank << 5 | pair: 15
+; bits, 0xFFFF none) as halfwords at scratch 2336, kept in $v11-$v14; a tile's is found by up to four veq; a miss loads
+; through nbloadk (resident) with the key itself, and the halfword of the slot it took is written. Under X $v16 holds
+; eight 0xFFFF: no bank number is 0xFFFF, so nbtab (inside nbloadk) writes no entry of the position table (whose room
+; holds the ExRAM row and the halfword keys here). At X's end the sprites' set (nb_sbk: the record's +96, = +48 unless
+; +42) goes back to scratch 48 and its per-slot tables are rebuilt (nbx_banks) before Q or P draw.
+; SCRATCH used here: 48-63 the cache tags, 352-863 the cached banks' empty-row bytes, 864-927 the strip's name-table
+; rows (nbbg's), 2304-2335 the strip's ExRAM row, 2336-2399 the halfword keys.
+; REGISTERS in the strip: as nbbg's, with a2 = 63 >> k and gp = hi' << 6 (nbbg's pair half and empty-row base are not
+; used); s4 (the palette shift) is not used. The twin: twin.n64, NesTwinBand's ExGraphics strip.
+Procedure NesRspBandX()
+  ASM
+    sw ra, global_nb_ra(zero)
+    jal nb_enter                             ; s0-s7 the band's
+    nop
+    ctc2 zero, $0                            ; the vector state again (VCO 0)
+    ; ---- the cache's tags all none, and $v16 the same: nbtab inert ----
+    addiu t0, zero, -1
+    sw t0, global_rspq_scratch+48(zero)
+    sw t0, global_rspq_scratch+52(zero)
+    sw t0, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+60(zero)
+    addiu t0, zero, global_rspq_scratch+48
+    lqv $v16[0], 0(t0)
+    lqv $v17[0], 0(t0)
+    sw zero, global_nb_xnext(zero)
+    ; ---- the one-hot-to-index table: byte 1 = 0, 2 = 1, 4 = 2, 8 = 3 ----
+    sb zero, global_nb_xlog+1(zero)
+    addiu t0, zero, 1
+    sb t0, global_nb_xlog+2(zero)
+    addiu t0, zero, 2
+    sb t0, global_nb_xlog+4(zero)
+    addiu t0, zero, 3
+    sb t0, global_nb_xlog+8(zero)
+    ; ---- the 32 slots' pair indices as halfwords (key >> 5; -1 stays -1: 0xFFFF) ----
+    addu t0, zero, zero
+nbx_k:
+    sll t1, t0, 2
+    lw t1, global_nb_keys(t1)
+    sra t1, t1, 5
+    sll t2, t0, 1
+    sh t1, global_rspq_scratch+2336(t2)
+    addiu t0, t0, 1
+    sltiu t1, t0, 32
+    bne t1, zero, nbx_k
+    nop
+    jal nbx_keys
+    nop
+    ; ---- the bank rule's two numbers from +43: 63 >> k (bits 3-5) and hi' << 6 (bits 1-2) ----
+    lbu t0, global_rspq_scratch+43(zero)
+    srl t1, t0, 3
+    andi t1, t1, 7
+    addiu t2, zero, 63
+    srlv t2, t2, t1
+    sw t2, global_nb_xm(zero)
+    srl t1, t0, 1
+    andi t1, t1, 3
+    sll t1, t1, 6
+    sw t1, global_nb_xh(zero)
+    andi t0, s3, 8
+    beq t0, zero, nbx_layers
+    nop
+    jal nbx_bg
+    nop
+nbx_layers:
+    lw t0, global_rspq_scratch+976(zero)     ; a behind sprite meets the band: the front sprites under the
+    lw t1, global_rspq_scratch+980(zero)     ; priority rule (segment 7), then the band's end (6)
+    or t0, t0, t1
+    beq t0, zero, nbx_ph1b
+    nop
+    jal nbx_sprset                           ; the sprites' set in force for Q
+    nop
+    addiu t0, zero, 7                        ; (#NES_RSP_SEG_Q)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbandq
+    j nbx_out
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+nbx_ph1b:
+    andi t0, s3, 16
+    beq t0, zero, nbx_ph2
+    nop
+    jal nbx_sprset                           ; the sprites' set in force for the front sprites (P, phase 2)
+    nop
+    addiu t0, zero, 2
+    sw t0, global_nb_phase(zero)             ; phase 2
+    addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbandp
+    j nbx_out
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+nbx_ph2:
+    addiu t0, zero, 6                        ; the band's end: segment 6 (NesRspBandE)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbande
+    sw t0, global_rspq_scratch+1016(zero)
+nbx_out:
+    jal nb_leave
+    nop
+    lw ra, global_nb_ra(zero)
+    j nbx_return
+    nop
+
+    ; ==== nbx_keys: $v11-$v14 = the 32 halfword pair indices at scratch 2336. Leaf: CLOBBERS t8 ====
+nbx_keys:
+    addiu t8, zero, global_rspq_scratch+2336
+    lqv $v11[0], 0(t8)
+    lqv $v12[0], 16(t8)
+    lqv $v13[0], 32(t8)
+    jr ra
+    lqv $v14[0], 48(t8)                      ; (delay slot)
+
+    ; ==== nbx_sprset: the sprites' eight bank halfwords (nb_sbk) at scratch 48 and their per-slot tables rebuilt:
+    ; nbb_banks (segment 2), copied - the empty-row bytes (8 DMAs), $v16, the pair table from the 32 keys. The step's
+    ; end is a flush (nbx_bg ends with one), so the pair table may be rebuilt. CLOBBERS t0, t1, a0, a1, k0, k1, v0, t8,
+    ; t9, at, $v9, $v10 ====
+nbx_sprset:
+    sw ra, global_nb_raroom(zero)
+    lw t0, global_nb_sbk+0(zero)
+    sw t0, global_rspq_scratch+48(zero)
+    lw t0, global_nb_sbk+4(zero)
+    sw t0, global_rspq_scratch+52(zero)
+    lw t0, global_nb_sbk+8(zero)
+    sw t0, global_rspq_scratch+56(zero)
+    lw t0, global_nb_sbk+12(zero)
+    sw t0, global_rspq_scratch+60(zero)
+    addu t0, zero, zero
+nbx_mk:
+    sll t1, t0, 1
+    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
+    sll t1, t1, 6
+    lw k1, global_nb_mask(zero)
+    addu k1, k1, t1
+    sll k0, t0, 6
+    addiu k0, k0, global_rspq_scratch+352
+    jal nbdi
+    addiu v0, zero, 63
+    addiu t0, t0, 1
+    sltiu t1, t0, 8
+    bne t1, zero, nbx_mk
+    nop
+    addiu t0, zero, global_rspq_scratch+48
+    lqv $v16[0], 0(t0)
+    addiu t0, zero, global_rspq_scratch+2304
+    addiu t1, zero, global_rspq_scratch+2560
+nbx_tz:
+    sqv $v21[0], 0(t0)
+    addiu t0, t0, 16
+    bne t0, t1, nbx_tz
+    nop
+    addu t0, zero, zero
+nbx_tk:
+    sll t1, t0, 2
+    lw a0, global_nb_keys(t1)
+    jal nbtab
+    addiu a1, t0, 1                          ; (delay slot)
+    addiu t0, t0, 1
+    sltiu t1, t0, 32
+    bne t1, zero, nbx_tk
+    nop
+    lw ra, global_nb_raroom(zero)
+    jr ra
+    nop
+
+    ; ==== nbx_bg: THE EXGRAPHICS BACKGROUND, strips of one tile row (nbbg's walk and rectangles; the tile loop's
+    ; bank, empty test, palette and pair are the rule above) ====
+nbx_bg:
+    sw ra, global_nb_rabg(zero)
+    jal nbdesc
+    addu a0, zero, zero                      ; (delay slot) tiles 0-3: the background's palettes
+    andi t0, s3, 2
+    beq t0, zero, nbx_x
+    addiu t1, zero, 8                        ; (delay slot) xmin 8 when the left 8 pixels are masked ...
+    addu t1, zero, zero                      ; ... else 0
+nbx_x:
+    srl t0, t1, 3                            ; jlo
+    sw t0, global_nb_jlo(zero)
+    sll t2, t0, 3
+    subu t2, t2, s4
+    sw t2, global_nb_x0(zero)                ; the x0 of tile jlo
+    sltu t2, zero, s4
+    addiu t2, t2, 32
+    subu t2, t2, t0
+    sw t2, global_nb_jn(zero)                ; how many: jhi + 1 - jlo
+    addu a3, s0, zero                        ; L = first
+    lw t0, global_rspq_scratch+20(zero)
+    sw t0, global_nb_vnext(zero)             ; v at the first line
+    lw a2, global_nb_xm(zero)                ; the ExRAM byte's bank mask: 63 >> k
+    lw gp, global_nb_xh(zero)                ; the $5130 bits << 6
+    addu s5, t1, zero                        ; xmin
+nbx_strip:
+    slt t0, a3, s1
+    beq t0, zero, nbx_done
+    lw t1, global_nb_vnext(zero)             ; (delay slot) v
+    sll s2, a3, 2                            ; L << 2
+    srl t0, t1, 12
+    andi t0, t0, 7                           ; fy
+    sll s3, t0, 5                            ; fy << 5
+    lw t8, global_nb_bs+20(zero)             ; t
+    xor t9, t1, t8
+    andi t9, t9, 0x041F
+    addiu t2, zero, 1
+    bne t9, zero, nbx_n
+    subu v1, s1, a3                          ; (delay slot) the lines left
+    addiu t2, zero, 8
+    subu t2, t2, t0
+    slt t9, v1, t2
+    beq t9, zero, nbx_n
+    nop
+    addu t2, v1, zero
+nbx_n:
+    addiu a5, zero, 1
+    sllv a5, a5, t2
+    addiu a5, a5, -1
+    sllv a5, a5, t0                          ; the strip's rows of a tile: ((1 << n) - 1) << fy
+    addu a3, a3, t2                          ; L1
+    sll s0, a3, 2
+    lui t9, 0x2400
+    or s0, s0, t9                            ; TEXTURE_RECTANGLE | L1 << 2
+    sll t9, t2, 12
+    addu a4, t1, t9
+    jal nbx_step                             ; the next strip's v: one step from this strip's last line
+    addiu a4, a4, -4096                      ; (delay slot) its v: v + (n - 1) x $1000
+    sw a4, global_nb_vnext(zero)
+    ; the strip's row of the name tables with bit 10 = 0 and = 1 (864, 896) by one DMA of two rows 1 KB apart, and
+    ; its row of the ExRAM (2304, 32 bytes) from the record's snapshot (+44)
+    srl t0, t1, 11
+    andi t0, t0, 1
+    sll t0, t0, 11                           ; bit 11
+    srl t2, t1, 5
+    andi t2, t2, 31                          ; coarse Y
+    sll v1, t2, 5
+    lw k1, global_nb_nt(zero)
+    addu k1, k1, t0
+    addu k1, k1, v1
+    addiu k0, zero, global_rspq_scratch+864
+    lui v0, 0x3E00                           ; skip 992, 2 rows, 32 bytes
+    jal nbdi
+    ori v0, v0, 0x101F
+    lw k1, global_rspq_scratch+44(zero)      ; the ExRAM snapshot (physical, 8-aligned)
+    addu k1, k1, v1                          ; + coarse Y x 32
+    addiu k0, zero, global_rspq_scratch+2304
+    jal nbdi
+    addiu v0, zero, 31                       ; (delay slot) 32 bytes
+    andi t8, t1, 31
+    srl t9, t1, 5
+    andi t9, t9, 32
+    or t8, t8, t9                            ; coarse X | bit 10 << 5
+    lw t9, global_nb_jlo(zero)
+    addu a7, t8, t9                          ; p of the first visible tile
+    lw a4, global_nb_x0(zero)
+    lw a6, global_nb_jn(zero)
+nbx_tile:
+    andi t3, a7, 63
+    lbu t0, global_rspq_scratch+864(t3)      ; the tile
+    andi t8, t3, 31                          ; coarse X: the ExRAM row's byte (both tables index the same one)
+    lbu t1, global_rspq_scratch+2304(t8)     ; e
+    and t9, t1, a2                           ; e & (63 >> k)
+    or t9, t9, gp                            ; | hi' << 6: the 4 KB bank
+    sll t9, t9, 2
+    srl t8, t0, 6
+    or t9, t9, t8                            ; the tile's 1 KB bank: 4 KB bank x 4 + tile >> 6
+    mtc2 t9, $v9[0]
+    veq $v10, $v17, $v9[0]                   ; VCC lane c: cache slot c holds the bank
+    cfc2 v1, $1
+    andi v1, v1, 255
+    beq v1, zero, nbx_cmiss
+    sltiu t8, v1, 16                         ; (delay slot) the lane among 0-3 ...
+    bne t8, zero, nbx_clo
+    addu t8, zero, zero                      ; (delay slot)
+    srl v1, v1, 4                            ; ... or among 4-7
+    addiu t8, zero, 4
+nbx_clo:
+    lbu v1, global_nb_xlog(v1)
+    addu v1, v1, t8                          ; the cache slot
+nbx_chit:
+    sll v1, v1, 6
+    andi t8, t0, 63
+    addu v1, v1, t8
+    lbu t8, global_rspq_scratch+352(v1)      ; the tile's empty-row byte
+    and t8, t8, a5
+    bne t8, zero, nbx_draw                   ; a row of it in the strip has a pixel
+    addiu a7, a7, 1                          ; (delay slot)
+nbx_next:
+    addiu a6, a6, -1
+    bgtz a6, nbx_tile
+    addiu a4, a4, 8                          ; (delay slot) the next x0
+    jal nbflush
+    nop
+    j nbx_strip
+    nop
+nbx_cmiss:
+    lw v1, global_nb_xnext(zero)             ; a bank not cached: the next slot, round robin
+    addiu t8, v1, 1
+    andi t8, t8, 7
+    sw t8, global_nb_xnext(zero)
+    sll t8, v1, 1
+    sh t9, global_rspq_scratch+48(t8)        ; its tag
+    sll k0, v1, 6
+    addiu k0, k0, global_rspq_scratch+352
+    sll k1, t9, 6
+    lw t8, global_nb_mask(zero)
+    addu k1, k1, t8                          ; the bank's 64 empty-row bytes (NesChrMask + bank x 64)
+    jal nbdi
+    addiu v0, zero, 63                       ; (delay slot)
+    addiu t8, zero, global_rspq_scratch+48
+    j nbx_chit
+    lqv $v17[0], 0(t8)                       ; (delay slot) the tags again
+nbx_draw:
+    sll a0, t9, 5
+    srl t8, t0, 1
+    andi t8, t8, 31
+    or a0, a0, t8                            ; the pair index by key: bank << 5 | pair
+    srl t1, t1, 6                            ; pal = e >> 6
+    slt t8, a4, s5
+    beq t8, zero, nbx_xs
+    addu t2, a4, zero                        ; (delay slot) xs = x0 ...
+    addu t2, s5, zero                        ; ... or xmin (the first tile)
+nbx_xs:
+    addiu t9, a4, 8                          ; xe = x0 + 8 ...
+    slti t8, t9, 257
+    bne t8, zero, nbx_xe
+    subu t8, t2, a4                          ; (delay slot) xs - x0
+    addiu t9, zero, 256                      ; ... or 256 (tile 32)
+nbx_xe:
+    andi v1, t0, 1
+    sll v1, v1, 3
+    addu t8, t8, v1                          ; s = (tile & 1) x 8 + xs - x0
+    sll t0, t8, 21                           ; s << 21
+    sll t1, t1, 24
+    addiu t2, t2, 32
+    sll t2, t2, 14
+    or t1, t1, t2
+    or t1, t1, s2                            ; w1 = pal << 24 | (xs + 32) << 14 | L << 2
+    addiu t9, t9, 32
+    sll t2, t9, 14
+    or t2, t2, s0                            ; w0 = TEXTURE_RECTANGLE | (xe + 32) << 14 | L1 << 2
+    ; the TMEM slot holding the pair: eight keys a compare (the group's first slot set in each branch's delay slot)
+    mtc2 a0, $v9[0]
+    veq $v10, $v11, $v9[0]
+    cfc2 v1, $1
+    andi v1, v1, 255
+    bne v1, zero, nbx_ph
+    addu t8, zero, zero                      ; (delay slot) slots 0-7
+    veq $v10, $v12, $v9[0]
+    cfc2 v1, $1
+    andi v1, v1, 255
+    bne v1, zero, nbx_ph
+    addiu t8, zero, 8                        ; (delay slot) 8-15
+    veq $v10, $v13, $v9[0]
+    cfc2 v1, $1
+    andi v1, v1, 255
+    bne v1, zero, nbx_ph
+    addiu t8, zero, 16                       ; (delay slot) 16-23
+    veq $v10, $v14, $v9[0]
+    cfc2 v1, $1
+    andi v1, v1, 255
+    bne v1, zero, nbx_ph
+    addiu t8, zero, 24                       ; (delay slot) 24-31
+    jal nbloadk                              ; absent: loaded (and pinned) by its key
+    sll a0, a0, 5                            ; (delay slot) the key: bank << 10 | pair << 5
+    lw t8, global_nb_key(zero)
+    srl t8, t8, 5
+    sll v1, v0, 1
+    sh t8, global_rspq_scratch+2336(v1)      ; the slot's halfword
+    jal nbx_keys
+    nop
+    j nbx_slot
+    nop
+nbx_ph:
+    sltiu t9, v1, 16
+    bne t9, zero, nbx_ph1
+    nop
+    srl v1, v1, 4
+    addiu t8, t8, 4
+nbx_ph1:
+    lbu v0, global_nb_xlog(v1)
+    addu v0, v0, t8                          ; the slot
+    lw t8, global_nb_pinm(zero)              ; pinned
+    addiu t9, zero, 1
+    sllv t9, t9, v0
+    or t8, t8, t9
+    sw t8, global_nb_pinm(zero)
+nbx_slot:
+    sll v1, v0, 8
+    or v1, v1, s3
+    or t0, t0, v1                            ; w2 = (slot x 8 + fy) << 5 | s << 21
+    jal nbx_room
+    srl a1, t1, 24                           ; (delay slot) the rectangle's tile: its palette
+    sw t2, 0(v0)
+    sw t1, 4(v0)
+    sw t0, 8(v0)
+    lui t8, 0x0400
+    ori t8, t8, 0x0400                       ; w3: the steps +1, +1
+    j nbx_next
+    sw t8, 12(v0)                            ; (delay slot)
+nbx_done:
+    lw s0, global_nb_bs+0(zero)              ; the band's registers again
+    lw s2, global_nb_bs+8(zero)
+    lw s3, global_nb_bs+12(zero)
+    lw s4, global_nb_bs+16(zero)
+    lw s5, global_nb_bs+20(zero)
+    lw ra, global_nb_rabg(zero)
+    jr ra
+    nop
+
+    ; ==== nbx_step: nbstep (segment 2) here too ====
+nbx_step:
+    andi t8, a4, 0x7000
+    addiu t9, zero, 0x7000
+    bne t8, t9, nbx_step_h
+    addiu t9, a4, 0x1000                     ; (delay slot) fine Y + 1
+    andi t9, a4, 0x0FFF                      ; fine Y 7: fine Y 0, coarse Y + 1 ...
+    srl t8, t9, 5
+    andi t8, t8, 31
+    xori t8, t8, 29
+    bne t8, zero, nbx_step_y1
+    xori t8, t8, 29                          ; (delay slot) coarse Y again
+    xori t9, t9, 0x0800                      ; ... row 29: the other name table, row 0
+    addiu t8, zero, -1
+nbx_step_y1:
+    addiu t8, t8, 1
+    andi t8, t8, 31
+    andi t9, t9, 0x7C1F
+    sll t8, t8, 5
+    or t9, t9, t8
+nbx_step_h:
+    andi a4, t9, 0x7BE0
+    lw t8, global_nb_bs+20(zero)             ; t
+    andi t8, t8, 0x041F
+    jr ra
+    or a4, a4, t8                            ; (delay slot) the horizontal bits from t
+
+    ; ==== nbx_room: nbroom (segment 2) here too ====
+nbx_room:
+    lw v0, global_nb_rects(zero)
+    sltiu v1, v0, 64
+    bne v1, zero, nbx_room1
+    nop
+    sw ra, global_nb_raroom(zero)
+    sw a1, global_nb_rtile(zero)
+    jal nbflush
+    nop
+    lw a1, global_nb_rtile(zero)
+    lw ra, global_nb_raroom(zero)
+    addu v0, zero, zero
+nbx_room1:
+    addiu v1, v0, 1
+    sw v1, global_nb_rects(zero)
+    addiu t8, zero, 1
+    sllv t8, t8, a1
+    lw t9, global_nb_qtiles(zero)
+    or t9, t9, t8
+    sw t9, global_nb_qtiles(zero)
+    sll v0, v0, 4
+    jr ra
+    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+
+nbx_return:
   EndASM
 EndProcedure
 
@@ -2458,8 +2957,19 @@ nbpair:
 
     ; ==== nbload: a0 = the pair index: its key into the next slot no waiting rectangle names (NesTwinPair's
     ; miss: the rectangles first when every slot is pinned), the table kept, the load's words; v0 = the slot,
-    ; pinned ====
+    ; pinned. nbloadk (mapper modules 8o, ExGraphics): the same with a0 = THE KEY itself (bank number << 10 |
+    ; pair << 5) - segment X's tiles carry a bank of their own, not a bank slot's. nbload makes the key from the
+    ; pair index first (the slot's bank number at scratch 48, as before) and falls into nbloadk: the same
+    ; instructions as before, in another order ====
 nbload:
+    srl t8, a0, 5
+    sll t8, t8, 1
+    lhu t8, global_rspq_scratch+48(t8)       ; the slot's bank number (a halfword)
+    sll t8, t8, 10
+    andi a0, a0, 31
+    sll a0, a0, 5
+    or a0, a0, t8                            ; the key: bank number << 10 | pair << 5
+nbloadk:
     sw ra, global_nb_rapair(zero)
     sw a0, global_nb_key(zero)
     lw t8, global_nb_pinm(zero)
@@ -2485,14 +2995,7 @@ nbld_free:
     lw a0, global_nb_keys(t8)                ; the key it held: out of the table
     jal nbtab
     addu a1, zero, zero                      ; (delay slot)
-    lw a0, global_nb_key(zero)
-    srl t8, a0, 5
-    sll t8, t8, 1
-    lhu t8, global_rspq_scratch+48(t8)       ; the slot's bank number (a halfword)
-    sll t8, t8, 10
-    andi a0, a0, 31
-    sll a0, a0, 5
-    or a0, a0, t8                            ; the key: bank number << 10 | pair << 5
+    lw a0, global_nb_key(zero)               ; the key
     sll t8, t3, 2
     sw a0, global_nb_keys(t8)
     jal nbtab                                ; into the table

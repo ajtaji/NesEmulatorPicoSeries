@@ -181,10 +181,11 @@ m5_rs_done:
 ; ---- write_sync: a timed register write ($4020-$5FFF; the low route sends them here since NesExtraBoard is set at the
 ; power-on). Entered by branch from the common timed path with its 32-byte frame on the stack (0(sp) = ra): a0 addr,
 ; a1 value, a2 the stamp. THE SYNC DECISION (the MMC3's shape): nothing the raster, the APU or the detector can see -
-; no sync at all: the sound registers ($5000-$5015, ignored), the protect ($5102 / $5103), $5130, the split registers
+; no sync at all: the sound registers ($5000-$5015, ignored), the protect ($5102 / $5103), the split registers
 ; ($5200-$5202), the multiplier ($5205 / $5206), an ExRAM write in modes 2 / 3 (CPU RAM); the CPU clock alone, a pending
 ; DMC fetch served first (its sample may come from the bank being switched) - the PRG mode and banks ($5100, $5113-
-; $5117); every device (u_workeradvance) - the rest: the CHR registers and mode (the picture), the name-table registers
+; $5117); every device (u_workeradvance) - the rest: the CHR registers and mode (the picture), $5130 (ExGraphics' bank
+; bits: a picture input in ExRAM mode 1, its band cut at the write's dot - 8o), the name-table registers
 ; (the band cut at the write's dot), the IRQ registers (the detector at the write's cycle), an ExRAM write in modes 0 / 1
 ; (the in-frame flag decides its value). Then m5_apply (cold), then the common close (unit/write.n64).
 ; THE PLAIN TWIN: (the class) : WorkerAdvance(stamp) / NesMmc3SyncApu / NesMmc3AdvanceCpuTime / nothing : m5_apply(addr, value)
@@ -201,9 +202,7 @@ m5_e_write_sync:
     andi t0, a0, 0xFFFE
     xori t0, t0, 0x5102
     beqz t0, m5_ws_none             ; $5102 / $5103 the protect
-    xori t0, a0, 0x5130
-    beqz t0, m5_ws_none             ; $5130 the CHR high bits
-    addiu t0, a0, -0x5200
+    addiu t0, a0, -0x5200           ; (delay slot)
     sltiu t0, t0, 3
     bnez t0, m5_ws_none             ; $5200-$5202 the split
     addiu t0, a0, -0x5205
@@ -766,7 +765,8 @@ m5_irq_update:
 ; serial in the builds that draw with it). Nothing when the copy holds the byte. Clobbers t0-t3, a0-a3 (and what a
 ; compiled call may in the old renderer's builds).
 ; THE PLAIN TWIN: If MapCiram(c) <> v : MapCiram(c) = v : For t = 0 To 3 : If MapNtSlots(t) = c >> 10 : Nt(t * 1024 + (c & 1023)) = v : EndIf : Next
-;   (NesNtLog(0) - 1 >= 0: the entry c << 8 | v; NesNtDirty bit c >> 6; NesInvalidateTileRow(c & 1023)) : EndIf
+;   (NesNtLog(0) - 1 >= 0: the entry c << 8 | v; NesNtDirty bit c >> 6; NesInvalidateTileRow(c & 1023))
+;   PokeI(NesUnitBase + #NES_U_EXG, 1) (the ExGraphics copy's mark, 8o) : EndIf
 m5_view_store:
     la t0, global_mapciram
     daddu t0, t0, a0
@@ -774,6 +774,9 @@ m5_view_store:
     beq t1, a1, m5_vs_done
     srl t2, a0, 10                  ; the page
     sb a1, 0(t0)                    ; the copy
+    la t3, global_nesunitbase       ; the ExGraphics copy's mark (mapper modules 8o; rspband.n64 NesExgSnap): the page
+    ld t3, 0(t3)                    ; changed (t0, an address, is not 0)
+    sd t0, #NES_U_EXG(t3)
     andi t1, a0, 1023
     la a2, global_nt
     daddu a2, a2, t1

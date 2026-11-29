@@ -574,6 +574,38 @@ ppu_cut_sprites_same:
     ld t9, #NES_B_BANKS+8(t2)
     sd t9, #NES_B_SPR+8(t2)
 ppu_cut_sprites_done:
+    ; EXGRAPHICS (mapper modules 8o): +43 = bit 0 when the MMC5's ExRAM is in mode 1 (M5ExMode; 0 in every other game -
+    ; the OAM doubleword store above left +43 at 0), bits 1-2 hi' = $5130 & (m4 >> 6), bits 3-5 k with 63 >> k = m4 & 63,
+    ; m4 = the CHR's 4 KB banks - 1: so a tile's 4 KB bank (e & 63 | $5130 << 6) & m4 - the reference's mask by the CHR's
+    ; size (mmc5_video.n64 M5FetchTile; a CHR of a power of two) - is (e & (63 >> k)) | hi' << 6 at the RSP. The ExRAM
+    ; copy's address (+44) is written at the band's queueing (rspband.n64, NesExgSnap). Uses t3, t8, t9, v1.
+    la v1, global_m5exmode
+    ld t9, 0(v1)
+    xori t9, t9, 1
+    bnez t9, ppu_cut_exg_done       ; not mode 1: +43 stays 0
+    nop
+    la v1, global_mapchrbytes
+    ld t8, 0(v1)
+    dsrl t8, t8, 12
+    daddiu t8, t8, -1               ; m4
+    dsrl t9, t8, 6
+    la v1, global_m5chrhigh
+    ld v1, 0(v1)
+    and t9, t9, v1                  ; hi'
+    dsll t9, t9, 1
+    ori t9, t9, 1                   ; bit 0: on
+    andi t8, t8, 63                 ; m4 & 63
+    addiu v1, zero, 63              ; 63 >> k, k from 0
+ppu_cut_exg_k:
+    sltu t3, t8, v1
+    beqz t3, ppu_cut_exg_set        ; 63 >> k = m4 & 63
+    nop
+    srl v1, v1, 1
+    b ppu_cut_exg_k
+    daddiu t9, t9, 8                ; (delay slot) k + 1 (bits 3-5)
+ppu_cut_exg_set:
+    sb t9, #NES_B_EXG(t2)
+ppu_cut_exg_done:
     la v1, global_pal               ; the 32 palette bytes
     ld t9, 0(v1)
     sd t9, #NES_B_PAL(t2)

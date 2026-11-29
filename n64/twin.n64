@@ -226,7 +226,7 @@ Procedure NesTwinBand(rec.i)
   Protected v.i, L.i, L1.i, n.i, fy.i, x0.i, xs.i, xe.i, xmin.i, vj.i, tile.i, attr.i, pal.i, a.i, key.i, slot.i
   Protected tl.i, col.i, empty.i, r.i, y.i, at.i, x.i, row.i, cnt.i, phase.i, half.i, r0.i, ta.i, run.i, flip.i
   Protected bspr.i, nb.i, seg.i, sn.i, sk.i, k0.i, k1.i, sfx.i, sctrl.i, smask.i, sv.i, sbanks.i, xlo.i, xhi.i, pj.i
-  Protected am.i, om.i, c1.i, blkL.i, dx.i
+  Protected am.i, om.i, c1.i, blkL.i, dx.i, exg.i, e.i, xb.i
   NesTwinBases()
   idx = (rec - NesBandBase) / #NES_BAND_BYTES
   If idx = 0                                              ; the frame's first band: the RDP's state unknown
@@ -369,6 +369,11 @@ Procedure NesTwinBand(rec.i)
           NesTwinFlush()
         Next
       ElseIf mask & 8
+        ; EXGRAPHICS (the MMC5's ExRAM mode 1, mapper modules 8o; the record's +43 bit 0): each tile's 1 KB bank and its
+        ; palette from the ExRAM byte e of its position (the CPU's view, CIRAM page 2, at the close), by the reference's
+        ; rule (mmc5_video.n64 M5FetchTile): ((e & 63 | $5130 << 6) << 2 masked by the CHR's size) + tile >> 6, pal e >> 6
+        ; - the RSP (segment X) takes the mask and the $5130 bits from +43, so the check covers that encoding too
+        exg = PeekA(rec + #NES_B_EXG) & 1
         NesTwinDescriptors(0)
         xmin = 0 : If (mask & 2) = 0 : xmin = 8 : EndIf
         L = first
@@ -388,12 +393,27 @@ Procedure NesTwinBand(rec.i)
               attr = Nt($3C0 | (vj & $C00) | ((vj >> 4) & $38) | ((vj >> 2) & 7))
               pal = (attr >> (((vj >> 4) & 4) | (vj & 2))) & 3
               a = ((ctrl & 16) << 8) | (tile << 4)
+              If exg
+                e = PeekA(@MapCiram(0) + 2048 + (vj & $3FF))
+                xb = ((((e & 63) | (M5ChrHigh << 6)) << 2) & (MapChrBytes / 1024 - 1)) + (tile >> 6)
+                pal = e >> 6
+                a = (tile & 63) << 4
+              EndIf
               empty = 1
               For r = 0 To n - 1
-                If NesTwinRow(rec, a | ((fy + r) << 1)) : empty = 0 : Break : EndIf
+                If exg
+                  If PeekU(NesDecodedBase + (xb << 10) + (a | ((fy + r) << 1))) : empty = 0 : Break : EndIf
+                ElseIf NesTwinRow(rec, a | ((fy + r) << 1))
+                  empty = 0 : Break
+                EndIf
               Next
               If empty
                 NesTwinF(8) + 1
+              ElseIf exg
+                key = (xb << 10) | (a & $3E0)
+                slot = NesTwinPair(key)
+                NesTwinTexRect(xs, xe, L, L1, pal, (tile & 1) * 8 + (xs - x0), slot * 8 + fy, 1, 1)
+                NesTwinF(7) + 1
               Else
                 key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
                 slot = NesTwinPair(key)

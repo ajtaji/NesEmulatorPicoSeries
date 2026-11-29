@@ -287,6 +287,139 @@ nntq_shift:
   EndASM
 EndProcedure
 
+; ======================================================================
+; THE MMC5's EXRAM SNAPSHOTS FOR EXGRAPHICS (mapper modules 8o, the ruling E2). An ExGraphics band (the record's +43
+; bit 0: the close's, unit/ppu_cold.n64) draws each tile's bank and palette from the ExRAM byte of its position; the
+; RSP's own name-table image (N.66) holds the four LOGICAL tables, not the ExRAM, so the ExRAM reaches the RSP's step X
+; (rspband.n64rsp, NesRspBandX) as a COPY: at the band's queueing, when the ExRAM has changed since the last copy (the
+; MMC5's dirty mark: modules/mmc5.n64 m5_view_store, mmc5_cold.n64 m5_nt_refresh) or none exists yet, CIRAM page 2
+; (the ExRAM's view, 1 KB) is copied into the next of four 1 KB buffers, after the fence of the last job that read that
+; buffer has passed; the record's +44 = the current copy's physical address (a band of an unchanged ExRAM names the
+; same copy again). A table showing page 2 (the ExRAM as a name table) is a copy every band: a $2007 write lands on the
+; page through the common path, without the mark. THE STATE (#NES_U_EXG: the MMC5's module-data copy in NesUnitData,
+; which the module's code does not read - the MMC5 has no module data; set up by its power-on, mmc5_cold.n64):
+;   +0 the mark (<> 0: changed)   +8 the four buffers (KSEG0, 4 KB, 16-aligned, in the cartridge arena)
+;   +16 the current copy (KSEG0; 0 none)   +24 the next buffer (0-3)   +32 the current copy's buffer   +40 the four
+;   buffers' last readers' fences (0 none)
+; ======================================================================
+; NesExgSnap(rec) - before the record's +32..+47 line is written back (NesShowBand / NesRspBand). Keeps s0-s7 (two on
+; its stack); CLOBBERS what a compiled call may. THE PLAIN TWIN:
+;   If PeekA(rec + 43) & 1 = 0 : ProcedureReturn : EndIf
+;   st = NesUnitBase + #NES_U_EXG
+;   If st(mark) Or st(cur) = 0 Or a MapNtSlots(t) = 2
+;     i = st(next) : If st(fence i) And LpmRspqFenceDone(st(fence i)) = 0 : LpmRspqWait(st(fence i)) : EndIf
+;     st(curi) = i : st(cur) = st(bufs) + i x 1024 : st(next) = (i + 1) & 3 : st(mark) = 0
+;     copy MapCiram(2048 .. 3071) to st(cur), a line at a time (NesNtCopy's way: no fill, one block write a line)
+;   EndIf
+;   PokeL(rec + 44, st(cur) & $1FFFFFFF)
+ProcedureNaked NesExgSnap(rec.i)
+  ASM
+    lbu t0, 43(a0)
+    andi t0, t0, 1
+    bnez t0, nexg_on
+    nop
+    jr ra                            ; not an ExGraphics band
+    nop
+nexg_on:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    move s0, a0                      ; the record
+    la t0, global_nesunitbase
+    ld s1, 0(t0)
+    daddiu s1, s1, #NES_U_EXG        ; the state
+    la t0, global_mapntslots         ; a table showing page 2: a copy every band
+    addiu t2, zero, 2
+    ld t1, 0(t0)
+    beq t1, t2, nexg_copy
+    ld t1, 8(t0)                     ; (delay slot)
+    beq t1, t2, nexg_copy
+    ld t1, 16(t0)                    ; (delay slot)
+    beq t1, t2, nexg_copy
+    ld t1, 24(t0)                    ; (delay slot)
+    beq t1, t2, nexg_copy
+    ld t1, 0(s1)                     ; (delay slot) the mark
+    bnez t1, nexg_copy
+    ld t1, 16(s1)                    ; (delay slot) the current copy
+    bnez t1, nexg_rec                ; unchanged: the same copy
+    nop
+nexg_copy:
+    ld t1, 24(s1)                    ; the next buffer
+    dsll t1, t1, 3
+    daddu t1, s1, t1
+    ld a0, 40(t1)                    ; the fence of its last reader
+    beqz a0, nexg_free
+    nop
+    jal lpmrspqfencedone
+    nop
+    bnez v0, nexg_free               ; it has run
+    nop
+    ld t1, 24(s1)
+    dsll t1, t1, 3
+    daddu t1, s1, t1
+    jal lpmrspqwait                  ; not yet: the buffer is not ours to write until it has
+    ld a0, 40(t1)                    ; (delay slot)
+nexg_free:
+    ld t1, 24(s1)
+    sd t1, 32(s1)                    ; the current copy's buffer
+    dsll t2, t1, 10
+    ld t3, 8(s1)
+    daddu t3, t3, t2                 ; the buffer: bufs + i x 1024
+    sd t3, 16(s1)                    ; the current copy
+    daddiu t1, t1, 1
+    andi t1, t1, 3
+    sd t1, 24(s1)                    ; the next
+    sd zero, 0(s1)                   ; the mark cleared
+    sll t3, t3, 0                    ; the address, sign-extended as the VR4300's 32-bit addressing wants
+    la t0, global_mapciram
+    daddiu t0, t0, 2048              ; page 2: the ExRAM's view
+    daddiu t1, t0, 1024
+nexg_cp:
+    ld t8, 0(t0)                     ; 16 bytes of the page (cached)
+    ld t9, 8(t0)
+    daddiu t0, t0, 16
+    cache 0x0D, 0(t3)                ; Create_Dirty_Exclusive_D: the buffer's line, not read from RDRAM
+    sd t8, 0(t3)
+    sd t9, 8(t3)
+    cache 0x15, 0(t3)                ; Hit_Writeback_Invalidate_D: to RDRAM in one block write, out of the cache
+    bne t0, t1, nexg_cp
+    daddiu t3, t3, 16
+nexg_rec:
+    ld t3, 16(s1)
+    lui t0, 0x1FFF
+    ori t0, t0, 0xFFFF
+    and t3, t3, t0
+    sw t3, 44(s0)                    ; +44: the copy, physical
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM
+EndProcedure
+
+; NesExgFence(rec, f) - after an ExGraphics band's job and its fence f are queued: f is the current copy's buffer's
+; last reader. A leaf: CLOBBERS t0, t1. THE PLAIN TWIN: If PeekA(rec + 43) & 1 : st(fence st(curi)) = f : EndIf
+ProcedureNaked NesExgFence(rec.i, f.i)
+  ASM
+    lbu t0, 43(a0)
+    andi t0, t0, 1
+    beqz t0, nexf_done
+    nop
+    la t0, global_nesunitbase
+    ld t0, 0(t0)
+    daddiu t0, t0, #NES_U_EXG
+    ld t1, 32(t0)
+    dsll t1, t1, 3
+    daddu t1, t0, t1
+    sd a1, 40(t1)
+nexf_done:
+    jr ra
+    nop
+  EndASM
+EndProcedure
+
 Procedure NesNtReport()
   LpmDebugPrint("NES NTLOG JOBS " + Str(NesNtStat(0)) + " ENTRIES " + Str(NesNtStat(1)) + " MOST A JOB " + Str(NesNtStat(6)) + " RESYNCS " + Str(NesNtStat(2)) + " DROPPED " + Str(NesNtStat(3)) + " MAP " + Str(NesNtStat(4)) + " WAITS " + Str(NesNtStat(5)))
 EndProcedure
@@ -433,9 +566,11 @@ Procedure NesRspBand(rec.i)
   ; the job reads the image only in its background layer, and a split line's record not at all (N.66)
   reads = Bool((PeekI(rec + #NES_B_STATE) >> 8) & 8 And PeekA(rec + #NES_B_SEGN) = 0)
   NesNtLogBand(rec, reads)
-  LpmCacheWritebackData(rec + 32, 16)   ; the record's +32 / +36, written after the cut's write-back
+  NesExgSnap(rec)                       ; an ExGraphics band's ExRAM copy in +44 (mapper modules 8o)
+  LpmCacheWritebackData(rec + 32, 16)   ; the record's +32 / +36 / +44, written after the cut's write-back
   LpmRspqCmd(NesRspProg, #NES_RSP_BAND, rec & $1FFFFFFF, oam & $1FFFFFFF, idx)
   f = LpmRspqFence()
+  NesExgFence(rec, f)
   If reads : NesNtLogQueued(f) : EndIf
   LpmRspqFlush()
 EndProcedure

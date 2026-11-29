@@ -664,12 +664,12 @@ Declare NesShowPollE(wait.i, early.i)
 ;   t0 = Count : idx = (rec - NesBandBase) / 112
 ;   f = NesShowRecFence(idx) : If f And LpmRspqFenceDone(f) = 0 : LpmRspqWait(f) : NesShowStat(3) + 1 : EndIf
 ;   reads = PPUMASK bit 3 of the record And it is not a split line's (+41 = 0)   ; the job reads the image (N.66)
-;   NesNtLogBand(rec, reads) : NesShowRecWriteback(rec)
+;   NesNtLogBand(rec, reads) : NesExgSnap(rec) : NesShowRecWriteback(rec)       (NesExgSnap: mapper modules 8o)
 ;   t = (Count - t0) & $FFFFFFFF : NesShowStat(9) + t : NesShowStat(10) + 1 : NesShowStat(11) = max
 ;   If NesShowSetupP <> p : NesShowSetupCmd(p) : EndIf
 ;   b = NesShowBands(p)
 ;   LpmRspqCmd(NesShowProg, #NES_RSP_BAND, rec & $1FFFFFFF, (NesOamBase + oam index x 256) & $1FFFFFFF, b | p << 8)
-;   f = LpmRspqFence() : NesShowRecFence(idx) = f : NesShowFence(p) = f : If reads : NesNtLogQueued(f) : EndIf
+;   f = LpmRspqFence() : NesShowRecFence(idx) = f : NesExgFence(rec, f) : NesShowFence(p) = f : If reads : NesNtLogQueued(f) : EndIf
 ;   NesShowBands(p) = b + 1 : NesShowBusy = 1 : LpmRspqFlush()
 ;   (the console record: NesRecAdd(0, t0))
 ;   If NesShowAtt(p) = 0 : NesShowPollE(0, 1) : EndIf       ; attached as early as it can be (N.62)
@@ -745,6 +745,8 @@ nsb_reads:
     move a0, s0
     jal nesntlogband                 ; the record's +32 / +36: the log's span and the map (rspband.n64)
     move a1, s4                      ; (delay slot)
+    jal nesexgsnap                   ; an ExGraphics band's ExRAM copy in +44 (rspband.n64, mapper modules 8o)
+    move a0, s0                      ; (delay slot)
     jal nesshowrecwriteback          ; the record and its OAM snapshot to RDRAM (clobbers t0, t1)
     move a0, s0                      ; (delay slot)
     mfc0 t0, $9
@@ -796,6 +798,9 @@ nsb_cmd:
     la t0, global_nesshowrecfence
     daddu t0, t0, s3
     sd v0, 0(t0)                     ; NesShowRecFence(idx)
+    move a1, v0
+    jal nesexgfence                  ; an ExGraphics band: its copy's last reader (keeps v0)
+    move a0, s0                      ; (delay slot)
     la t0, global_nesshowfence
     dsll t1, s1, 3
     daddu t0, t0, t1
