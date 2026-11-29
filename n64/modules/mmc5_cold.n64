@@ -295,12 +295,42 @@ m5_ap_chr_update:
 m5_ap_exram:                        ; $5C00-$5FFF
     ld ra, 0(sp)
     daddiu sp, sp, 16
-    j m5_exram_write                ; (hot part) a tail jump
+    j m5_exram_write                ; a tail jump
     nop
 m5_ap_done:
     ld ra, 0(sp)
     jr ra
     daddiu sp, sp, 16
+
+; ---- m5_exram_write: a CPU write to the ExRAM (synced in modes 0 / 1; m5_apply sends it here; the view store is in the hot part). In: a0 address, a1
+; value. Mode 3: nothing. Modes 0 / 1: the value is 0 unless the PPU is in-frame; stored, and the view (CIRAM page 2)
+; follows through m5_view_store (its aliases and log). Mode 2: stored. Clobbers t0-t3, a0-a3 and what m5_view_store may.
+; THE PLAIN TWIN: If M5ExMode = 3 : ProcedureReturn : EndIf : i = addr & 1023
+;   If M5ExMode < 2 And M5InFrame = 0 : value = 0 : EndIf : M5Ex(i) = value
+;   If M5ExMode < 2 : m5_view_store(2048 + i, value) : EndIf
+m5_exram_write:
+    la t0, global_m5exmode
+    ld t1, 0(t0)
+    addiu t2, t1, -3
+    beqz t2, m5_ex_done             ; read-only
+    andi a0, a0, 1023
+    sltiu t2, t1, 2
+    beqz t2, m5_ex_store            ; mode 2: CPU RAM
+    ld t3, global_m5inframe-global_m5exmode(t0)
+    bnez t3, m5_ex_store
+    nop
+    move a1, zero                   ; outside the frame a 0 is written
+m5_ex_store:
+    daddiu t3, t0, global_m5ex-global_m5exmode
+    daddu t3, t3, a0
+    sb a1, 0(t3)
+    beqz t2, m5_ex_done             ; mode 2: not a name table
+    nop
+    j m5_view_store                 ; the view: CIRAM page 2 (hot part)
+    ori a0, a0, 2048
+m5_ex_done:
+    jr ra
+    nop
 
 ; ---- m5_prg_update: the four 8 KB PRG slots and the $6000 window from the mode and the bank registers (the reference's
 ; M5PrgUpdate). A ROM bank publishes through MapperPrg (the bias into the cartridge's PRG, masked by the ROM's size); a

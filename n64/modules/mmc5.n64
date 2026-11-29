@@ -558,34 +558,25 @@ m5_pt_events:
     bne s2, t1, m5_pt_advance       ; a blank line
     nop
 m5_pt_rendered:
-    ; the reads at the fixed dots e in (d, d + seg]: e - d in [1, seg]
-    addiu t2, zero, 1
-    dsubu t2, t2, s3                ; e - d for e = 1
-    blez t2, m5_pt_e3
-    slt t3, s7, t2
-    bnez t3, m5_pt_advance          ; dot 1 lies past the span's end (so does everything after it)
-    daddu a1, s0, t2
-    jal m5_read                     ; R($2000, clock + 1 - d)
-    ori a0, zero, 0x2000
-m5_pt_e3:
-    addiu t2, zero, 3
-    dsubu t2, t2, s3
-    blez t2, m5_pt_e5
-    slt t3, s7, t2
-    bnez t3, m5_pt_advance
-    daddu a1, s0, t2
-    jal m5_read                     ; R($23C0, clock + 3 - d)
-    ori a0, zero, 0x23C0
-m5_pt_e5:
-    addiu t2, zero, 5
-    dsubu t2, t2, s3
-    blez t2, m5_pt_interior
-    slt t3, s7, t2
-    bnez t3, m5_pt_advance
-    daddu a1, s0, t2
-    jal m5_read                     ; R(0, clock + 5 - d)
-    move a0, zero
-m5_pt_interior:
+    ; the reads at the fixed dots e in (d, d + seg] (e - d in [1, seg]), from the table m5_read_data (dot << 16 | the
+    ; address, in the line's order); the interior's step runs before the dot-337 entry. a3 the entry, a2 the entry of
+    ; dot 337 (m5_read keeps a2, a3).
+    la a3, m5_read_data
+    daddiu a2, a3, 12
+m5_pt_fixed:
+    lw t2, 0(a3)
+    srl t3, t2, 16                  ; e
+    dsubu t3, t3, s3                ; e - d
+    blez t3, m5_pt_fixed_next       ; behind the span's start
+    slt t1, s7, t3
+    bnez t1, m5_pt_advance          ; past the span's end: so is everything after it
+    daddu a1, s0, t3                ; the read's clock
+    jal m5_read                     ; R(address, clock + e - d)
+    andi a0, t2, 0xFFFF             ; the address
+m5_pt_fixed_next:
+    daddiu a3, a3, 4
+    bne a3, a2, m5_pt_fixed_more    ; the interior's step comes before dot 337
+    nop
     ; the odd dots 7-335 inside (d, d + seg]: f the first (the next odd dot strictly after d: d + 1 rounded up to
     ; odd, at least 7), g the last (the end dot, at most 335, rounded down to odd)
     daddiu t2, s3, 1
@@ -604,7 +595,7 @@ m5_pt_last_ok:
     daddiu t3, t3, -1
     ori t3, t3, 1                   ; the last odd dot <= the end (and <= 335)
     slt t1, t3, t2
-    bnez t1, m5_pt_e337             ; none inside
+    bnez t1, m5_pt_fixed_more       ; none inside
     dsubu t1, t2, s3
     daddu t1, s0, t1                ; the clock at f
     ld a0, 0(s4)                    ; M5LastRead
@@ -618,24 +609,10 @@ m5_pt_interior_stamp:
     sd t1, 0(s4)                    ; M5LastRead
     sd zero, global_m5matches-global_m5lastread(s4)
     sd zero, global_m5lastaddr-global_m5lastread(s4)   ; a pattern read
-m5_pt_e337:
-    addiu t2, zero, 337
-    dsubu t2, t2, s3
-    blez t2, m5_pt_e339
-    slt t3, s7, t2
-    bnez t3, m5_pt_advance
-    daddu a1, s0, t2
-    jal m5_read                     ; R($2000, clock + 337 - d)
-    ori a0, zero, 0x2000
-m5_pt_e339:
-    addiu t2, zero, 339
-    dsubu t2, t2, s3
-    blez t2, m5_pt_advance
-    slt t3, s7, t2
-    bnez t3, m5_pt_advance
-    daddu a1, s0, t2
-    jal m5_read                     ; R($2000, clock + 339 - d)
-    ori a0, zero, 0x2000
+m5_pt_fixed_more:
+    daddiu t1, a2, 8                ; the table's end (two entries after dot 337's)
+    bne a3, t1, m5_pt_fixed
+    nop
 m5_pt_advance:
     daddu s3, s3, s7                ; d + seg
     daddu s0, s0, s7                ; the clock
@@ -679,6 +656,11 @@ m5_pt_irq:
     ld s7, 64(sp)
     jr ra
     daddiu sp, sp, 80
+m5_read_data:                       ; a rendered line's fixed reads, dot << 16 | the address, in order (data, not code:
+    .word 0x00012000, 0x000323C0    ; build.py's slot check skips it, to m5_read_data_end): dot 1 $2000, 3 $23C0,
+    .word 0x00050000, 0x01512000    ; 5 a pattern, (the interior), 337 $2000, 339 $2000
+    .word 0x01532000
+m5_read_data_end:
 
 ; ---- m5_read: one PPU-bus read seen by the detector (the reference's M5PpuRead, instruction for instruction in its
 ; effect). In: a0 the address, a1 its dot clock, s4 = @M5LastRead. Clobbers t0-t3. A leaf.
@@ -777,36 +759,6 @@ m5_irq_update:
     and t1, t1, t2
     jr ra
     sd t1, global_mapirq-global_m5pending(t0)
-
-; ---- m5_exram_write: a CPU write to the ExRAM (synced in modes 0 / 1; m5_apply sends it here). In: a0 address, a1
-; value. Mode 3: nothing. Modes 0 / 1: the value is 0 unless the PPU is in-frame; stored, and the view (CIRAM page 2)
-; follows through m5_view_store (its aliases and log). Mode 2: stored. Clobbers t0-t3, a0-a3 and what m5_view_store may.
-; THE PLAIN TWIN: If M5ExMode = 3 : ProcedureReturn : EndIf : i = addr & 1023
-;   If M5ExMode < 2 And M5InFrame = 0 : value = 0 : EndIf : M5Ex(i) = value
-;   If M5ExMode < 2 : m5_view_store(2048 + i, value) : EndIf
-m5_exram_write:
-    la t0, global_m5exmode
-    ld t1, 0(t0)
-    addiu t2, t1, -3
-    beqz t2, m5_ex_done             ; read-only
-    andi a0, a0, 1023
-    sltiu t2, t1, 2
-    beqz t2, m5_ex_store            ; mode 2: CPU RAM
-    ld t3, global_m5inframe-global_m5exmode(t0)
-    bnez t3, m5_ex_store
-    nop
-    move a1, zero                   ; outside the frame a 0 is written
-m5_ex_store:
-    daddiu t3, t0, global_m5ex-global_m5exmode
-    daddu t3, t3, a0
-    sb a1, 0(t3)
-    beqz t2, m5_ex_done             ; mode 2: not a name table
-    nop
-    b m5_view_store                 ; the view: CIRAM page 2
-    ori a0, a0, 2048
-m5_ex_done:
-    jr ra
-    nop
 
 ; ---- m5_view_store: byte a1 into the CIRAM copy at offset a0 (pages 2 / 3: the ExRAM's view, the fill) by the three
 ; stores a CPU's $2007 write makes (unit/write.n64, nes_mmc3_ppu_ciram_write): the copy, the Nt image of every table
@@ -981,9 +933,11 @@ m5_c_read:
     xori t0, a0, 0x5204
     beqz t0, m5_cr_status
     xori t0, a0, 0x5205
-    beqz t0, m5_cr_mul_low
+    beqz t0, m5_cr_mul
+    move t3, zero                   ; (delay slot) the product's low byte
     xori t0, a0, 0x5206
-    beqz t0, m5_cr_mul_high
+    beqz t0, m5_cr_mul
+    addiu t3, zero, 8               ; (delay slot) the high byte
     sltiu t0, a0, 0x5C00
     beqz t0, m5_cr_exram
     xori t0, a0, 0x5010
@@ -1008,20 +962,13 @@ m5_cr_exram:
     daddu t0, t0, a0
     b m5_cr_done
     lbu v0, 0(t0)
-m5_cr_mul_high:
+m5_cr_mul:                          ; $5205 / $5206: the product's byte t3 (0 / 8) names
     la t0, global_m5mula
     ld t1, 0(t0)
     ld t2, global_m5mulb-global_m5mula(t0)
     multu t1, t2
     mflo v0
-    b m5_cr_done
-    srl v0, v0, 8
-m5_cr_mul_low:
-    la t0, global_m5mula
-    ld t1, 0(t0)
-    ld t2, global_m5mulb-global_m5mula(t0)
-    multu t1, t2
-    mflo v0
+    srlv v0, v0, t3
     b m5_cr_done
     andi v0, v0, 255
 m5_cr_status:
