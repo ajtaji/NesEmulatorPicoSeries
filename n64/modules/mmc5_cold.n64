@@ -1,0 +1,623 @@
+; modules/mmc5_cold.n64 - the MMC5 module's COLD part (mapper 5), assembled in the cold slot (unit/cold_slot.n64): its
+; entry table (the layout every module's cold part opens with, modules/mmc3_cold.n64), the power-on, the register
+; file's handlers (m5_apply: a register write runs once in many frames, the design note's rule for the cold slot), the
+; bank publications and the name-table pages. The hot part is modules/mmc5.n64 (the board's rules are in its header;
+; the ExRAM write, the view store, the page watch and the expansion read lie there too, for the room). No module data:
+; the 256 bytes at +48 hold code (NesUnitPlace copies them into NesUnitData at load all the same; nothing reads that
+; copy). A base register (@M5LastRead) reaches every word the module keeps - the M5 globals, the Map* words, the PPU's -
+; by a 16-bit offset; MapRam, MapCiram and Nt lie farther and take a la.
+;
+; nes_cold_init - WHAT: the board's whole power-on, in assembly, run by LoadGame (NesModuleInit). LoadGame does not call
+; the shared MapperInit for mapper 5 (nes.n64): its M5Init clears the shared core's 128 KB M5Ram, which the unit build
+; stages to one byte (stage_mapper.py) - so the mapping state MapperInit set for the other boards is set here too.
+; HOW: the state (the reference's M5Init and MapperInit, field by field), the RAM home (MapRamBytes - 8192 bytes of the
+; cartridge arena at NesCartFree, 16-aligned, cleared: banks 1 and up; bank 0 is MapRam), NesExtraBoard = 1 (the bus
+; routes $4020-$5FFF writes to the module), then the publications: m5_prg_update (the PRG slots and the $6000 window
+; from mode 3, M5Prg(0..3) = 0 - RAM bank 0 in the three windows - and M5Prg(4) = 255), m5_chr_update (bank 0 in every
+; slot), m5_nt_refresh (every table CIRAM page 0: $5105 = 0). The clears are the module's own loop (m5_clear): a module
+; may not call the compiled GuestClear (a jal to it from a module changes the image outside the slots - found here).
+; THE PLAIN TWIN: M5Init() and MapperInit()'s common fields; home = (NesCartFree + 15) & ~15 : NesCartFree = home + MapRamBytes - 8192
+;   : ExtraOuter = home : NesExtraBoard = 1 : m5_prg_update() : m5_chr_update() : m5_nt_refresh()
+  ASM
+nes_cold_init:                      ; +0
+    b m5_cold_init
+    nop
+nes_cold_reserved:                  ; +8
+    jr ra
+    nop
+nes_cold_maptable:                  ; +16: no register handler table (the registers are decoded in m5_apply)
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+nes_cold_moddata:                   ; +48: no module data; the code begins here
+m5_cold_init:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    la s0, global_m5lastread        ; the base
+    addiu t0, zero, 1
+    sd t0, global_mapmanaged-global_m5lastread(s0)
+    sd t0, global_nesextraboard-global_m5lastread(s0)
+    sd t0, global_m5protect1-global_m5lastread(s0)      ; 1
+    sd zero, global_mapirq-global_m5lastread(s0)
+    sd zero, global_mapirqenable-global_m5lastread(s0)
+    sd zero, global_mapirqclocks-global_m5lastread(s0)
+    sd zero, global_mapirqassertions-global_m5lastread(s0)
+    sd zero, global_mapramprotect-global_m5lastread(s0)
+    sd zero, global_mapramenable-global_m5lastread(s0)
+    daddiu t1, zero, -1
+    sd t1, global_mapmirrormode-global_m5lastread(s0)   ; MapperMirror applies whatever mode comes first
+    sd t1, global_extrachr-global_m5lastread(s0)        ; no PPU address watched
+    sd t1, global_extraflags-global_m5lastread(s0)      ; no RAM at $6000 yet (m5_prg_update sets it)
+    sd t1, global_m5lastaddr-global_m5lastread(s0)
+    daddiu t2, zero, -100
+    sd t2, 0(s0)                    ; M5LastRead = -100 (the reference's)
+    addiu t2, zero, 3
+    sd t2, global_m5prgmode-global_m5lastread(s0)
+    sd t2, global_m5exmode-global_m5lastread(s0)
+    addiu t2, zero, 2
+    sd t2, global_m5protect2-global_m5lastread(s0)      ; 2
+    sd zero, global_m5chrmode-global_m5lastread(s0)
+    sd zero, global_m5ntconfig-global_m5lastread(s0)
+    sd zero, global_m5filltile-global_m5lastread(s0)
+    sd zero, global_m5fillattr-global_m5lastread(s0)
+    sd zero, global_m5chrhigh-global_m5lastread(s0)
+    sd zero, global_m5lastset-global_m5lastread(s0)
+    sd zero, global_m5mula-global_m5lastread(s0)
+    sd zero, global_m5mulb-global_m5lastread(s0)
+    sd zero, global_m5pending-global_m5lastread(s0)
+    sd zero, global_m5irqenable-global_m5lastread(s0)
+    sd zero, global_m5irqtarget-global_m5lastread(s0)
+    sd zero, global_m5scanline-global_m5lastread(s0)
+    sd zero, global_m5inframe-global_m5lastread(s0)
+    sd zero, global_m5matches-global_m5lastread(s0)
+    sd zero, global_m5ppucontrol-global_m5lastread(s0)
+    sd zero, global_m5ppumask-global_m5lastread(s0)
+    ; M5Prg(0..3) = 0, M5Prg(4) = 255; M5RamSlots = -2; MapPrgSlots = -1
+    sd zero, global_m5prg-global_m5lastread(s0)
+    sd zero, global_m5prg+8-global_m5lastread(s0)
+    sd zero, global_m5prg+16-global_m5lastread(s0)
+    sd zero, global_m5prg+24-global_m5lastread(s0)
+    addiu t2, zero, 255
+    sd t2, global_m5prg+32-global_m5lastread(s0)
+    daddiu t2, zero, -2
+    sd t2, global_m5ramslots-global_m5lastread(s0)
+    sd t2, global_m5ramslots+8-global_m5lastread(s0)
+    sd t2, global_m5ramslots+16-global_m5lastread(s0)
+    sd t2, global_m5ramslots+24-global_m5lastread(s0)
+    sd t1, global_mapprgslots-global_m5lastread(s0)
+    sd t1, global_mapprgslots+8-global_m5lastread(s0)
+    sd t1, global_mapprgslots+16-global_m5lastread(s0)
+    sd t1, global_mapprgslots+24-global_m5lastread(s0)
+    ; MapChrSlots(0..7) = -1, M5SpriteSlots(0..7) = -1
+    daddiu t0, s0, global_mapchrslots-global_m5lastread
+    daddiu t2, s0, global_m5spriteslots-global_m5lastread
+    addiu t3, zero, 8
+m5_ci_chr:
+    sd t1, 0(t0)
+    sd t1, 0(t2)
+    daddiu t0, t0, 8
+    daddiu t2, t2, 8
+    addiu t3, t3, -1
+    bnez t3, m5_ci_chr
+    nop
+    daddiu a0, s0, global_m5chr-global_m5lastread
+    jal m5_clear                    ; M5Chr(0..11) = 0 (12 doublewords)
+    addiu a1, zero, 96
+    daddiu a0, s0, global_m5ex-global_m5lastread
+    jal m5_clear                    ; the ExRAM
+    addiu a1, zero, 1024
+    la a0, global_mapciram
+    jal m5_clear                    ; the CIRAM (pages 0-3)
+    addiu a1, zero, 4096
+    la a0, global_mapram
+    jal m5_clear                    ; RAM bank 0 (the save, if any, is loaded after this by LoadGame)
+    addiu a1, zero, 8192
+    ; THE RAM HOME: MapRamBytes - 8192 bytes for banks 1 and up (none when the RAM is 8 KB or absent)
+    ld t0, global_maprambytes-global_m5lastread(s0)
+    daddiu a1, t0, -8192
+    blez a1, m5_ci_published
+    nop
+    ld t1, global_nescartfree-global_m5lastread(s0)
+    daddiu t1, t1, 15
+    dsrl t1, t1, 4
+    dsll t1, t1, 4                  ; the home, 16-aligned
+    daddu t2, t1, a1
+    sd t2, global_nescartfree-global_m5lastread(s0)     ; NesCartFree past it (the RAM-wait index follows)
+    sd t1, global_extraouter-global_m5lastread(s0)      ; ExtraOuter = the home
+    jal m5_clear                    ; the power-on RAM
+    move a0, t1
+m5_ci_published:
+    jal m5_prg_update               ; the PRG slots and the $6000 window
+    nop
+    jal m5_chr_update               ; the CHR slots
+    nop
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    daddiu sp, sp, 32
+    j m5_nt_refresh                 ; the name tables: a tail jump
+    nop
+
+; ---- m5_clear: a1 bytes at a0 (8-aligned, a multiple of 8) zeroed. Clobbers a0, a1. A leaf.
+m5_clear:
+    sd zero, 0(a0)
+    daddiu a1, a1, -8
+    bgtz a1, m5_clear
+    daddiu a0, a0, 8
+    jr ra
+    nop
+
+; ---- m5_apply: a register write, devices synced as write_sync decided. In: a0 address ($4020-$5FFF), a1 value. FRAME
+; (16 B): 0 ra. Each register's rule is in the hot part's header.
+; THE PLAIN TWIN (the reference's M5Write, less the sound, the split and the timer):
+;   If addr < $5016 : ProcedureReturn : EndIf                       (the sound registers: ignored)
+;   If addr >= $5C00 : m5_exram_write(addr, v) : ElseIf addr in $5113..$5117 : M5Prg(addr - $5113) = v : m5_prg_update()
+;   ElseIf addr in $5120..$512B : M5Chr(i) = ((v | M5ChrHigh << 8) << (3 - M5ChrMode)) & 1023 : M5LastSet = Bool(i >= 8) : m5_chr_update()
+;   Else : Select addr : $5100 mode (prg) : $5101 chrmode (chr) : $5102 / $5103 protect : $5104 exmode (nt) : $5105 (nt)
+;     : $5106 / $5107 (nt) : $5130 chrhigh : $5203 target (gate) : $5204 enable (irq, gate) : $5205 / $5206 mul : EndSelect
+m5_apply:
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    sltiu t0, a0, 0x5016
+    bnez t0, m5_ap_done             ; the sound registers
+    sltiu t0, a0, 0x5C00
+    beqz t0, m5_ap_exram
+    addiu t0, a0, -0x5113
+    sltiu t1, t0, 5
+    bnez t1, m5_ap_prg              ; $5113-$5117 (t0 the register)
+    addiu t3, a0, -0x5120
+    sltiu t1, t3, 12
+    bnez t1, m5_ap_chr              ; $5120-$512B (t3 the register)
+    andi t1, a0, 0x100
+    la t2, global_m5lastread        ; the base
+    bnez t1, m5_ap_52
+    andi t0, a0, 0xFF
+    ; $51xx: 0 the PRG mode, 1 the CHR mode, 2 / 3 the protect, 4 the ExRAM mode, 5 the tables, 6 / 7 the fill, $30 the
+    ; CHR high bits
+    beqz t0, m5_ap_prgmode
+    addiu t1, t0, -1
+    beqz t1, m5_ap_chrmode
+    addiu t1, t0, -2
+    beqz t1, m5_ap_protect1
+    addiu t1, t0, -3
+    beqz t1, m5_ap_protect2
+    addiu t1, t0, -4
+    beqz t1, m5_ap_exmode
+    addiu t1, t0, -5
+    beqz t1, m5_ap_ntconfig
+    addiu t1, t0, -6
+    beqz t1, m5_ap_filltile
+    addiu t1, t0, -7
+    beqz t1, m5_ap_fillattr
+    addiu t1, t0, -0x30
+    bnez t1, m5_ap_done             ; $5108-$512F, $5131-$51FF: nothing
+    andi a1, a1, 3
+    b m5_ap_done
+    sd a1, global_m5chrhigh-global_m5lastread(t2)       ; $5130
+m5_ap_prgmode:
+    andi a1, a1, 3
+    sd a1, global_m5prgmode-global_m5lastread(t2)
+    b m5_ap_prg_update
+    nop
+m5_ap_chrmode:
+    andi a1, a1, 3
+    sd a1, global_m5chrmode-global_m5lastread(t2)
+    b m5_ap_chr_update
+    nop
+m5_ap_protect1:
+    andi a1, a1, 3
+    b m5_ap_done
+    sd a1, global_m5protect1-global_m5lastread(t2)
+m5_ap_protect2:
+    andi a1, a1, 3
+    b m5_ap_done
+    sd a1, global_m5protect2-global_m5lastread(t2)
+m5_ap_exmode:
+    andi a1, a1, 3
+    b m5_ap_nt
+    sd a1, global_m5exmode-global_m5lastread(t2)
+m5_ap_ntconfig:
+    b m5_ap_nt
+    sd a1, global_m5ntconfig-global_m5lastread(t2)
+m5_ap_filltile:
+    b m5_ap_nt
+    sd a1, global_m5filltile-global_m5lastread(t2)
+m5_ap_fillattr:
+    andi a1, a1, 3
+    sd a1, global_m5fillattr-global_m5lastread(t2)
+m5_ap_nt:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j m5_nt_refresh                 ; the pages and the map: a tail jump
+    nop
+m5_ap_52:                           ; $52xx: 3 the target, 4 the enable, 5 / 6 the multiplier; 0-2 the split and 9 / $A
+    addiu t1, t0, -3                ; the timer: stored nowhere (neither is drawn or modelled: the header)
+    beqz t1, m5_ap_target
+    addiu t1, t0, -4
+    beqz t1, m5_ap_enable
+    addiu t1, t0, -5
+    beqz t1, m5_ap_mula
+    addiu t1, t0, -6
+    bnez t1, m5_ap_done
+    nop
+    b m5_ap_done
+    sd a1, global_m5mulb-global_m5lastread(t2)          ; $5206
+m5_ap_mula:
+    b m5_ap_done
+    sd a1, global_m5mula-global_m5lastread(t2)          ; $5205
+m5_ap_target:
+    b m5_ap_gate
+    sd a1, global_m5irqtarget-global_m5lastread(t2)     ; $5203
+m5_ap_enable:                       ; $5204: bit 7
+    andi a1, a1, 128
+    srl a1, a1, 7
+    sd a1, global_m5irqenable-global_m5lastread(t2)
+    jal m5_irq_update
+    nop
+    la t2, global_m5lastread
+m5_ap_gate:                         ; MapIrqEnable (the scheduler's gate) = the IRQ enabled And the target <> 0
+    ld t0, global_m5irqenable-global_m5lastread(t2)
+    ld t1, global_m5irqtarget-global_m5lastread(t2)
+    sltu t1, zero, t1
+    and t0, t0, t1
+    b m5_ap_done
+    sd t0, global_mapirqenable-global_m5lastread(t2)
+m5_ap_prg:                          ; $5113-$5117: M5Prg(t0) = v
+    sll t0, t0, 3
+    la t1, global_m5prg
+    daddu t1, t1, t0
+    sd a1, 0(t1)
+m5_ap_prg_update:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j m5_prg_update                 ; a tail jump
+    nop
+m5_ap_chr:                          ; $5120-$512B: M5Chr(t3) = ((v | M5ChrHigh << 8) << (3 - mode)) & 1023; the set last written
+    la t1, global_m5chrhigh
+    ld t2, 0(t1)
+    sll t2, t2, 8
+    or a1, a1, t2
+    ld t2, global_m5chrmode-global_m5chrhigh(t1)
+    addiu t0, zero, 3
+    subu t0, t0, t2
+    sllv a1, a1, t0
+    andi a1, a1, 1023
+    sll t2, t3, 3
+    daddiu t0, t1, global_m5chr-global_m5chrhigh
+    daddu t0, t0, t2
+    sd a1, 0(t0)
+    sltiu t2, t3, 8
+    xori t2, t2, 1                  ; 1 for set B ($5128-$512B)
+    sd t2, global_m5lastset-global_m5chrhigh(t1)
+m5_ap_chr_update:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j m5_chr_update                 ; a tail jump
+    nop
+m5_ap_exram:                        ; $5C00-$5FFF
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j m5_exram_write                ; (hot part) a tail jump
+    nop
+m5_ap_done:
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 16
+
+; ---- m5_prg_update: the four 8 KB PRG slots and the $6000 window from the mode and the bank registers (the reference's
+; M5PrgUpdate). A ROM bank publishes through MapperPrg (the bias into the cartridge's PRG, masked by the ROM's size); a
+; RAM bank points the slot's bias at the bank's bytes itself (NesMmc3Bias(slot) = bytes - $8000 - slot x 8192) and tags
+; MapPrgSlots(slot) with (ROM banks + the RAM bank) - a number no ROM bank has, so a later ROM publication is not
+; skipped; M5RamSlots(slot) keeps the bank's byte offset (-2 ROM, -1 absent: the bias then points at bank 0 - the board
+; gives the open bus there; stated). The window: ExtraFlags = the $5113 bank's offset (-1 none), MapRamEnable = Bool,
+; NesMmc3Bias(4) = its bytes - $6000 (the core's $6000-$7FFF read).
+; FRAME (48 B): 0 ra | 8 s0 slot | 16 s1 mode | 24 s2 the base. Clobbers t0-t3, a0-a2, v0, v1 and what MapperPrg may.
+; THE PLAIN TWIN: For slot = 0 To 3
+;   reg = slot + 1 : group = 1 : If mode = 0 : reg = 4 : group = 4 : ElseIf mode = 1 : reg = 2 + (slot & 2) : group = 2
+;   ElseIf mode = 2 And slot < 2 : reg = 2 : group = 2 : EndIf
+;   bank = (M5Prg(reg) & (127 ! (group - 1))) + (slot & (group - 1))
+;   If M5Prg(reg) & 128 Or reg = 4 : M5RamSlots(slot) = -2 : MapperPrg(slot, bank)
+;   Else : off = m5_ram_offset(bank) : M5RamSlots(slot) = off : NesMmc3Bias(slot) = m5_ram_bytes(off) - $8000 - slot * 8192
+;     : MapPrgSlots(slot) = MapPrgBytes / 8192 + Max(off, 0) / 8192 : EndIf : Next
+;   off = m5_ram_offset(M5Prg(0)) : ExtraFlags = off : MapRamEnable = Bool(off >= 0) : NesMmc3Bias(4) = m5_ram_bytes(off) - $6000
+m5_prg_update:
+    daddiu sp, sp, -48
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    sd s2, 24(sp)
+    la s2, global_m5lastread
+    move s0, zero
+    ld s1, global_m5prgmode-global_m5lastread(s2)
+m5_pu_slot:
+    daddiu t0, s0, 1                ; reg = slot + 1, group 1 (mode 3; mode 2's upper half)
+    addiu t1, zero, 1
+    bnez s1, m5_pu_not0
+    addiu t2, s1, -1
+    addiu t0, zero, 4               ; mode 0: one 32 KB bank, $5117
+    b m5_pu_bank
+    addiu t1, zero, 4
+m5_pu_not0:
+    bnez t2, m5_pu_not1
+    addiu t2, s1, -2
+    andi t0, s0, 2                  ; mode 1: $5115 for slots 0-1, $5117 for 2-3
+    addiu t0, t0, 2
+    b m5_pu_bank
+    addiu t1, zero, 2
+m5_pu_not1:
+    bnez t2, m5_pu_bank             ; mode 3
+    sltiu t2, s0, 2
+    beqz t2, m5_pu_bank             ; mode 2, slots 2-3: 8 KB each
+    nop
+    addiu t0, zero, 2               ; mode 2, slots 0-1: the 16 KB bank $5115
+    addiu t1, zero, 2
+m5_pu_bank:
+    sll t2, t0, 3
+    daddu t3, s2, t2
+    ld t2, global_m5prg-global_m5lastread(t3)           ; the register
+    daddiu t1, t1, -1               ; group - 1
+    xori t3, t1, 127
+    and t3, t3, t2
+    and t1, t1, s0
+    addu a1, t3, t1                 ; the bank
+    andi t3, t2, 128
+    bnez t3, m5_pu_rom              ; bit 7: ROM
+    addiu t3, t0, -4
+    beqz t3, m5_pu_rom              ; $5117: ROM always
+    nop
+    jal m5_ram_offset               ; v0 = the RAM bank's offset, or -1
+    move a0, a1
+    sll t0, s0, 3                   ; the slot's doubleword
+    daddu t1, s2, t0
+    sd v0, global_m5ramslots-global_m5lastread(t1)     ; M5RamSlots(slot)
+    jal m5_ram_bytes                ; v1 = the bank's bytes (bank 0 for an absent bank; t0, t1 kept)
+    nop
+    ori t2, zero, 0x8000
+    dsubu v1, v1, t2
+    sll t2, s0, 13
+    dsubu v1, v1, t2                ; - $8000 - slot x 8192
+    sd v1, global_nesmmc3bias-global_m5lastread(t1)    ; the bias
+    ld t2, global_mapprgbytes-global_m5lastread(s2)
+    dsrl t2, t2, 13                 ; the ROM's banks
+    bltz v0, m5_pu_tag
+    move t3, zero
+    dsrl t3, v0, 13                 ; the RAM bank
+m5_pu_tag:
+    daddu t2, t2, t3
+    b m5_pu_next
+    sd t2, global_mapprgslots-global_m5lastread(t1)    ; the tag
+m5_pu_rom:
+    sll t0, s0, 3                   ; the slot's doubleword
+    daddu t1, s2, t0
+    daddiu t2, zero, -2
+    sd t2, global_m5ramslots-global_m5lastread(t1)
+    jal mapperprg                   ; MapperPrg(slot, bank)
+    move a0, s0
+m5_pu_next:
+    daddiu s0, s0, 1
+    sltiu t0, s0, 4
+    bnez t0, m5_pu_slot
+    nop
+    ; the $6000 window from $5113
+    ld a0, global_m5prg-global_m5lastread(s2)
+    jal m5_ram_offset
+    nop
+    sd v0, global_extraflags-global_m5lastread(s2)     ; ExtraFlags = the offset (-1 none)
+    slti t1, v0, 0
+    xori t1, t1, 1
+    sd t1, global_mapramenable-global_m5lastread(s2)   ; MapRamEnable = Bool(off >= 0)
+    jal m5_ram_bytes
+    nop
+    ori t2, zero, 0x6000
+    dsubu v1, v1, t2
+    sd v1, global_nesmmc3bias+32-global_m5lastread(s2) ; NesMmc3Bias(4): the core's $6000 bias
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    ld s2, 24(sp)
+    jr ra
+    daddiu sp, sp, 48
+
+; ---- m5_ram_offset: v0 = the byte offset of RAM bank a0 (bits 0-3), or -1 when the board has no RAM there (the
+; reference's M5RamOffset, by MapRamBytes). In: s2 = the base. Clobbers t2, t3, a0. A leaf.
+; THE PLAIN TWIN: b = bank & 15 : If MapRamBytes = 0 : -1 : ElseIf 8192 : (b & 4) ? -1 : 0 : ElseIf 16384 : (b & 4) << 11
+;   : ElseIf 32768 : (b & 4) ? -1 : (b & 3) << 13 : Else : (b & (MapRamBytes / 8192 - 1)) << 13 : EndIf
+m5_ram_offset:
+    andi a0, a0, 15
+    ld t2, global_maprambytes-global_m5lastread(s2)
+    beqz t2, m5_ro_absent
+    addiu t3, zero, 8192
+    beq t2, t3, m5_ro_8k
+    sll t3, t3, 1
+    beq t2, t3, m5_ro_16k
+    sll t3, t3, 1
+    bne t2, t3, m5_ro_mask
+    andi t3, a0, 4
+    bnez t3, m5_ro_absent           ; 32 KB: banks 4-7 absent
+    andi v0, a0, 3
+    jr ra
+    sll v0, v0, 13
+m5_ro_8k:
+    andi t3, a0, 4
+    bnez t3, m5_ro_absent
+    nop
+    jr ra
+    move v0, zero
+m5_ro_16k:
+    andi v0, a0, 4
+    jr ra
+    sll v0, v0, 11                  ; ((b >> 2) & 1) x 8192
+m5_ro_mask:
+    dsrl t2, t2, 13
+    daddiu t2, t2, -1
+    and v0, a0, t2
+    jr ra
+    sll v0, v0, 13
+m5_ro_absent:
+    jr ra
+    daddiu v0, zero, -1
+
+; ---- m5_ram_bytes: v1 = the bytes of the RAM bank at offset v0 (0, or -1: MapRam; else ExtraOuter + v0 - 8192). In:
+; s2 = the base. Clobbers nothing else. A leaf.
+m5_ram_bytes:
+    la v1, global_mapram
+    blez v0, m5_rb_done
+    nop
+    ld v1, global_extraouter-global_m5lastread(s2)
+    daddu v1, v1, v0
+    daddiu v1, v1, -8192
+m5_rb_done:
+    jr ra
+    nop
+
+; ---- m5_chr_update: the eight 1 KB CHR slots from the registers (the reference's M5ChrUpdate): the window's set is B
+; when PPUCTRL bit 5 (8 x 16 sprites) is set and set B was written last, else A; set A's banks are kept in
+; M5SpriteSlots (the sprites' set in 8 x 16 mode, which the band record cannot carry: 8n). MapperChr masks the bank by
+; the CHR's size, cuts the band, changes only what differs. FRAME (32 B): 0 ra | 8 s0 slot | 16 s1 set | 24 s2 base.
+; THE PLAIN TWIN: set = Bool((PpuCtrl & 32) And M5LastSet)
+;   For slot = 0 To 7 : MapperChr(slot, m5_chr_bank(slot, set)) : M5SpriteSlots(slot) = m5_chr_bank(slot, 0) : Next
+m5_chr_update:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    sd s2, 24(sp)
+    la s2, global_m5lastread
+    ld t1, global_ppuctrl-global_m5lastread(s2)
+    andi t1, t1, 32
+    ld t2, global_m5lastset-global_m5lastread(s2)
+    sltu t2, zero, t2
+    sltu t1, zero, t1
+    and s1, t1, t2
+    move s0, zero
+m5_cu_slot:
+    move a0, s0
+    jal m5_chr_bank                 ; v0 = the window's bank of this slot
+    move a1, s1
+    move a0, s0
+    jal mapperchr                   ; MapperChr(slot, bank)
+    move a1, v0
+    move a0, s0
+    jal m5_chr_bank                 ; set A's bank: the sprites'
+    move a1, zero
+    sll t0, s0, 3
+    daddu t1, s2, t0
+    sd v0, global_m5spriteslots-global_m5lastread(t1)
+    daddiu s0, s0, 1
+    sltiu t0, s0, 8
+    bnez t0, m5_cu_slot
+    nop
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    ld s2, 24(sp)
+    jr ra
+    daddiu sp, sp, 32
+
+; ---- m5_chr_bank: v0 = the 1 KB bank of slot a0 from set a1 (0 A, 1 B), by the CHR mode (the reference's M5ChrBank,
+; without its size mask: MapperChr applies it). In: s2 = the base. Clobbers t0-t3. A leaf.
+; THE PLAIN TWIN: g = 1 << (3 - M5ChrMode) : reg = (slot & ~(g - 1)) + g - 1
+;   If set : If M5ChrMode = 0 : reg = 11 : Else : reg = 8 + (reg & 3) : EndIf : EndIf
+;   v0 = (M5Chr(reg) & ~(g - 1)) + (slot & (g - 1))
+m5_chr_bank:
+    ld t0, global_m5chrmode-global_m5lastread(s2)
+    addiu t1, zero, 3
+    subu t1, t1, t0
+    addiu t2, zero, 1
+    sllv t2, t2, t1
+    daddiu t2, t2, -1               ; g - 1
+    nor t3, t2, zero                ; ~(g - 1)
+    and t1, a0, t3
+    addu t1, t1, t2                 ; reg
+    beqz a1, m5_cb_reg
+    nop
+    bnez t0, m5_cb_setb
+    nop
+    b m5_cb_reg
+    addiu t1, zero, 11              ; mode 0: $512B
+m5_cb_setb:
+    andi t1, t1, 3
+    addiu t1, t1, 8                 ; $5128 + (reg & 3)
+m5_cb_reg:
+    sll t1, t1, 3
+    daddu t0, s2, t1
+    ld t0, global_m5chr-global_m5lastread(t0)
+    and t0, t0, t3
+    and t2, t2, a0
+    jr ra
+    addu v0, t0, t2
+
+; ---- m5_nt_refresh: the name tables from $5104-$5107 (the reference's M5NtRefresh), as MapperMirror's per-slot form:
+; the source pair of table t (0 / 1 a CIRAM page, 2 the ExRAM, 3 the fill) IS the packed page number, since CIRAM page
+; 2 is built as the ExRAM's view (its 1 KB copied; zeros in modes 2 / 3) and page 3 as the fill table (960 x the tile,
+; 64 x the attribute in every pair). The mode value = 256 | $5105 | tile << 8 | attribute << 16 | (mode >= 2) << 18 -
+; a key, so a change of what a page holds is a new mode (MapperMirror then cuts the band and copies the pages into Nt;
+; the band record's +32 takes the band's close over it, so the high bits reach only the PPU check's compare). NesNtSync
+; = 1: the RSP's name-table image resyncs on the map alone, which a content change leaves as it was (the Sunsoft-4
+; module's reason). The watched address is forgotten: the view is consistent now. FRAME (32 B): 0 ra | 8 s0 base.
+; THE PLAIN TWIN: If M5ExMode < 2 : MapCopy(@MapCiram(2048), @M5Ex(0), 1024) : Else : m5_clear(@MapCiram(2048), 1024) : EndIf
+;   For i = 0 To 959 : MapCiram(3072 + i) = M5FillTile : Next : For i = 960 To 1023 : MapCiram(3072 + i) = M5FillAttr * 85 : Next
+;   MapperMirror(256 | M5NtConfig | M5FillTile << 8 | M5FillAttr << 16 | Bool(M5ExMode >= 2) << 18) : NesNtSync = 1 : ExtraChr = -1
+m5_nt_refresh:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    la s0, global_m5lastread
+    ld t0, global_m5exmode-global_m5lastread(s0)
+    la a0, global_mapciram
+    daddiu a0, a0, 2048             ; page 2
+    sltiu t0, t0, 2
+    beqz t0, m5_nr_zeros
+    addiu a2, zero, 1024
+    daddiu a1, s0, global_m5ex-global_m5lastread
+    jal mapcopy                     ; the ExRAM's view
+    nop
+    b m5_nr_fill
+    nop
+m5_nr_zeros:
+    jal m5_clear                    ; modes 2 / 3: the table reads zeros
+    move a1, a2
+m5_nr_fill:
+    la t0, global_mapciram
+    daddiu t0, t0, 3072             ; page 3: the fill table
+    ld t1, global_m5filltile-global_m5lastread(s0)
+    ld t2, global_m5fillattr-global_m5lastread(s0)
+    andi t1, t1, 255
+    addiu t3, zero, 85
+    multu t2, t3
+    daddiu t3, t0, 960
+    mflo t2                         ; the attribute byte: the two bits in every pair
+m5_nr_tile:
+    sb t1, 0(t0)
+    daddiu t0, t0, 1
+    bne t0, t3, m5_nr_tile
+    nop
+    daddiu t3, t0, 64
+m5_nr_attr:
+    sb t2, 0(t0)
+    daddiu t0, t0, 1
+    bne t0, t3, m5_nr_attr
+    nop
+    ; the mode key
+    ld a0, global_m5ntconfig-global_m5lastread(s0)
+    andi a0, a0, 255
+    ori a0, a0, 256
+    sll t1, t1, 8
+    or a0, a0, t1
+    ld t2, global_m5fillattr-global_m5lastread(s0)
+    sll t2, t2, 16
+    or a0, a0, t2
+    ld t0, global_m5exmode-global_m5lastread(s0)
+    sltiu t0, t0, 2
+    xori t0, t0, 1
+    sll t0, t0, 18
+    or a0, a0, t0
+    jal mappermirror                ; the map and the Nt copies (nothing when the key stands)
+    nop
+    addiu t0, zero, 1
+    sd t0, global_nesntsync-global_m5lastread(s0)
+    daddiu t0, zero, -1
+    sd t0, global_extrachr-global_m5lastread(s0)
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM

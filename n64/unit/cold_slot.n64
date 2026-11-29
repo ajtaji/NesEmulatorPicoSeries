@@ -31,6 +31,8 @@ nes_mapper_cold:
     XIncludeFile "../modules/nwc_cold.n64"        ; the NES-EVENT board (step 6)
   CompilerElseIf #NES_SLOT_MODULE=9
     XIncludeFile "../modules/mmc2_cold.n64"       ; the MMC2 (step 7)
+  CompilerElseIf #NES_SLOT_MODULE=5
+    XIncludeFile "../modules/mmc5_cold.n64"       ; the MMC5 (step 8)
   CompilerElse
     XIncludeFile "../modules/discrete_cold.n64"   ; the latch boards 0, 2, 3, 7, 11, 66
   CompilerEndIf

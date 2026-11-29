@@ -52,6 +52,8 @@ nes_mapper_slot:
     XIncludeFile "../modules/nwc.n64"        ; the NES-EVENT board (step 6): Nintendo World Championships 1990
   CompilerElseIf #NES_SLOT_MODULE=9
     XIncludeFile "../modules/mmc2.n64"       ; the MMC2 (PNROM: Punch-Out!!; step 7)
+  CompilerElseIf #NES_SLOT_MODULE=5
+    XIncludeFile "../modules/mmc5.n64"       ; the MMC5 (Castlevania III, the Koei boards; step 8)
   CompilerElse
     XIncludeFile "../modules/discrete.n64"   ; NROM, UxROM, CNROM, AxROM, Color Dreams, GxROM (0, 2, 3, 7, 11, 66)
   CompilerEndIf
