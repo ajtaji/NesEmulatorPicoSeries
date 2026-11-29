@@ -17,8 +17,8 @@
 ; Expansion Pak's arena and point the bases there, with NesChrArenaBanks = that CHR's 8 KB banks. Everything that
 ; builds or reads them uses the bases and NesChrArenaBanks (the hot unit reads Decoded through the pattern biases
 ; MapperChr publishes, so nothing hot changed).
-Global NesDecodedBase.i                 ; KSEG0 address of the decoded table in use (Decoded's, or the arena's)
-Global NesChrArenaBanks.i               ; the arenas' 8 KB CHR banks (#CART_CHR_BANKS, or the arena's CHR)
+; NesDecodedBase: KSEG0 address of the decoded table in use (Decoded's, or the arena's); NesChrArenaBanks: the arenas'
+; 8 KB CHR banks (#CART_CHR_BANKS, or the arena's CHR) - both declared at the top of nes.n64 (the data layout)
 Global Dim NesChrPairs.a(#CART_CHR_BANKS*16384+16)
 Global NesChrPairBase.i                 ; KSEG1 address of the 16-byte-aligned pairs
 Global NesChrPairLimit.i                ; the decoded bytes the pairs follow (0 until NesChrPairsInit: no pair written)

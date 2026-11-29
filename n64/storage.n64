@@ -21,7 +21,7 @@ Global NesPrgOnCart.i
 ; What else wants arena room (the RAM-wait index, library/wait.n64) starts here, in the same arena (its end is
 ; #NES_CART_LOW_END or #NES_CART_HIGH_END by CartPrg). Found by Action 52: the index used CartChr + MapChrBytes and
 ; wrote its bytes over the decoded table placed there.
-Global NesCartFree.i
+; NesCartFree is declared at the top of nes.n64 (the data layout)
 
 Procedure.i NesCartRead(cartAddress.i, target.i, bytes.i)
   Protected ticket.i

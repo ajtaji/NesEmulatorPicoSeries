@@ -42,6 +42,14 @@ CompilerIf #GAME_SAVE_BYTES>0
 CompilerEndIf
 Declare.i NesCurrentPoll(acc.i)
 Global NesDeliveredFrame.i, NesLoopRule.i, NesLoopCost.i
+; THE DATA LAYOUT (mapper modules, step 5 / 8k): the globals step 5 added are declared HERE, before every other variable
+; of the emulator, so that nothing declared after them moves relative to its neighbours (the record cart's D-cache sets
+; are main's: the step's first cut declared them where they belong - chrpairs.n64, storage.n64, library/runtime.n64,
+; rspband.n64 - and every hot variable after them shifted by 24 or 48 bytes, +0.37 ms on the record). Each is described
+; where it is used: NesDecodedBase / NesChrArenaBanks (chrpairs.n64), NesCartFree (storage.n64), NesRuntimeRefusal
+; (library/runtime.n64), NesSeg0Banks (rspband.n64: segment 0's eight bank halfwords, 16 bytes).
+Global NesDecodedBase.i, NesChrArenaBanks.i, NesCartFree.i, NesRuntimeRefusal.i
+Global Dim NesSeg0Banks.q(1)
 XIncludeFile "poll.pmi"
 Global NesStatusHorizon.i = -1, NesCpuHorizon.i = -1
 ; THE NMI'S TIMING (design note N.77, the probe cart's rules R3-R5): NesNmiAt = the CPU cycle the pending NMI edge is

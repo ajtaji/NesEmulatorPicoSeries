@@ -5,7 +5,7 @@ XIncludeFile "boot.n64"
 XIncludeFile "romfix.n64"         ; the header-override rule (step 4): reads the ROM at #NES_RUNTIME_BASE
 Global Dim NesRuntimeHeader.a[32]
 Global NesRuntimeSaveBytes.i
-Global NesRuntimeRefusal.i        ; why NesRuntimeLoad refused: 0 none, 1 the cartridge needs the Expansion Pak (its CHR is
+; NesRuntimeRefusal (declared at the top of nes.n64, the data layout): why NesRuntimeLoad refused: 0 none, 1 the cartridge needs the Expansion Pak (its CHR is
                                   ; past the image's arenas and this console has 4 MB), 2 it does not fit any arena
 
 ; NesRuntimeLoad - the runtime cartridge's ROM loader, in assembly (the owner's order: everything emulator related

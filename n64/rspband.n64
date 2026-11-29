@@ -603,7 +603,9 @@ Global NesSegOn.i                       ; 1 while the current line is a split li
 Global NesSegOpen.i                     ; 0 no segment open, 1 one open (NesSegCur), 2 one open that draws nothing
 Global NesSegCur.i, NesSegNext.i, NesSegEnd.i, NesSegFirstE.i, NesSegCount.i   ; KSEG1 entries
 Global NesSeg0St.i, NesSeg0Oam.i, NesSeg0V.i   ; segment 0's sprite state; v at dot 0
-Global Dim NesSeg0Banks.q(2)            ; segment 0's eight bank halfwords (16 bytes, slot 0 first: the record's +48 form)
+Global NesSeg0Pad.i                     ; (the 8 bytes NesSeg0Banks held here as a doubleword: kept so that the globals after it
+                                        ; stay where main's are; NesSeg0Banks - segment 0's eight bank halfwords, 16 bytes, slot 0
+                                        ; first, the record's +48 form - is declared at the top of nes.n64)
 Global Dim NesSegBaseP.i(2)             ; each frame set's pool (KSEG1)
 Global Dim NesSegStat.i(8)              ; [0] split lines by record [1] segments stored [2] split lines on the old path
                                         ; [3] most segments in a line [4] of [2]: no record free
