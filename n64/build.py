@@ -479,8 +479,9 @@ def build(args, *, controller_trace=()):
         "HOST_AUDIO_FRAMES": 512,
         # the mapper slot (unit/slot.n64; the mapper-modules design note, section 3): the hot span's last bytes
         "NES_SLOT_BYTES": 2896,
-        # the cold slot (unit/cold_slot.n64): the cold part's last bytes, the module's cold part (init, its rare paths)
-        "NES_COLD_SLOT_BYTES": 1536,
+        # the cold slot (unit/cold_slot.n64): the cold part's last bytes, the module's cold part (init, its rare paths);
+        # 2,560 since the MMC5 (step 8: its cold part is ~2,070 bytes; the coordinator's ruling, design note 8n)
+        "NES_COLD_SLOT_BYTES": 2560,
         # the unit build (any mapper, its module installed at load) and the module assembled in place in this compile
         "NES_UNIT": int(unit),
         "NES_SLOT_MODULE": 4,
