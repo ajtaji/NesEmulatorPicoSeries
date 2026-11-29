@@ -61,9 +61,132 @@ bd_cold_init:
     sd t1, 0(t0)                    ; NesExtraBoard set (unit/cold.n64); LoadGame sets it from the shared core's list
     EndASM                          ; (228 is on it, 113 is not: set here for both)
   CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=68
+    ASM
+    la t0, global_extrachr          ; 68: no name-table address awaits the ROM byte's restore (bd68_e_a12); the work
+    daddiu t1, zero, -1             ; RAM off until $F000 bit 4 (MapRamEnable = 0 above); the name tables as the
+    sd t1, 0(t0)                    ; header's mirroring until $E000 is written (the reference's power-on)
+    EndASM
+  CompilerEndIf
   ASM
     ld ra, 0(sp)
     daddiu sp, sp, 16
     j bd_update                     ; every mapping from the power-on state (modules/board.n64), a tail jump
     nop
   EndASM
+  CompilerIf #NES_SLOT_MODULE=68
+    ASM
+; ---- bd68_nt (68): the name tables from the state - the layout (ExtraOuter), the ROM mode (ExtraFlags) and its two
+; banks r(4) / r(5) - at the $C000-$E000 writes (modules/board.n64, bd_apply). CIRAM mode: MapperMirror with the
+; layout. ROM mode: the two banks' 1 KB copied into CIRAM pages 2 and 3, then MapperMirror's per-slot form - the mode
+; 256 | the packed pages (table t's page in bits 2t, 2t + 1) | r(4) << 8 | r(5) << 16, so a bank change is a new mode
+; (MapperMirror cuts the band and copies the pages into Nt only when the mode changes) - then NesNtSync, so the RSP's
+; name-table image is copied afresh at the next band that reads it (its resync rule looks at the map alone, which a
+; bank change leaves as it was). In: nothing. Clobbers t0-t3, a0-a3 and what MapCopy / MapperMirror may.
+; FRAME (48 B): 0 ra | 8 the layout m | 16 the page p
+; THE PLAIN TWIN:
+;   m = ExtraOuter & 3 : If m < 2 : m = m ! 1 : EndIf                  ; MapperMirror's 0 horizontal, 1 vertical, 2 A, 3 B
+;   If ExtraFlags = 0 : MapperMirror(m) : ProcedureReturn : EndIf
+;   For p = 0 To 1 : bank = ExtraRegs(4 + p) & (MapChrBytes / 1024 - 1)
+;     MapCopy(@MapCiram((2 + p) * 1024), CartChr + bank * 1024, 1024) : Next
+;   mode = 256 | (ExtraRegs(4) & 255) << 8 | (ExtraRegs(5) & 255) << 16
+;   For t = 0 To 3
+;     Select m : Case 0 : s = t >> 1 : Case 1 : s = t & 1 : Case 2 : s = 0 : Default : s = 1 : EndSelect
+;     mode = mode | (2 + s) << (2 t)
+;   Next
+;   MapperMirror(mode) : NesNtSync = 1
+bd68_nt:
+    daddiu sp, sp, -48
+    sd ra, 0(sp)
+    la t0, global_extraouter
+    ld a0, 0(t0)
+    andi a0, a0, 3
+    andi t1, a0, 2
+    bnez t1, bd68_nt_mode           ; 2 / 3: one-screen A / B as they are
+    nop
+    xori a0, a0, 1                  ; 0 vertical -> 1, 1 horizontal -> 0
+bd68_nt_mode:
+    la t0, global_extraflags
+    ld t1, 0(t0)
+    bnez t1, bd68_nt_rom
+    sd a0, 8(sp)                    ; (delay slot) m
+    ld ra, 0(sp)
+    daddiu sp, sp, 48
+    j mappermirror                  ; CIRAM mode: the plain layout (a tail jump)
+    nop
+bd68_nt_rom:
+    sd zero, 16(sp)                 ; p
+bd68_nt_page:
+    ld t0, 16(sp)
+    la t1, global_extraregs
+    sll t2, t0, 3
+    daddu t1, t1, t2
+    ld a1, 32(t1)                   ; r(4 + p)
+    la t1, global_mapchrbytes
+    ld t1, 0(t1)
+    dsrl t1, t1, 10
+    daddiu t1, t1, -1
+    and a1, a1, t1                  ; & (banks - 1), as the reference
+    sll a1, a1, 10
+    la t1, global_cartchr
+    ld t1, 0(t1)
+    daddu a1, a1, t1                ; the bank's bytes
+    daddiu a0, t0, 2
+    sll a0, a0, 10
+    la t1, global_mapciram
+    daddu a0, a0, t1                ; CIRAM page 2 + p
+    jal mapcopy                     ; MapCopy(page, bank, 1024)
+    addiu a2, zero, 1024
+    ld t0, 16(sp)
+    daddiu t0, t0, 1
+    sltiu t1, t0, 2
+    bnez t1, bd68_nt_page
+    sd t0, 16(sp)
+    la t1, global_extraregs
+    ld t2, 32(t1)
+    andi t2, t2, 255
+    sll a0, t2, 8                   ; r(4) << 8 ...
+    ld t2, 40(t1)
+    andi t2, t2, 255
+    sll t2, t2, 16
+    or a0, a0, t2                   ; ... | r(5) << 16: a bank change is a new mode
+    ori a0, a0, 256                 ; the per-slot form's tag
+    ld t0, 8(sp)                    ; m
+    move t1, zero                   ; t
+bd68_nt_table:
+    addiu t2, t0, -1
+    beqz t2, bd68_nt_v
+    addiu t2, t0, -2
+    beqz t2, bd68_nt_a
+    sltiu t2, t0, 1
+    beqz t2, bd68_nt_b              ; m = 3, one-screen B: r(5) for every table
+    srl t2, t1, 1                   ; (delay slot) m = 0, horizontal: tables 0 / 1 r(4), 2 / 3 r(5)
+    b bd68_nt_slot
+    nop
+bd68_nt_v:
+    b bd68_nt_slot
+    andi t2, t1, 1                  ; vertical: tables 0 / 2 r(4), 1 / 3 r(5)
+bd68_nt_a:
+    b bd68_nt_slot
+    move t2, zero                   ; one-screen A: r(4)
+bd68_nt_b:
+    addiu t2, zero, 1
+bd68_nt_slot:
+    addiu t2, t2, 2                 ; the page: 2 + s
+    sll t3, t1, 1
+    sllv t2, t2, t3
+    or a0, a0, t2
+    addiu t1, t1, 1
+    sltiu t2, t1, 4
+    bnez t2, bd68_nt_table
+    nop
+    jal mappermirror                ; the band cut, the pages into Nt, when the mode changed
+    nop
+    la t0, global_nesntsync
+    addiu t1, zero, 1
+    sd t1, 0(t0)                    ; the RSP's name-table image afresh at the next reading band (rspband.n64)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 48
+    EndASM
+  CompilerEndIf

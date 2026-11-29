@@ -1,0 +1,296 @@
+; modules/nwc.n64 - the NES-EVENT board's module (mapper 105: Nintendo World Championships 1990), hot part, as it runs
+; in the mapper slot (unit/slot.n64; the mapper-modules design note, sections 2-3; step 6). The cold part (the table,
+; the power-on, the publication) is modules/nwc_cold.n64. The reference is the project's compiled core: anvil/
+; mapper_extra.pi4 case 105 (the serial port), mapper_extra_bus.pi4 ExtraNwcUpdate (the publication) and ExtraCpuTicks
+; (the counter), mapper_board_regs.n64 #GAME_MAPPER=105 (the same in assembly); this module reproduces them write for
+; write, with the counter in closed form.
+;
+; THE BOARD: an MMC1 (the serial port of modules/mmc1.n64: a write with bit 7 set empties the 5-bit shift register and
+; sets the control register's PRG mode bits (control | $0C); else bit 0 enters the shift register from the top, and the
+; fifth bit loads the register A14-A13 picks - $8000 control, $A000 CHR 0, $C000 CHR 1, $E000 PRG - and empties it; a
+; write in the CPU cycle right after the previous one is ignored unless it is a reset) whose CHR register 0 drives the
+; PRG mapping and the IRQ counter instead of CHR banks (8 KB of CHR-RAM, fixed):
+;   control bits 0-1 the mirroring (0 one-screen A, 1 one-screen B, 2 vertical, 3 horizontal), bits 2-3 the PRG mode
+;   (as the MMC1's: 0-1 32 KB, 2 the first 16 KB fixed at $8000, 3 the last fixed at $C000); CHR 0 bit 4 "I" - set:
+;   the IRQ counter reset to 0 and stopped, the IRQ acknowledged; clear: the counter runs; bit 3 "S" - clear: a 32 KB
+;   bank of the first 128 KB chip by bits 1-2 ("PP"); set: the second 128 KB chip through the MMC1 PRG register (bits
+;   0-2) and PRG mode; PRG register bit 4 the work-RAM disable (8 KB at $6000, never protected).
+;   THE POWER-ON SEQUENCE (the reference's ExtraMode): the first 32 KB of the ROM is mapped at power-on (mode 0) and
+;   stays until I is cleared once (mode 1) and set again (mode 2: the game's mapping above) - the board's lock-out.
+;   THE COUNTER: counts CPU cycles while it runs; when it reaches $20000000 | (the DIP switches << 25) - the four
+;   switches set the game's time: 0 here, the factory setting, 5 min 0.4 s, as the reference - the IRQ is asserted and
+;   the counting stops (the count stays: a run started again from there fires at once, as the reference's
+;   ExtraCpuTicks does). Every register commit with I clear starts a stopped counter (the reference's rule).
+;
+; THE COUNTER IN CLOSED FORM (modules/cycirq.n64's shape): ExtraIrqRun = 1 while it runs, with ExtraIrqCount = THE
+; EXPIRY, the absolute CPU cycle at which the count reaches the switches' value (stamp + value - count, from the
+; commit's stamp: a commit has every device synced to the write, so the fetch clock equals the stamp); stopped,
+; ExtraIrqCount = the count (0 after a reset, the switches' value after a fire). MapIrqEnable (the scheduler's gate:
+; the fetch deadline is consulted while it is set) = ExtraIrqRun. irq_deadline (+8) = the expiry; budget (+0) =
+; Min(128, expiry - CpuCycles), 1 when due, the masked-IRQ and DMC bounds as MMC3's; ppu_ticks (+16, a0 the span the
+; advance hands the module) asserts MapIrq when the fetch clock's span reaches the expiry and stops the counter.
+; THE ENTRIES (unit/slot.n64): a12 nothing; write (+32) the work RAM and the serial port (the MMC1 module's shape, the
+; publication every commit as the reference); write_sync (+40) the MMC1's sync decision (a reset or a fifth bit syncs
+; every device, an intermediate bit the CPU clock alone); write_fast (+48) every $8000-$FFFF write timed; clock_irq /
+; cpu_ticks nothing; read the open bus.
+; THE CONTRACT (modules/mmc3.n64's): in through the table; out by j / jal to common labels only; a relative branch
+; never leaves the two slots (build.py, check_mapper_slot).
+; CHECKED BY: the register-exercise cart (bench: conform_sun.py board 105, carts/conform_sun.s - our own 6502 source:
+; the power-on lock-out, the PP banks, the S banks in the four PRG modes, the mirroring, the work RAM's enable) and
+; one smoke run of the game; the IRQ's five-minute count is not reached by either (stated in the hand-back).
+  ASM
+u_mappercpubudget:                  ; +0
+    b nwc_e_budget
+    nop
+u_nesmmc3fetchdeadline:             ; +8 the expiry while the counter runs
+    b nwc_e_deadline
+    nop
+u_mapperpputicks:                   ; +16 the counter over the span
+    b nwc_e_pputicks
+    nop
+u_mappera12:                        ; +24 no A12 watch
+    jr ra
+    nop
+u_mapperwrite:                      ; +32 the work RAM and the serial port
+    b nwc_e_write
+    nop
+nes_slot_write_sync:                ; +40 the timed write: the sync decision, the write, the close
+    b nwc_e_write_sync
+    nop
+nes_slot_write_fast:                ; +48 every $8000-$FFFF write is a timed register write
+    j nes_mmc3_bus_write_timed
+    nop
+u_mapperclockirq:                   ; +56 no clock from outside
+    jr ra
+    nop
+nes_slot_cpu_ticks:                 ; +64 (the counter is advanced from ppu_ticks: the common advance calls that)
+    jr ra
+    nop
+nes_slot_read:                      ; +72 open bus
+    jr ra
+    move v0, zero
+
+; ---- budget: the window's length (modules/cycirq.n64's ci_e_budget). Out a0; a1 = @MapIrq for the common DMC tail.
+; THE PLAIN TWIN: If MapIrq : n = (FI = 0) ? 1 : MaskedBudget() : Else : n = 128
+;   If MapIrqEnable : d = ExtraIrqCount - CpuCycles : If d < 128 : n = Max(d, 1) : EndIf : EndIf
+;   If DmcBytes > 0 : n = Min(n, F - CpuCycles) : EndIf : EndIf
+nwc_e_budget:
+    la a1, global_mapirq
+    ld t0, 0(a1)
+    bnez t0, nwc_budget_pending
+    ld t1, global_mapirqenable-global_mapirq(a1)
+    beqz t1, nwc_budget_dmc         ; the counter not running: the full window
+    addiu a0, zero, 128
+    ld t2, global_extrairqcount-global_mapirq(a1)
+    ld t3, global_cpucycles-global_mapirq(a1)
+    dsubu t2, t2, t3                ; the cycles to the expiry
+    slt t3, t2, a0
+    beqz t3, nwc_budget_dmc         ; beyond the window
+    nop
+    bgtz t2, nwc_budget_near
+    nop
+    addiu t2, zero, 1               ; due or past: one cycle, the advance delivers it
+nwc_budget_near:
+    move a0, t2
+nwc_budget_dmc:
+    ld t0, global_dmcbytes-global_mapirq(a1)
+    bgtz t0, nwc_budget_dmc_far
+    nop
+    jr ra
+    nop
+nwc_budget_dmc_far:
+    j mmc3_budget_dmc               ; the common DMC bound (unit/cold.n64; an absolute jump)
+    nop
+nwc_budget_pending:                 ; the IRQ asserted: one cycle, or the masked bound while I is set
+    ld t1, global_fi-global_mapirq(a1)
+    beqz t1, nwc_budget_one
+    nop
+    j u_nesmmc3maskedbudget
+    nop
+nwc_budget_one:
+    jr ra
+    addiu a0, zero, 1
+
+; ---- irq_deadline: the expiry while the counter runs (the fetch clock itself while an IRQ is asserted), else never
+; (modules/cycirq.n64's ci_e_deadline).
+nwc_e_deadline:
+    la a1, global_mapirqenable
+    ld t0, 0(a1)
+    beqz t0, nwc_deadline_never
+    ld t0, global_mapirq-global_mapirqenable(a1)
+    bnez t0, nwc_deadline_now
+    nop
+    jr ra
+    ld a0, global_extrairqcount-global_mapirqenable(a1)
+nwc_deadline_now:
+    jr ra
+    ld a0, global_nesmmc3fetchclock-global_mapirqenable(a1)
+nwc_deadline_never:
+    daddiu a0, zero, -1
+    jr ra
+    dsrl a0, a0, 1
+
+; ---- ppu_ticks: the span a0 (CPU cycles) from the fetch clock (not yet stored by the advance: it holds the span's
+; start). The IRQ when the span reaches the expiry; the counter stops at the switches' count. Clobbers t0-t3.
+; THE PLAIN TWIN: If MapIrqEnable And NesMmc3FetchClock + span >= ExtraIrqCount
+;   If MapIrq = 0 : MapIrq = 1 : MapIrqAssertions + 1 : EndIf
+;   MapIrqEnable = 0 : ExtraIrqRun = 0 : ExtraIrqCount = $20000000      ; (the DIP switches at 0)
+nwc_e_pputicks:
+    la t0, global_mapirqenable
+    ld t1, 0(t0)
+    beqz t1, nwc_ticks_done
+    ld t2, global_nesmmc3fetchclock-global_mapirqenable(t0)
+    daddu t2, t2, a0                ; the clock at the span's end
+    ld t3, global_extrairqcount-global_mapirqenable(t0)
+    slt t1, t2, t3
+    bnez t1, nwc_ticks_done         ; the expiry lies beyond the span
+    nop
+    ld t1, global_mapirq-global_mapirqenable(t0)
+    bnez t1, nwc_ticks_stop         ; asserted already (not yet acknowledged)
+    addiu t1, zero, 1
+    sd t1, global_mapirq-global_mapirqenable(t0)
+    ld t1, global_mapirqassertions-global_mapirqenable(t0)
+    daddiu t1, t1, 1
+    sd t1, global_mapirqassertions-global_mapirqenable(t0)
+nwc_ticks_stop:
+    sd zero, 0(t0)                  ; the gate: no further edge
+    sd zero, global_extrairqrun-global_mapirqenable(t0)   ; the counting stops ...
+    lui t1, 0x2000
+    jr ra
+    sd t1, global_extrairqcount-global_mapirqenable(t0)   ; ... at the count that fired (the switches' value)
+nwc_ticks_done:
+    jr ra
+    nop
+
+; ---- write_sync: a timed $8000-$FFFF write's sync decision (modules/mmc1.n64's mmc1_e_write_sync). Entered by branch
+; from the common timed path with its 32-byte frame on the stack (0(sp) = ra): a0 addr, a1 value, a2 the stamp. A
+; reset or a fifth bit brings every device to the write (u_workeradvance), an intermediate bit the CPU clock alone
+; (u_nesmmc3advancecputime); then the write with the stamp read again, then the common close (unit/write.n64).
+; THE PLAIN TWIN:
+;   If value & 128 Or MapShift & 1 : WorkerAdvance(stamp) : Else : NesAdvanceCpuTime(stamp) : EndIf
+;   MapperWrite(addr, value, CpuCycles + AccessPhase)
+nwc_e_write_sync:
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    la t0, global_mapshift
+    ld t0, 0(t0)                    ; the shift register
+    andi t1, a1, 128
+    andi t0, t0, 1                  ; the sentinel at bit 0: this bit is the fifth
+    or t0, t0, t1
+    bnez t0, nwc_sync_full          ; a reset or a fifth bit: a mapping or the counter may change
+    nop
+    jal u_nesmmc3advancecputime     ; an intermediate bit: the CPU clock only
+    move a0, a2
+    b nwc_synced
+    nop
+nwc_sync_full:
+    jal u_workeradvance             ; every device to the write
+    move a0, a2
+nwc_synced:
+    la t0, global_cpucycles         ; the stamp again, after the devices moved
+    ld a2, 0(t0)
+    ld t1, global_accessphase-global_cpucycles(t0)
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    jal nwc_e_write                 ; MapperWrite(addr, value, stamp)
+    daddu a2, a2, t1
+    j nes_mmc3_bus_write_close      ; the common close (unit/write.n64)
+    nop
+
+; ---- write: the work RAM and the serial port. In: a0 address ($6000-$FFFF), a1 value, a2 stamp. Clobbers t0-t3,
+; a0-a3 (and what nwc_update's helpers clobber). Every commit publishes (nwc_update, cold part), as the reference.
+; THE PLAIN TWIN (the reference's case 105):
+;   If addr < $8000
+;     If MapRamEnable And MapRamProtect = 0 : MapRam(addr & 8191) = value : NesSaveChanged(addr & 8191) : EndIf
+;   Else
+;     old = MapLastWrite : MapLastWrite = stamp
+;     If value & 128 : MapShift = 16 : MapControl = MapControl | 12 : ExtraNwcUpdate(stamp)
+;     ElseIf stamp - old <> 1
+;       r = (value & 1) << 4 | MapShift >> 1
+;       If MapShift & 1 = 0 : MapShift = r
+;       Else : MapShift = 16 : (control / CHR 0 / CHR 1 / PRG by addr >> 13 & 3) = r : ExtraNwcUpdate(stamp) : EndIf
+;     EndIf
+;   EndIf
+nwc_e_write:
+    andi t0, a0, 0x8000
+    beqz t0, nwc_write_ram          ; $6000-$7FFF: the work RAM
+    nop
+    la t3, global_mapcontrol
+    ld t0, global_maplastwrite-global_mapcontrol(t3)
+    sd a2, global_maplastwrite-global_mapcontrol(t3)    ; this write's stamp, for the next one
+    andi t1, a1, 128
+    bnez t1, nwc_write_reset        ; bit 7: the reset
+    dsubu t0, a2, t0                ; (delay slot) the cycles since the last write
+    addiu t1, zero, 1
+    beq t0, t1, nwc_write_done      ; the very next cycle: ignored (a read-modify-write's second write)
+    ld t0, global_mapshift-global_mapcontrol(t3)
+    andi t1, a1, 1
+    dsrl t2, t0, 1
+    sll t1, t1, 4
+    or t1, t1, t2                   ; the bit in from the top: (value & 1) << 4 | MapShift >> 1
+    andi t0, t0, 1
+    beqz t0, nwc_write_done         ; not the fifth bit: the shift register only ...
+    sd t1, global_mapshift-global_mapcontrol(t3)  ; (delay slot) ... which holds it
+    addiu t2, zero, 16
+    sd t2, global_mapshift-global_mapcontrol(t3)  ; the fifth: the shift register empties (the sentinel at bit 4)
+    srl t0, a0, 13
+    andi t0, t0, 3                  ; the register: A14-A13
+    sll t0, t0, 2
+    la t2, nwc_regs_data            ; its address (the table below, a word each; sign-extended: KSEG0)
+    daddu t2, t2, t0
+    lw t2, 0(t2)
+    sd t1, 0(t2)                    ; the five bits into it
+    j nwc_update                    ; every mapping and the counter from the registers (cold part): a tail jump
+    nop
+nwc_write_reset:                    ; the shift register empties; PRG mode 3 (control | $0C)
+    addiu t0, zero, 16
+    sd t0, global_mapshift-global_mapcontrol(t3)
+    ld t0, 0(t3)
+    ori t0, t0, 12
+    j nwc_update
+    sd t0, 0(t3)
+nwc_regs_data:                      ; the register by A14-A13 (data: build.py's slot check skips it by its name)
+    .word global_mapcontrol, global_mapchr0, global_mapchr1, global_mapprgreg
+nwc_regs_data_end:
+nwc_write_ram:                      ; $6000-$7FFF, enabled and not protected
+    la t0, global_mapramenable
+    ld t1, 0(t0)
+    beqz t1, nwc_write_done
+    ld t1, global_mapramprotect-global_mapramenable(t0)
+    bnez t1, nwc_write_done
+    andi a0, a0, 8191
+    la t0, global_mapram
+    daddu t0, t0, a0
+  EndASM
+  CompilerIf #GAME_SAVE_BYTES>0
+    ; THE SAVE MARK in place, as MMC3's (modules/mmc3_write.n64, design note 8c): the battery RAM's 256-byte page is
+    ; marked dirty here. a0 = the offset (0-8191), a1 the value, t0 the byte's address.
+    ; THE PLAIN TWIN (save.n64's NesSaveChanged):
+    ;   If NesSaveOnline And offset>=0 And offset<NesSaveLimit : NesSaveDirty(offset>>8)=1 : NesSavePending=1 : EndIf
+    ASM
+      sb a1, 0(t0)                  ; the store
+      la t0, global_nessaveonline
+      ld t1, 0(t0)                  ; NesSaveOnline (0 until the save is read at load)
+      ld t2, global_nesruntimesavebytes-global_nessaveonline(t0)
+      beqz t1, nwc_write_done
+      slt t2, a0, t2                ; offset < NesSaveLimit
+      beqz t2, nwc_write_done
+      srl t1, a0, 8                 ; the page
+      la t3, global_nessavedirty
+      daddu t3, t3, t1
+      addiu t1, zero, 1
+      sb t1, 0(t3)                  ; NesSaveDirty(page) = 1
+      jr ra
+      sd t1, global_nessavepending-global_nessaveonline(t0)   ; NesSavePending = 1
+    EndASM
+  CompilerElse
+    ASM
+      jr ra
+      sb a1, 0(t0)
+    EndASM
+  CompilerEndIf
+  ASM
+nwc_write_done:
+    jr ra
+    nop
+  EndASM

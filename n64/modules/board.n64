@@ -49,6 +49,28 @@
 ;                     past the arena on the cartridge - Action 52's 1.5 MB - for which MapperPrg's bias has no window
 ;                     yet) and CHR up to the band record's byte-wide bank numbers (256 KB; Action 52's 512 KB is the
 ;                     halfword step) - see the design note 8h.
+;   68  Sunsoft-4     (After Burner; step 6. The reference: anvil/mapper_extra.pi4 case 68, mapper_extra_bus.pi4
+;                     ExtraNtRefresh / ExtraNtRead, ppu_bus_write.pi4's dropped write.) $8000-$BFFF (the 4 KB page):
+;                     r(0..3) = v, the 2 KB CHR bank of 2 KB slot 0-3. $C000 / $D000: r(4) / r(5) = v | 128, the 1 KB
+;                     CHR-ROM bank (the CHR's upper 128 KB) a NAME TABLE shows while the name-table ROM is on. $E000:
+;                     bit 4 the name-table ROM enable (ExtraFlags), bits 0-1 the layout (ExtraOuter: 0 vertical, 1
+;                     horizontal, 2 one-screen A, 3 one-screen B); in ROM mode the same layout says which of r(4) /
+;                     r(5) each table shows (vertical: tables 0 / 2 r(4), 1 / 3 r(5); horizontal: 0 / 1 r(4), 2 / 3
+;                     r(5); A: r(4); B: r(5)). $F000: bits 0-3 the 16 KB PRG bank at $8000 (the last 16 KB fixed at
+;                     $C000), bit 4 the work-RAM enable (MapRamEnable). MapPrgReg = the $F000 value. 8 KB of work RAM
+;                     at $6000 with the save mark. No bus conflicts. THE NAME-TABLE ROM AS BUILT: r(4)'s and r(5)'s
+;                     banks are copied into CIRAM pages 2 and 3 (free: the board has no four-screen form) and the
+;                     tables pointed at them through MapperMirror's per-slot form (mmc3_registers.n64; the mode 256 |
+;                     the packed pages | r(4) << 8 | r(5) << 16, so a bank change is a new mode: the band is cut and the
+;                     Nt image copied afresh), then the RSP's name-table image is marked for a fresh copy (NesNtSync).
+;                     A $2007 write to a table showing ROM goes nowhere on the board; here the common PPU write lands
+;                     it in the copy, and the module's PPU-bus notice (the slot's a12 entry, called at every $2006 /
+;                     $2007 access, before the data moves) puts the ROM's byte back at the last noticed address if the
+;                     copy differs there - the CIRAM copy, the Nt image, the RSP's log entry, the old renderer's row
+;                     serial: the three stores the write made. Exact: a $2007 read notices before its data is read; a
+;                     write with rendering off (the burst path, N.43) is undone before any band reads the image
+;                     (the next PPU access comes first); a synced write's second notice (after it) undoes it in the
+;                     same access. (bd68_e_a12, bd68_nt in the cold part.)
 ; Every bank is published through the common helpers (mmc3_registers.n64): MapperPrg (8 KB slots, masked by the ROM's
 ; size: a 16 KB bank b is the two slots 2b, 2b + 1, a 32 KB bank b the four from 4b), MapperChr (1 KB slots, the band
 ; cut, the CHR-RAM copy), MapperMirror (the name-table slots: 0 horizontal, 1 vertical, 2 one-screen A, 3 B).
@@ -81,9 +103,21 @@ u_nesmmc3fetchdeadline:             ; +8 never: the largest positive cycle
 u_mapperpputicks:                   ; +16 no PPU clocking
     jr ra
     nop
+  EndASM
+  CompilerIf #NES_SLOT_MODULE=68
+    ASM
+u_mappera12:                        ; +24 the PPU-bus notice: the name-table ROM's dropped write (the header)
+    b bd68_e_a12
+    nop
+    EndASM
+  CompilerElse
+    ASM
 u_mappera12:                        ; +24 no A12 watch
     jr ra
     nop
+    EndASM
+  CompilerEndIf
+  ASM
 u_mapperwrite:                      ; +32 the untimed entry: $6000-$7FFF from the bus's work-RAM path
     b bd_e_write
     nop
@@ -185,6 +219,17 @@ bd_e_write:
     ori t1, zero, 0x6800
     sltu t1, a0, t1
     bnez t1, bd_write_timed         ; $6000-$67FF: the register
+    nop
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE=68
+    ASM
+    la t0, global_mapramenable      ; 68: the work RAM while $F000 bit 4 enables it (never protected)
+    ld t1, 0(t0)
+    beqz t1, bd_write_done
+    ld t1, global_mapramprotect-global_mapramenable(t0)
+    bnez t1, bd_write_done
+    nop
+    b bd_ram_store                  ; the work RAM, with the save mark (below); it returns to the caller
     nop
     EndASM
   CompilerEndIf
@@ -423,6 +468,58 @@ bd_apply_228_low:
     b bd_apply_done
     sd a1, 0(t0)                    ; ExtraRegs(addr & 3) = value & 15
     EndASM
+  CompilerElseIf #NES_SLOT_MODULE=68
+    ASM
+; 68: the 4 KB page (addr >> 12) & 7: 0-3 a CHR pair's register, 4 / 5 the name-table banks, 6 the control, 7 the PRG
+; bank and the RAM enable (the header). THE PLAIN TWIN (the reference's case 68):
+;   page = addr >> 12 : If page < 12 : ExtraRegs(page - 8) = v : MapperUpdate()
+;   ElseIf page < 14 : ExtraRegs(page - 8) = v | 128 : (the name tables again: bd68_nt)
+;   ElseIf page = 14 : ExtraFlags = v & 16 : ExtraOuter = v & 3 : ExtraChr = -1 : (bd68_nt)
+;   Else : MapPrgReg = v : MapRamEnable = Bool(v & 16) : MapperUpdate() : EndIf
+    andi t0, a0, 0x8000
+    beqz t0, bd_apply_done          ; below $8000: the work RAM (the untimed entry)
+    srl t0, a0, 12
+    andi t0, t0, 7
+    la t1, global_extraregs
+    sltiu t2, t0, 4
+    beqz t2, bd_apply_68_high
+    sll t2, t0, 3
+    daddu t1, t1, t2
+    b bd_apply_update               ; $8000-$BFFF: r(page) = v, the CHR pairs again
+    sd a1, 0(t1)
+bd_apply_68_high:
+    addiu t2, t0, -6
+    beqz t2, bd_apply_68_control
+    addiu t2, t0, -7
+    beqz t2, bd_apply_68_prg
+    sll t2, t0, 3
+    daddu t1, t1, t2
+    ori a1, a1, 128                 ; $C000 / $D000: r(4) / r(5) = v | 128 (the name-table ROM is the CHR's upper half)
+    b bd_apply_68_nt
+    sd a1, 0(t1)
+bd_apply_68_control:                ; $E000: bit 4 the ROM enable, bits 0-1 the layout; no restore awaits (the pages
+    la t0, global_extraflags        ; are made afresh by bd68_nt)
+    andi t2, a1, 16
+    sd t2, 0(t0)
+    la t0, global_extraouter
+    andi t2, a1, 3
+    sd t2, 0(t0)
+    la t0, global_extrachr
+    daddiu t2, zero, -1
+    sd t2, 0(t0)
+bd_apply_68_nt:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j bd68_nt                       ; the name tables from the state (modules/board_cold.n64): a tail jump
+    nop
+bd_apply_68_prg:                    ; $F000: bits 0-3 the PRG bank, bit 4 the work RAM
+    la t0, global_mapprgreg
+    sd a1, 0(t0)                    ; MapPrgReg = v
+    andi t2, a1, 16
+    sltu t2, zero, t2
+    la t0, global_mapramenable
+    sd t2, 0(t0)                    ; MapRamEnable = Bool(v & 16)
+    EndASM
   CompilerElse
     ASM
     andi t0, a0, 0x8000             ; 8 (FFE F3xxx)
@@ -467,9 +564,9 @@ bd_conflict_done:
     nop
     EndASM
   CompilerEndIf
-  CompilerIf #NES_SLOT_MODULE=34
+  CompilerIf #NES_SLOT_MODULE=34 Or #NES_SLOT_MODULE=68
     ASM
-; ---- bd_ram_store (NINA-001): the work-RAM write with the save mark, as the MMC3 module's mmc3_write_ram (modules/
+; ---- bd_ram_store (NINA-001, Sunsoft-4): the work-RAM write with the save mark, as the MMC3 module's mmc3_write_ram (modules/
 ; mmc3_write.n64; the mapper-modules design note, section 8c): MapRam(addr & 8191) = value; when the save is online
 ; and the offset is inside it, its 256-byte page is marked dirty and a write pending. In: a0 address, a1 value.
 ; Clobbers t0-t3, a0. A leaf.
@@ -515,6 +612,10 @@ bd_ram_store_done:
 ;   144: For i = 0 To 3 : MapperPrg(i, (v & 15) * 4 + i) : Next : For i = 0 To 7 : MapperChr(i, ((v >> 4) & 15) * 8 + i) : Next
 ;   232: lo = (MapChr0 * 4 + MapPrgReg) * 2 : hi = (MapChr0 * 4 + 3) * 2 : MapperPrg(0, lo) : MapperPrg(1, lo + 1)
 ;        MapperPrg(2, hi) : MapperPrg(3, hi + 1)
+;   68:  lo = (MapPrgReg & 15) * 2 : MapperPrg(0, lo) : MapperPrg(1, lo + 1) : MapperPrg(2, n - 2) : MapperPrg(3, n - 1)
+;        For i = 0 To 3 : MapperChr(2i, 2 r(i)) : MapperChr(2i + 1, 2 r(i) + 1) : Next   (the name tables: bd68_nt,
+;        at the $C000-$E000 writes only - at power-on the header's mirroring stands, as the reference's ExtraNtRefresh
+;        with the ROM off; the reference's & 7 on the PRG bank is MapperPrg's mask on a 128 KB ROM)
 ;   (CHR-RAM boards 71 / 232: the 8 KB of CHR-RAM in slots 0-7, MapperChr(i, i), once at power-on - MapperInit's
 ;    MMC3 publication leaves them elsewhere; 13 publishes its own slots each time)
 bd_update:
@@ -651,6 +752,28 @@ bd_228_chr:
     jal bd_chr8                     ; the 8 KB CHR bank (a & 15) << 2 | the value's bits
     or a0, a0, t1
     EndASM
+  CompilerElseIf #NES_SLOT_MODULE=68
+    ASM
+    andi a0, t0, 15                 ; bits 0-3: the 16 KB bank at $8000 (MapperPrg masks it by the ROM's size) ...
+    jal bd_prg16_last               ; ... and the last 16 KB at $C000
+    sll a0, a0, 1
+    sd zero, 8(sp)                  ; the 2 KB pair i
+bd_68_chr:
+    ld t0, 8(sp)
+    la t1, global_extraregs
+    sll t2, t0, 3
+    daddu t1, t1, t2
+    ld a1, 0(t1)
+    sll a1, a1, 1                   ; 2 r(i): the pair's first 1 KB bank
+    sll a0, t0, 1                   ; slots 2i, 2i + 1
+    jal bd_chr_slots
+    addiu a2, a0, 2
+    ld t0, 8(sp)
+    daddiu t0, t0, 1
+    sltiu t1, t0, 4
+    bnez t1, bd_68_chr
+    sd t0, 8(sp)
+    EndASM
   CompilerElse
     ASM
     la t1, global_mapchr0           ; 232: the outer bank
@@ -744,3 +867,133 @@ bd_chr_slot:
     jr ra
     daddiu sp, sp, 32
   EndASM
+  CompilerIf #NES_SLOT_MODULE=68
+    ASM
+; ---- bd68_e_a12 (68): the PPU-bus notice at a $2006 / $2007 access (a0 = the PPU address & $3FFF; a1 the dot clock,
+; unused). THE RESTORE (the header): in ROM mode, if the last noticed address lies in a table that shows ROM and the
+; copy's byte there differs from the ROM's (a $2007 write landed), the ROM's byte is put back by the three stores the
+; CPU's write made (unit/write.n64, nes_mmc3_ppu_ciram_write): the CIRAM copy, the Nt image of every table aliasing
+; the page, the N.66 log entry for the RSP's image (no room in the log: the band's close resyncs, as for a write); the
+; old renderer's row serial in the builds that draw with it. Then this access's address is remembered (a name-table
+; address, else none). A notice before the write at the same address finds the copy equal: nothing. Clobbers t0-t3,
+; t8, t9, a1-a3 (a0 kept), and what a compiled call may in the old renderer's builds.
+; THE PLAIN TWIN:
+;   If ExtraFlags
+;     last = ExtraChr
+;     If last >= 0
+;       t = last >> 10 : page = MapNtSlots(t)
+;       If page >= 2
+;         off = last & 1023 : bank = ExtraRegs(2 + page) & (MapChrBytes / 1024 - 1)
+;         b = PeekA(CartChr + bank * 1024 + off)
+;         If MapCiram(page * 1024 + off) <> b
+;           MapCiram(page * 1024 + off) = b
+;           For t2 = 0 To 3 : If MapNtSlots(t2) = page : Nt(t2 * 1024 + off) = b : EndIf : Next
+;           (the N.66 log entry (page * 1024 + off) << 8 | b, as unit/write.n64 stores a CPU write's)
+;           (the old renderer's builds: NesInvalidateTileRow(off))
+;         EndIf
+;       EndIf
+;     EndIf
+;     If a0 >= $2000 And a0 < $3F00 : ExtraChr = a0 & $0FFF : Else : ExtraChr = -1 : EndIf
+;   EndIf
+bd68_e_a12:
+    la t0, global_extraflags
+    ld t1, 0(t0)
+    beqz t1, bd68_a12_done          ; CIRAM mode: nothing
+    ld t1, global_extrachr-global_extraflags(t0)
+    bltz t1, bd68_a12_remember      ; no address awaits
+    srl t2, t1, 10
+    sll t2, t2, 3
+    la t3, global_mapntslots
+    daddu t2, t3, t2
+    ld t2, 0(t2)                    ; the table's page
+    sltiu t3, t2, 2
+    bnez t3, bd68_a12_remember      ; a CIRAM page: the write stood
+    andi t1, t1, 1023               ; off
+    sll t3, t2, 3
+    la t8, global_extraregs
+    daddu t8, t8, t3
+    ld t8, 16(t8)                   ; r(2 + page): the page's ROM bank
+    la t3, global_mapchrbytes
+    ld t3, 0(t3)
+    dsrl t3, t3, 10
+    daddiu t3, t3, -1
+    and t8, t8, t3                  ; & (banks - 1), as the reference's ExtraNtRead
+    sll t8, t8, 10
+    daddu t8, t8, t1
+    la t3, global_cartchr
+    ld t3, 0(t3)
+    daddu t3, t3, t8
+    lbu t8, 0(t3)                   ; b, the ROM's byte
+    sll t2, t2, 10
+    addu t2, t2, t1                 ; the CIRAM offset: page * 1024 + off
+    la t3, global_mapciram
+    daddu t3, t3, t2
+    lbu t9, 0(t3)
+    beq t9, t8, bd68_a12_remember   ; the copy holds it: nothing landed
+    nop
+    sb t8, 0(t3)                    ; the copy
+    srl t9, t2, 10                  ; the page again
+    la t3, global_mapntslots
+    addiu a2, t3, 32
+    la a1, global_nt
+    daddu a1, a1, t1
+bd68_a12_alias:                     ; Nt: every table aliasing the page (unit/write.n64's alias loop)
+    ld a3, 0(t3)
+    bne a3, t9, bd68_a12_next
+    addiu t3, t3, 8
+    sb t8, 0(a1)
+bd68_a12_next:
+    bne t3, a2, bd68_a12_alias
+    addiu a1, a1, 1024
+    EndASM
+    CompilerIf #NES_RDP_SHOW Or #NES_RSP_CHECK
+      ASM
+      ; the N.66 log entry, as unit/write.n64 stores a CPU write's: the room less one (below zero: not stored), the
+      ; next slot, the entry offset << 8 | value, uncached
+      la t3, global_nesntlog
+      ld t9, 0(t3)
+      daddiu t9, t9, -1
+      bltz t9, bd68_a12_logfull
+      sd t9, 0(t3)
+      sll t2, t2, 8
+      or t2, t2, t8                 ; the entry
+      ld t9, 8(t3)
+      daddiu t9, t9, 4
+      andi t9, t9, 0xFFF
+      sd t9, 8(t3)
+      lw t3, 20(t3)
+      daddu t3, t3, t9
+      sw t2, 0(t3)                  ; uncached
+bd68_a12_logfull:
+      EndASM
+    CompilerEndIf
+    CompilerIf #NES_RDP_SHOW=0
+      ASM
+      daddiu sp, sp, -16            ; the old renderer's row serial (a compiled call: ra and a0 kept)
+      sd ra, 0(sp)
+      sd a0, 8(sp)
+      jal nesinvalidatetilerow      ; NesInvalidateTileRow(off): its low 10 bits name the row
+      move a0, t1
+      ld a0, 8(sp)
+      ld ra, 0(sp)
+      daddiu sp, sp, 16
+      la t0, global_extraflags
+      EndASM
+    CompilerEndIf
+    ASM
+bd68_a12_remember:
+    addiu t1, a0, -0x2000
+    sltiu t2, t1, 0x1F00            ; $2000-$3EFF: a name-table address
+    beqz t2, bd68_a12_forget
+    andi t1, a0, 0x0FFF
+    jr ra
+    sd t1, global_extrachr-global_extraflags(t0)
+bd68_a12_forget:
+    daddiu t1, zero, -1
+    jr ra
+    sd t1, global_extrachr-global_extraflags(t0)
+bd68_a12_done:
+    jr ra
+    nop
+    EndASM
+  CompilerEndIf

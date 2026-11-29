@@ -1,0 +1,176 @@
+; modules/nwc_cold.n64 - the NES-EVENT board's (mapper 105) COLD part, assembled in the cold slot (unit/cold_slot.n64):
+; its entry table (the layout every module's cold part opens with, modules/mmc3_cold.n64), the power-on and the
+; publication. The hot part is modules/nwc.n64 (the board's rules are in its header).
+;
+; nes_cold_init - the board's power-on, run by LoadGame (NesModuleInit) after the shared MapperInit (LoadGame calls it
+; for this mapper): MapperInit set every field the board reads to its power-on value - MapShift = $10, MapControl =
+; $0C, MapChr1 = MapPrgReg = 0, MapLastWrite = -10, MapRamEnable = 1, MapRamProtect = 0, MapCiram / MapRam cleared,
+; the header's mirroring, ExtraMapperInit's ExtraMode = 0, the IRQ side zeroed and MapChr0 = 16 (I set: the counter
+; stopped at 0) - then published MMC3's banks (the unit build's MapperUpdate is MMC3's); nwc_update republishes every
+; PRG slot, the CHR-RAM, the mirroring and the RAM enable from the board's state (the reference's ExtraNwcUpdate after
+; MapperInit), so the guest starts from the board's power-on: the first 32 KB (mode 0), one-screen A (control $0C),
+; the counter stopped. In / out: nothing; clobbers what nwc_update may.
+; THE PLAIN TWIN: ExtraNwcUpdate()   ; (after MapperInit)
+  ASM
+nes_cold_init:                      ; +0
+    b nwc_cold_init
+    nop
+nes_cold_reserved:                  ; +8
+    jr ra
+    nop
+nes_cold_maptable:                  ; +16: no register handler table (the serial port is decoded in nwc_e_write)
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+nes_cold_moddata:                   ; +48: no module data (256 zero bytes, copied into NesUnitData at load all the same)
+    .space 256
+nwc_cold_init:
+    j nwc_update                    ; every mapping from the power-on registers, a tail jump (the stamp 0: unused with
+    move a2, zero                   ; I set)
+
+; ---- nwc_update: every mapping from the registers, for a commit (modules/nwc.n64, nwc_e_write: every commit, as the
+; reference) and the power-on - the lock-out's mode, the IRQ counter, the work RAM's enable, the mirroring, the four
+; PRG slots, the eight CHR-RAM slots. In: a2 = the stamp (the commit's cycle: devices synced). Clobbers t0-t3, a0-a3 and
+; what the helpers may. FRAME (32 B): 0 ra | 8 the stamp | 16 lo / the slot | 24 hi
+; THE PLAIN TWIN (the reference's ExtraNwcUpdate, the counter in the closed form of the hot part's header):
+;   If ExtraMode = 0 And MapChr0 & 16 = 0 : ExtraMode = 1 : ElseIf ExtraMode = 1 And MapChr0 & 16 : ExtraMode = 2 : EndIf
+;   If MapChr0 & 16 : ExtraIrqRun = 0 : ExtraIrqCount = 0 : MapIrq = 0 : MapIrqEnable = 0
+;   ElseIf ExtraIrqRun = 0 : ExtraIrqCount = stamp + ($20000000 - ExtraIrqCount) : ExtraIrqRun = 1 : MapIrqEnable = 1 : EndIf
+;   MapRamEnable = Bool(MapPrgReg & 16 = 0) : MapRamProtect = 0
+;   m = MapControl & 3 : If m < 2 : MapperMirror(m + 2) : Else : MapperMirror(3 - m) : EndIf
+;   If ExtraMode = 2
+;     If MapChr0 & 8
+;       bank = ((MapPrgReg & 7) | 8) * 2 : mode = (MapControl >> 2) & 3
+;       If mode < 2 : lo = bank & 60 : hi = lo + 2 : ElseIf mode = 2 : lo = 16 : hi = bank : Else : lo = bank : hi = 30 : EndIf
+;     Else : lo = (MapChr0 & 6) * 2 : hi = lo + 2 : EndIf
+;   Else : lo = 0 : hi = 2 : EndIf
+;   MapperPrg(0, lo) : MapperPrg(1, lo + 1) : MapperPrg(2, hi) : MapperPrg(3, hi + 1)
+;   For i = 0 To 7 : MapperChr(i, i) : Next
+nwc_update:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd a2, 8(sp)
+    la t3, global_mapchr0
+    ld t0, 0(t3)
+    andi t0, t0, 16                 ; I: the counter's reset / disable
+    la t1, global_extramode
+    ld t2, 0(t1)
+    bnez t2, nwc_mode_one
+    nop
+    bnez t0, nwc_mode_done          ; mode 0 with I set: stays
+    nop
+    addiu t2, zero, 1
+    b nwc_mode_done
+    sd t2, 0(t1)                    ; mode 1: I cleared once
+nwc_mode_one:
+    addiu t2, t2, -1
+    bnez t2, nwc_mode_done          ; mode 2: stays
+    nop
+    beqz t0, nwc_mode_done          ; mode 1 with I clear: stays
+    addiu t2, zero, 2
+    sd t2, 0(t1)                    ; mode 2: I set again - the game's mapping
+nwc_mode_done:
+    la t1, global_extrairqrun
+    bnez t0, nwc_irq_reset          ; I set: the counter reset to 0 and stopped, the IRQ acknowledged
+    ld t2, 0(t1)
+    bnez t2, nwc_irq_done           ; running: the expiry stands
+    nop
+    ld t2, global_extrairqcount-global_extrairqrun(t1)   ; the count at the stop (0 after a reset, the switches' at a fire)
+    lui t3, 0x2000                  ; the switches' value, $20000000 | (DIP << 25), the switches at 0
+    dsubu t3, t3, t2                ; the cycles left
+    daddu t3, t3, a2                ; the expiry, from the commit's cycle
+    sd t3, global_extrairqcount-global_extrairqrun(t1)
+    addiu t2, zero, 1
+    sd t2, 0(t1)                    ; counting
+    b nwc_irq_done
+    sd t2, global_mapirqenable-global_extrairqrun(t1)    ; the scheduler's gate
+nwc_irq_reset:
+    sd zero, 0(t1)
+    sd zero, global_extrairqcount-global_extrairqrun(t1)
+    sd zero, global_mapirqenable-global_extrairqrun(t1)
+    sd zero, global_mapirq-global_extrairqrun(t1)
+nwc_irq_done:
+    la t3, global_mapcontrol
+    ld t0, global_mapprgreg-global_mapcontrol(t3)
+    andi t0, t0, 16
+    sltiu t0, t0, 1
+    sd t0, global_mapramenable-global_mapcontrol(t3)   ; the work RAM: on while PRG bit 4 is clear
+    sd zero, global_mapramprotect-global_mapcontrol(t3)
+    ld t0, 0(t3)
+    andi t0, t0, 3                  ; the mirroring: 0 one-screen A, 1 one-screen B, 2 vertical, 3 horizontal
+    sltiu t1, t0, 2
+    bnez t1, nwc_mirror
+    addiu a0, t0, 2                 ; MapperMirror's 2 one-screen A, 3 one-screen B ...
+    addiu t1, zero, 3
+    subu a0, t1, t0                 ; ... 1 vertical, 0 horizontal
+nwc_mirror:
+    jal mappermirror
+    nop
+    la t3, global_mapcontrol
+    la t1, global_extramode
+    ld t1, 0(t1)
+    addiu t1, t1, -2
+    bnez t1, nwc_prg_boot           ; modes 0 / 1: the first 32 KB (the lock-out)
+    ld t0, global_mapchr0-global_mapcontrol(t3)
+    andi t1, t0, 8                  ; S
+    beqz t1, nwc_prg_first          ; S clear: a 32 KB bank of the first 128 KB by PP (CHR 0 bits 1-2)
+    ld t1, global_mapprgreg-global_mapcontrol(t3)
+    andi t1, t1, 7
+    ori t1, t1, 8
+    sll a1, t1, 1                   ; bank = ((PRG & 7) | 8) * 2: an 8 KB bank of the second 128 KB
+    ld t0, 0(t3)
+    srl t0, t0, 2
+    andi t0, t0, 3                  ; the MMC1 PRG mode
+    sltiu t1, t0, 2
+    bnez t1, nwc_prg_32             ; 0 / 1: 32 KB at bank & 60
+    addiu t1, t0, -2
+    bnez t1, nwc_prg_fix_high       ; 3: the bank at $8000, 30 / 31 at $C000
+    nop
+    addiu a0, zero, 16              ; 2: 16 / 17 at $8000, the bank at $C000
+    b nwc_prg_pair
+    nop
+nwc_prg_fix_high:
+    move a0, a1
+    b nwc_prg_pair
+    addiu a1, zero, 30
+nwc_prg_32:
+    andi a0, a1, 60
+    b nwc_prg_pair
+    addiu a1, a0, 2
+nwc_prg_first:
+    andi a0, t0, 6
+    sll a0, a0, 1                   ; (CHR 0 & 6) * 2: the 32 KB bank's first 8 KB bank
+    b nwc_prg_pair
+    addiu a1, a0, 2
+nwc_prg_boot:
+    move a0, zero
+    addiu a1, zero, 2
+nwc_prg_pair:                       ; MapperPrg(0, lo) (1, lo + 1) (2, hi) (3, hi + 1): a0 lo, a1 hi
+    sd a0, 16(sp)
+    sd a1, 24(sp)
+    move a1, a0
+    jal mapperprg
+    move a0, zero
+    ld a1, 16(sp)
+    addiu a0, zero, 1
+    jal mapperprg
+    daddiu a1, a1, 1
+    ld a1, 24(sp)
+    jal mapperprg
+    addiu a0, zero, 2
+    ld a1, 24(sp)
+    addiu a0, zero, 3
+    jal mapperprg
+    daddiu a1, a1, 1
+    sd zero, 16(sp)                 ; the 8 KB of CHR-RAM in slots 0-7
+nwc_chr:
+    ld a0, 16(sp)
+    jal mapperchr                   ; MapperChr(i, i)
+    move a1, a0
+    ld a0, 16(sp)
+    daddiu a0, a0, 1
+    sltiu t0, a0, 8
+    bnez t0, nwc_chr
+    sd a0, 16(sp)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM

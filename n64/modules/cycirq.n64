@@ -1,10 +1,11 @@
 ; modules/cycirq.n64 - the CPU-CYCLE IRQ boards' module, hot part, as it runs in the mapper slot (unit/slot.n64; the
-; mapper-modules design note, sections 2-3 and step 4, "not done" 65 / 67 / 73): the Irem H3001 (65), the Sunsoft-3
-; (67) and the Konami VRC3 (73). One source, three modules: each compile assembles the board named by
-; #NES_SLOT_MODULE (build.py compiles once per module). The cold part (the table, the power-on, the publication) is
-; modules/cycirq_cold.n64. No game in the ROM folder uses these boards (65 appears only as a garbage header): they are
-; written from the documented board rules alone and checked by a register-exercise cart each (bench: conform_irq.py,
-; carts/conform_irq.s - our own 6502 source), the step's rule for a board without a game.
+; mapper-modules design note, sections 2-3 and step 4, "not done" 65 / 67 / 73; step 6: 69): the Irem H3001 (65), the
+; Sunsoft-3 (67), the Konami VRC3 (73) and the Sunsoft FME-7 (69). One source, four modules: each compile assembles
+; the board named by #NES_SLOT_MODULE (build.py compiles once per module). The cold part (the table, the power-on, the
+; publication, 69's $6000 window) is modules/cycirq_cold.n64. No game in the ROM folder uses 65 / 67 / 73 (65 appears
+; only as a garbage header): they are written from the documented board rules alone and checked by a register-exercise
+; cart each (bench: conform_irq.py, carts/conform_irq.s - our own 6502 source), the step's rule for a board without a
+; game; 69 (Batman - Return of the Joker) by its cart (bench: conform_sun.py) and one smoke run of the game.
 ;
 ; THE BOARDS (v = the value written; n = the ROM's 8 KB PRG banks; r(i) = ExtraRegs(i)):
 ;   65  Irem H3001   $8000 / $A000 / $C000 (any address of the 4 KB page): r(8) / r(9) / r(10), the 8 KB PRG banks at
@@ -31,6 +32,25 @@
 ;                    $00) asserts the IRQ and reloads it from the latch (the low byte alone in 8-bit mode), counting
 ;                    on: the IRQ is periodic with the period 65536 - latch (256 - (latch & 255) in 8-bit mode).
 ;                    Power-on: r(8) = 0, the CHR-RAM in slots 0-7, the work RAM enabled.
+;   69  Sunsoft FME-7 (Batman - Return of the Joker; step 6. The reference: anvil/mapper_extra.pi4 case 69, mapper_
+;                    board_regs.n64 #GAME_MAPPER=69, mapper_extra_bus.pi4 ExtraLowRead / ExtraCpuTicks.) $8000-$9FFF:
+;                    MapSelect = v & 15. $A000-$BFFF: r(MapSelect) = v - 0-7 the 1 KB CHR bank of slot 0-7; 8 the $6000-
+;                    $7FFF window (bit 6 clear: PRG ROM bank v & 63; bit 6 set: RAM bank v & 3 of the 32 KB home while
+;                    bit 7 enables it, else nothing - the open bus; the home: 32 KB of the cartridge arena, taken at
+;                    the power-on, cycirq_cold.n64); 9-11 the 8 KB PRG bank (v & 63) at $8000 / $A000 /
+;                    $C000 ($E000-$FFFF the last bank); 12 the mirroring (bits 0-1: 0 vertical, 1 horizontal, 2 one-
+;                    screen A, 3 B); 13 the IRQ control: bit 7 the counting, bit 0 the IRQ enable, any write
+;                    acknowledges; 14 / 15 the 16-bit counter's low / high byte. $C000-$FFFF: the Sunsoft 5B's sound
+;                    registers - IGNORED here (the FME-7 board has no sound chip; only the 5B, Gimmick's, does: no USA
+;                    game). THE COUNTER: counts down one every CPU cycle while bit 7 is set, wrapping; the wrap $0000 ->
+;                    $FFFF asserts the IRQ while bit 0 is set, and the counting goes on (the next wrap 65536 cycles
+;                    later). THE WINDOW AS BUILT: the core reads $6000-$7FFF from MapRam while MapRamEnable, so MapRam
+;                    is the window - the source's 8 KB (the ROM bank, or the RAM bank's home in ExtraRam, 32 KB) is
+;                    copied into it when the source changes (ci69_apply_window, cold part), a RAM write goes to the home
+;                    (ExtraOuter holds its address) and the window both (ci_e_write), with the save mark for RAM bank 0 (a battery FME-7 game - none in
+;                    the folder - would save its bank 0 alone). Power-on: every register 0 - r(9..11) = 0 (bank 0 at
+;                    $8000 / $A000 / $C000), r(0..7) = 0 (CHR bank 0 in every slot), the window ROM bank 0, the header's
+;                    mirroring (the reference's zeros), the counter 0, stopped.
 ; Every bank is published through the common helpers (mmc3_registers.n64): MapperPrg (8 KB slots), MapperChr (1 KB
 ; slots), MapperMirror (0 horizontal, 1 vertical, 2 one-screen A, 3 B), in ci_update (cold part) - one publication
 ; for the writes and the power-on, the simple boards' shape (modules/board.n64).
@@ -40,7 +60,12 @@
 ; register write from the write's stamp (the devices were brought to it: the fetch clock NesMmc3FetchClock = the stamp
 ; there) - 65: stamp + counter; 67: stamp + counter + 1; 73: stamp + period - and MapIrqEnable = 1 while the counter
 ; runs (THE SCHEDULER'S GATE: unit/advance.n64 consults the fetch deadline and walks the fetch clock only while it is
-; set; the board's own enable bit lives in ExtraIrqMode). The three entries then are: irq_deadline (+8) = the expiry
+; set; the board's own enable bit lives in ExtraIrqMode). 69: ExtraIrqCount = the next wrap's cycle (stamp + count + 1)
+; while the counter counts (ExtraIrqMode bit 7), else the 16-bit count itself; the count now, while counting, is
+; (expiry - now - 1) & $FFFF - right also when the expiry fell behind (a wrap with the IRQ disabled: no entry tracks
+; it, the period being 65536 the modulo gives the count); the gate = counting AND the IRQ enable (bits 7 and 0 both),
+; the only state in which an edge can land; at each wrap the expiry moves on 65536 (the 73 shape, the period a constant).
+; The three entries then are: irq_deadline (+8) = the expiry
 ; (the common scheduler ends every CPU window at it: the fetch limit); budget (+0) = Min(128, expiry - CpuCycles), 1
 ; when due, the masked-IRQ and DMC bounds as the MMC3's; ppu_ticks (+16, a0 = the span the advance hands the module
 ; from the fetch clock) asserts MapIrq when the span reaches the expiry (fetch clock + span >= expiry), then the
@@ -186,8 +211,16 @@ ci_ticks_after:
     sd t1, global_extrairqrun-global_mapirqenable(t0)   ; the counter wrapped to $FFFF
     EndASM
   CompilerElse
-    ASM
+    CompilerIf #NES_SLOT_MODULE=73
+      ASM
     ld t1, global_extrairqrun-global_mapirqenable(t0)   ; 73: the period
+      EndASM
+    CompilerElse
+      ASM
+    lui t1, 1                       ; 69: the period is the 16-bit wrap, 65536 cycles; the counting goes on
+      EndASM
+    CompilerEndIf
+    ASM
 ci_ticks_period:
     daddu t3, t3, t1
     slt t2, t2, t3                  ; (t2 the span's end: consumed)
@@ -208,11 +241,37 @@ ci_ticks_done:
     nop
 
 ; ---- write (the untimed entry): a $6000-$7FFF write. In: a0 address, a1 value (a2 = 0: untimed). 73: the work RAM
-; with the save mark (the simple boards' bd_ram_store, modules/board.n64); 65 / 67: no work RAM. Clobbers t0-t3, a0.
+; with the save mark (the simple boards' bd_ram_store, modules/board.n64); 69: the window's RAM (the header); 65 / 67:
+; no work RAM. Clobbers t0-t3, a0.
 ; THE PLAIN TWIN (73): If MapRamEnable And MapRamProtect = 0 : MapRam(addr & 8191) = value
 ;   If NesSaveOnline And (addr & 8191) < NesRuntimeSaveBytes : NesSaveDirty((addr & 8191) >> 8) = 1 : NesSavePending = 1
+; (69): If ExtraFlags & $200 : b = ExtraRegs(8) & 3 : ExtraRam(b * 8192 + (addr & 8191)) = value : MapRam(addr & 8191) = value
+;         If b = 0 : (the save mark) : EndIf : EndIf
 ci_e_write:
   EndASM
+  CompilerIf #NES_SLOT_MODULE=69
+    ASM
+    la t0, global_extraflags        ; the window's source key (ci69_apply_window): $200 | the bank = an enabled RAM bank
+    ld t1, 0(t0)
+    andi t1, t1, 0x200
+    beqz t1, ci_write_done          ; ROM shown, or the RAM disabled: the write goes nowhere
+    andi a0, a0, 8191
+    la t0, global_extraregs
+    ld t1, 64(t0)                   ; r(8)
+    andi t2, t1, 3
+    sll t2, t2, 13
+    la t0, global_extraouter
+    ld t0, 0(t0)                    ; the home's address (32 KB of the cartridge arena, taken at the power-on:
+    daddu t0, t0, t2                ; modules/cycirq_cold.n64 - the unit stages the shared ExtraRam to one byte)
+    daddu t0, t0, a0
+    sb a1, 0(t0)                    ; the home
+    la t0, global_mapram
+    daddu t0, t0, a0
+    sb a1, 0(t0)                    ; the window (what the core reads)
+    bnez t2, ci_write_done          ; the save mark for bank 0, the 8 KB the save keeps
+    nop
+    EndASM
+  CompilerEndIf
   CompilerIf #NES_SLOT_MODULE=73
     ASM
     la t0, global_mapramenable
@@ -224,7 +283,11 @@ ci_e_write:
     la t0, global_mapram
     daddu t0, t0, a0
     sb a1, 0(t0)                    ; the store
-    la t0, global_nessaveonline
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SLOT_MODULE=69 Or #NES_SLOT_MODULE=73
+    ASM
+    la t0, global_nessaveonline     ; the save mark: a0 the offset (0-8191)
     ld t1, 0(t0)
     ld t2, global_nesruntimesavebytes-global_nessaveonline(t0)
     beqz t1, ci_write_done
@@ -479,6 +542,130 @@ ci67_enable_stopped:
 ci67_enable_off:
     b ci_apply_done
     sd zero, 0(t0)
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE=69
+    ASM
+; 69: (addr >> 13) & 3: 0 $8000-$9FFF the select, 1 $A000-$BFFF the data (r(select), then by register), 2-3 $C000-
+; $FFFF the 5B's sound registers (ignored: the header). THE PLAIN TWIN (the reference's case 69, the counter in its
+; closed form - the header):
+;   If addr < $A000 : MapSelect = v & 15
+;   ElseIf addr < $C000 : r = MapSelect : ExtraRegs(r) = v
+;     If r < 8 : MapperChr(r, v) : ElseIf r = 8 : ci69_apply_window() : ElseIf r < 12 : MapperPrg(r - 9, v & 63)
+;     ElseIf r = 12 : m = v & 3 : If m < 2 : m = m ! 1 : EndIf : MapperMirror(m)
+;     ElseIf r = 13 : MapIrq = 0 : c = ci69_count() : ExtraIrqMode = v & $81 : ci69_arm(c)
+;     Else : c = ci69_count() : (r = 14: c = (c & $FF00) | v; r = 15: c = (c & $FF) | v << 8) : ci69_arm(c) : EndIf
+;   EndIf
+;   ci69_count: the count now - (ExtraIrqCount - stamp - 1) & $FFFF while ExtraIrqMode & $80, else ExtraIrqCount
+;   ci69_arm(c): If ExtraIrqMode & $80 : ExtraIrqCount = stamp + c + 1 : Else : ExtraIrqCount = c : EndIf
+;                MapIrqEnable = Bool((ExtraIrqMode & $81) = $81)
+    srl t0, a0, 13
+    la t1, global_mapselect
+    andi t0, t0, 3
+    bnez t0, ci69_data
+    nop
+    andi a1, a1, 15
+    b ci_apply_done
+    sd a1, 0(t1)                    ; the select
+ci69_data:
+    addiu t0, t0, -1
+    bnez t0, ci_apply_done          ; $C000-$FFFF: the sound registers (ignored)
+    ld t0, 0(t1)                    ; the select
+    la t1, global_extraregs
+    sll t2, t0, 3
+    daddu t2, t1, t2
+    sd a1, 0(t2)                    ; r(select) = v
+    sltiu t2, t0, 8
+    bnez t2, ci69_chr               ; 0-7: a 1 KB CHR bank
+    addiu t2, t0, -8
+    beqz t2, ci69_window            ; 8: the $6000 window
+    addiu t2, t0, -12
+    bltz t2, ci69_prg               ; 9-11: a PRG bank
+    nop
+    beqz t2, ci69_mirror            ; 12
+    addiu t2, t0, -13
+    beqz t2, ci69_irqctl            ; 13
+    nop
+    b ci69_counter                  ; 14 / 15: the counter's bytes
+    addiu t2, t0, -15               ; (delay slot) 0 for the high byte
+ci69_chr:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j mapperchr                     ; MapperChr(select, v): a tail jump
+    move a0, t0
+ci69_prg:
+    addiu a0, t0, -9
+    andi a1, a1, 63
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j mapperprg                     ; MapperPrg(select - 9, v & 63)
+    nop
+ci69_mirror:                        ; 12: bits 0-1: 0 V, 1 H, 2 A, 3 B -> MapperMirror 1, 0, 2, 3 (67's $E800 shape)
+    andi a0, a1, 3
+    andi t0, a0, 2
+    bnez t0, ci69_mirror_one
+    nop
+    xori a0, a0, 1
+ci69_mirror_one:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j mappermirror
+    nop
+ci69_window:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j ci69_apply_window             ; the $6000 window from r(8) (cold part): a tail jump
+    nop
+ci69_irqctl:                        ; 13: acknowledge; bit 7 the counting, bit 0 the IRQ enable
+    la t0, global_mapirq
+    sd zero, 0(t0)
+    jal ci69_count                  ; t3 = the count now, under the mode before this write
+    nop
+    la t0, global_extrairqmode
+    andi a1, a1, 0x81
+    b ci69_arm
+    sd a1, 0(t0)
+ci69_counter:                       ; 14: the low byte (t2 <> 0), 15: the high byte (t2 = 0)
+    jal ci69_count
+    nop
+    bnez t2, ci69_counter_low
+    nop
+    andi t3, t3, 0xFF
+    sll a1, a1, 8
+    b ci69_arm
+    or t3, t3, a1
+ci69_counter_low:
+    andi t3, t3, 0xFF00
+    or t3, t3, a1
+; ci69_arm: the counter's state from the count t3 and the mode: the expiry (the next wrap's cycle) while counting,
+; else the count kept; the gate when both bits are set
+ci69_arm:
+    la t0, global_extrairqmode
+    ld t1, 0(t0)
+    andi t2, t1, 0x80
+    beqz t2, ci69_arm_stopped       ; (the branch reads t2 before its delay slot sets it again)
+    andi t2, t1, 0x81
+    daddu t3, t3, a2
+    daddiu t3, t3, 1                ; counting: the wrap count + 1 cycles after the write
+ci69_arm_stopped:
+    sd t3, global_extrairqcount-global_extrairqmode(t0)
+    xori t2, t2, 0x81
+    sltiu t2, t2, 1                 ; both bits: an IRQ edge can land
+    b ci_apply_done
+    sd t2, global_mapirqenable-global_extrairqmode(t0)
+; ci69_count: t3 = the count now (the header's rule). In: a2 the stamp. Clobbers t0, t1. A leaf.
+ci69_count:
+    la t0, global_extrairqmode
+    ld t1, 0(t0)
+    ld t3, global_extrairqcount-global_extrairqmode(t0)
+    andi t1, t1, 0x80
+    beqz t1, ci69_count_done        ; stopped: the count as kept
+    nop
+    dsubu t3, t3, a2
+    daddiu t3, t3, -1
+    andi t3, t3, 0xFFFF             ; counting: (expiry - stamp - 1) mod 65536
+ci69_count_done:
+    jr ra
+    nop
     EndASM
   CompilerElse
     ASM

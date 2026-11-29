@@ -197,7 +197,11 @@ MODULES = {4: "mmc3", 1: "mmc1",
            # Action 52 / Cheetahmen 2 (step 4): a simple board with the register in the address (modules/board.n64)
            228: "board",
            # the CPU-cycle IRQ boards (step 4; no game in the folder): Irem H3001, Sunsoft-3, Konami VRC3 (modules/cycirq.n64)
-           65: "cycirq", 67: "cycirq", 73: "cycirq"}
+           65: "cycirq", 67: "cycirq", 73: "cycirq",
+           # step 6: Sunsoft-4 (After Burner: a simple board with the name-table ROM, modules/board.n64), Sunsoft FME-7
+           # (Batman - Return of the Joker: a CPU-cycle IRQ board, modules/cycirq.n64), the NES-EVENT board (Nintendo
+           # World Championships 1990: an MMC1 with the lock-out and the counter, modules/nwc.n64)
+           68: "board", 69: "cycirq", 105: "nwc"}
 # THE UNIT BUILD: the runtime cartridge whose CPU runs the hot unit is built once for every mapper. Nothing of it is
 # staged for the cartridge's mapper: #GAME_MAPPER is UNIT_MAPPER ("chosen at load") and the sources' unit branches
 # test #NES_UNIT; the mapper's own code is its module, installed into the two slots at load (modules/install.n64).

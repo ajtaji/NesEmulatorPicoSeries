@@ -1,4 +1,6 @@
-; modules/cycirq_cold.n64 - the CPU-cycle IRQ boards' COLD part (65 Irem H3001, 67 Sunsoft-3, 73 Konami VRC3),
+; modules/cycirq_cold.n64 - the CPU-cycle IRQ boards' COLD part (65 Irem H3001, 67 Sunsoft-3, 73 Konami VRC3; step 6:
+; 69 Sunsoft FME-7, whose power-on is every register 0 - the window at $6000 ROM bank 0 - and whose $6000 window is
+; made here, ci69_apply_window),
 ; assembled in the cold slot (unit/cold_slot.n64): its entry table (the layout every module's cold part opens with,
 ; modules/mmc3_cold.n64), the power-on and the publication. The hot part is modules/cycirq.n64 (the boards' rules are
 ; in its header).
@@ -78,6 +80,34 @@ ci_init_chr:
     bnez t3, ci_init_chr
     nop
     EndASM
+  CompilerElseIf #NES_SLOT_MODULE=69
+    ASM
+    sd zero, 64(t1)                 ; r(8) = 0: the $6000 window shows PRG ROM bank 0 (the reference's ExtraLowRead)
+    ; THE RAM'S HOME: 32 KB (the board's four banks, the reference's ExtraRam - which the unit build stages to one
+    ; byte, stage_mapper.py) taken from the cartridge arena at NesCartFree (16-aligned; the RAM-wait index is built
+    ; from NesCartFree after LoadGame, nes.n64), NesCartFree moved past it, the bytes cleared (the power-on RAM, as
+    ; ExtraMapperInit clears ExtraRam), the address kept in ExtraOuter (free on this board).
+    ; THE PLAIN TWIN: home = (NesCartFree + 15) & ~15 : NesCartFree = home + 32768 : ExtraOuter = home
+    ;   For i = 0 To 32767 : PokeA(home + i, 0) : Next
+    la t0, global_nescartfree
+    ld t1, 0(t0)
+    daddiu t1, t1, 15
+    dsrl t1, t1, 4
+    dsll t1, t1, 4                  ; the home, 16-aligned
+    ori t2, zero, 0x8000            ; 32768 (an unsigned immediate)
+    daddu t2, t1, t2
+    sd t2, 0(t0)                    ; NesCartFree past it
+    la t0, global_extraouter
+    sd t1, 0(t0)                    ; ExtraOuter = the home
+    move t3, t1
+ci69_init_clear:
+    sd zero, 0(t3)
+    daddiu t3, t3, 8
+    bne t3, t2, ci69_init_clear
+    nop
+    jal ci69_apply_window           ; (ExtraFlags = 0 above, so the window is made: MapRam the copy, MapRamEnable)
+    nop
+    EndASM
   CompilerElse
     ASM
     sd zero, 64(t1)                 ; r(8) = 0
@@ -99,13 +129,51 @@ ci_init_chr:
 ;   67: b = r(8) : MapperPrg(0, 2b) : MapperPrg(1, 2b + 1) : MapperPrg(2, n - 2) : MapperPrg(3, n - 1)
 ;       For i = 0 To 3 : MapperChr(2i, 2 r(i)) : MapperChr(2i + 1, 2 r(i) + 1) : Next
 ;   73: b = r(8) & 7 : the PRG as 67; the CHR-RAM stays in slots 0-7 (the power-on)
+;   69: For i = 0 To 2 : MapperPrg(i, r(9 + i) & 63) : Next : MapperPrg(3, n - 1) : For i = 0 To 7 : MapperChr(i, r(i)) : Next
+;       (the power-on only: a register write publishes its own bank, modules/cycirq.n64 ci_apply)
 ci_update:
     daddiu sp, sp, -32
     sd ra, 0(sp)
     la t1, global_extraregs
     ld a1, 64(t1)                   ; r(8)
   EndASM
-  CompilerIf #NES_SLOT_MODULE=65
+  CompilerIf #NES_SLOT_MODULE=69
+    ASM
+    sd zero, 8(sp)
+ci69_update_prg:
+    ld a0, 8(sp)
+    la t1, global_extraregs
+    sll t2, a0, 3
+    daddu t1, t1, t2
+    ld a1, 72(t1)                   ; r(9 + i)
+    jal mapperprg                   ; MapperPrg(i, r(9 + i) & 63)
+    andi a1, a1, 63
+    ld a0, 8(sp)
+    daddiu a0, a0, 1
+    sltiu t0, a0, 3
+    bnez t0, ci69_update_prg
+    sd a0, 8(sp)
+    la t0, global_mapprgbytes
+    ld a1, 0(t0)
+    dsrl a1, a1, 13
+    daddiu a1, a1, -1
+    jal mapperprg                   ; MapperPrg(3, n - 1)
+    addiu a0, zero, 3
+    sd zero, 8(sp)
+ci69_update_chr:
+    ld a0, 8(sp)
+    la t1, global_extraregs
+    sll t2, a0, 3
+    daddu t1, t1, t2
+    jal mapperchr                   ; MapperChr(i, r(i))
+    ld a1, 0(t1)
+    ld a0, 8(sp)
+    daddiu a0, a0, 1
+    sltiu t0, a0, 8
+    bnez t0, ci69_update_chr
+    sd a0, 8(sp)
+    EndASM
+  CompilerElseIf #NES_SLOT_MODULE=65
     ASM
     jal mapperprg                   ; MapperPrg(0, r(8))
     move a0, zero
@@ -193,6 +261,77 @@ ci_update_chr:
     jr ra
     daddiu sp, sp, 32
   EndASM
+  CompilerIf #NES_SLOT_MODULE=69
+    ASM
+; ---- ci69_apply_window (69): the $6000-$7FFF window from r(8) - bit 6 clear: the PRG ROM bank r(8) & 63; bit 6 set:
+; RAM bank r(8) & 3 of the 32 KB home (the arena bytes ExtraOuter names) while bit 7 enables it; else nothing (the open bus). The core reads
+; $6000-$7FFF from MapRam while MapRamEnable (cpu6502.n64), so MapRam is the WINDOW: the source's 8 KB is copied into
+; it when the source changes - ExtraFlags keeps the source's key ($100 | the ROM bank; $200 | the RAM bank, enabled;
+; 0 nothing) - and a RAM write goes to the home and the window both (modules/cycirq.n64, ci_e_write). Called at a
+; register-8 write (synced) and at the power-on. In: nothing. Clobbers t0-t3, a0-a2 and what MapCopy may. A tail
+; call into MapCopy.
+; THE PLAIN TWIN (the reference's ExtraLowRead, as a window):
+;   r = ExtraRegs(8)
+;   If r & 64 = 0 : key = $100 | (r & 63) : ElseIf r & 128 : key = $200 | (r & 3) : Else : key = 0 : EndIf
+;   If key <> ExtraFlags
+;     ExtraFlags = key : MapRamEnable = Bool(key) : MapRamProtect = 0
+;     If key & $100 : MapCopy(@MapRam(0), CartPrg + ((r & 63) & (MapPrgBytes / 8192 - 1)) * 8192, 8192)
+;     ElseIf key : MapCopy(@MapRam(0), ExtraOuter + (r & 3) * 8192, 8192) : EndIf
+;   EndIf
+ci69_apply_window:
+    la t0, global_extraregs
+    ld t1, 64(t0)                   ; r(8)
+    andi t2, t1, 64
+    bnez t2, ci69_window_ram
+    andi t3, t1, 63
+    b ci69_window_key
+    ori t3, t3, 0x100               ; ROM: $100 | the bank
+ci69_window_ram:
+    andi t2, t1, 128
+    beqz t2, ci69_window_off        ; the RAM disabled: nothing shown
+    andi t3, t1, 3
+    b ci69_window_key
+    ori t3, t3, 0x200               ; RAM: $200 | the bank
+ci69_window_off:
+    move t3, zero
+ci69_window_key:
+    la t0, global_extraflags
+    ld t2, 0(t0)
+    beq t2, t3, ci69_window_done    ; the window shows this already
+    nop
+    sd t3, 0(t0)
+    la t0, global_mapramenable
+    sltu t2, zero, t3
+    sd t2, 0(t0)                    ; MapRamEnable = Bool(key)
+    sd zero, global_mapramprotect-global_mapramenable(t0)
+    beqz t3, ci69_window_done
+    andi t2, t3, 0x100
+    la a0, global_mapram            ; the window
+    ori a2, zero, 8192
+    beqz t2, ci69_window_ramcopy
+    andi t1, t1, 63
+    la t0, global_mapprgbytes
+    ld t0, 0(t0)
+    dsrl t0, t0, 13
+    daddiu t0, t0, -1
+    and t1, t1, t0                  ; the ROM bank & (banks - 1)
+    sll t1, t1, 13
+    la t0, global_cartprg
+    ld a1, 0(t0)
+    j mapcopy                       ; MapCopy(window, the ROM bank, 8192): a tail jump
+    daddu a1, a1, t1
+ci69_window_ramcopy:
+    andi t1, t1, 3
+    sll t1, t1, 13
+    la a1, global_extraouter
+    ld a1, 0(a1)                    ; the home (the power-on took it from the cartridge arena)
+    j mapcopy                       ; MapCopy(window, the RAM bank's home, 8192)
+    daddu a1, a1, t1
+ci69_window_done:
+    jr ra
+    nop
+    EndASM
+  CompilerEndIf
   CompilerIf #NES_SLOT_MODULE=73
     ASM
 ; ---- ci_chr8 (73): the eight 1 KB CHR-RAM slots: slot i = bank i (the simple boards' bd_chr8 with c = 0). In: a0 = 0.
