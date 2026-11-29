@@ -18,8 +18,8 @@
 ;          in 8 x 16 sprite mode); $5130 bits 0-1 the bank's bits 8-9 (CHR to 1 MB). A register is stored shifted to
 ;          1 KB units ((v | $5130 << 8) << (3 - mode)) & 1023. The 8 KB CHR window the picture reads: set B's banks
 ;          when PPUCTRL bit 5 (8 x 16) is set and set B was written last, else set A's (the reference's M5ChrUpdate);
-;          set A's banks are kept in M5SpriteSlots for the sprites (the reference draws 8 x 16 sprites from set A -
-;          here the band record carries ONE bank set, 8n says what that costs).
+;          set A's banks are kept in M5SpriteSlots for the sprites (the reference draws 8 x 16 sprites from set A) and
+;          published as the band record's sprite set (+96 / +42, NesSpriteBanks / NesSpriteSet: 8n, the second part).
 ;   $5102 / $5103  the PRG-RAM write protect: writes land only when $5102 = 2 and $5103 = 1.
 ;   $5104  ExRAM mode (v & 3): 0 ExRAM is a name table (writable by the CPU while the PPU is in-frame, else a 0 is
 ;          written), 1 the extended attributes (ExGraphics: NOT drawn here - 8n states the facts; the ExRAM behaves as

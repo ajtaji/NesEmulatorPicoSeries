@@ -502,9 +502,9 @@ ppu_cut_close:
     ld t8, #NES_U_BANDCOUNT(v0)
     sltiu t2, t8, #NES_U_BANDMAX
     beqz t2, ppu_cut_lost
-    dsll t2, t8, 5
-    dsll v1, t8, 6
-    daddu t2, t2, v1                ; count x 96
+    dsll v1, t8, 3
+    dsubu v1, v1, t8                ; count x 7 ...
+    dsll t2, v1, 4                  ; ... x 16: count x 112 (#NES_BAND_BYTES)
     la v1, global_nesbandbase
     ld v1, 0(v1)
     daddu t2, t2, v1                ; t2 = the record
@@ -552,6 +552,28 @@ ppu_cut_close:
     sh t9, #NES_B_BANKS+12(t2)
     ld t9, 56(v1)
     sh t9, #NES_B_BANKS+14(t2)
+    ; THE SPRITES' CHR SET (mapper modules 8n): +96 the eight halfwords the sprites draw from - NesSpriteBanks while
+    ; NesSpriteSet (the MMC5 in 8 x 16 mode: set A, the background on set B; +42 = 1 tells the RSP and the twin to put
+    ; them in force for the sprite steps), else the background's eight again (+48, copied: one set, +42 stays 0 - the
+    ; OAM doubleword store above cleared it)
+    la v1, global_nesspriteset
+    ld t9, 0(v1)
+    la v1, global_nesspritebanks
+    beqz t9, ppu_cut_sprites_same
+    nop
+    ld t9, 0(v1)
+    sd t9, #NES_B_SPR(t2)
+    ld t9, 8(v1)
+    sd t9, #NES_B_SPR+8(t2)
+    addiu t9, zero, 1
+    b ppu_cut_sprites_done
+    sb t9, #NES_B_SDIFF(t2)
+ppu_cut_sprites_same:
+    ld t9, #NES_B_BANKS(t2)
+    sd t9, #NES_B_SPR(t2)
+    ld t9, #NES_B_BANKS+8(t2)
+    sd t9, #NES_B_SPR+8(t2)
+ppu_cut_sprites_done:
     la v1, global_pal               ; the 32 palette bytes
     ld t9, 0(v1)
     sd t9, #NES_B_PAL(t2)

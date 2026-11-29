@@ -333,12 +333,13 @@ nes_bwb_nt:
     EndASM
   CompilerEndIf
   ASM
-    cache 0x19, 0(t2)                ; the record's 96 bytes
+    cache 0x19, 0(t2)                ; the record's 112 bytes
     cache 0x19, 16(t2)
     cache 0x19, 32(t2)
     cache 0x19, 48(t2)
     cache 0x19, 64(t2)
     cache 0x19, 80(t2)
+    cache 0x19, 96(t2)
     lbu t3, #NES_B_OAM(t2)           ; the band's OAM snapshot: NesOamBase + index x 256 (the index is a byte)
     dsll t3, t3, 8
     la t8, global_nesoambase
@@ -974,6 +975,8 @@ EndProcedure
 ;   PokeQ(rec + #NES_B_MIRROR, MapMirrorMode)
 ;   PokeQ(rec + #NES_B_OAM, NesSeg0Oam << 56) : PokeA(rec + #NES_B_SEGN, NesSegCount)   ; the index a byte, the count a byte
 ;   PokeQ(rec + #NES_B_BANKS, NesSeg0Banks(0)) : PokeQ(rec + #NES_B_BANKS + 8, NesSeg0Banks(1))   ; eight halfwords, slot 0 first
+;   If NesSpriteSet : PokeQ(rec + #NES_B_SPR, NesSpriteBanks(0)) : PokeQ(rec + #NES_B_SPR + 8, NesSpriteBanks(1)) : PokeA(rec + #NES_B_SDIFF, 1)
+;   Else : PokeQ(rec + #NES_B_SPR, NesSeg0Banks(0)) : PokeQ(rec + #NES_B_SPR + 8, NesSeg0Banks(1)) : EndIf   ; the sprites' set (8n)
 ;   PokeL(rec + #NES_B_SEGE, NesSegFirstE & $1FFFFFFF)
 ;   For n = 0 To 24 Step 8 : PokeQ(rec + #NES_B_PAL + n, PeekQ(@Pal(0) + n)) : Next
 ;   If (m & $18) = 0 And (NesSeg0V & $3F00) = $3F00                      ; N.79 item 2: the rendering-off backdrop
@@ -988,7 +991,7 @@ EndProcedure
 ;     NesRspBand(rec)
 ;   CompilerEndIf
 ;   CompilerIf #NES_RDP_SHOW : NesShowBand(rec) : CompilerEndIf
-; HOW: rec = NesBandBase + (n << 6) + (n << 5) (96 n); the shifts of st are logical (dsrl): the masks keep only bits
+; HOW: rec = NesBandBase + ((n << 3) - n) << 4 (112 n); the shifts of st are logical (dsrl): the masks keep only bits
 ; the arithmetic shift gives the same. Pal is 32 bytes, 8-byte aligned (the compiled PeekQ reads it with ld too). rec
 ; lives in s0 (saved at 152(sp), in the call's own frame) for the checking builds' calls after the stores.
 
@@ -1028,9 +1031,9 @@ ProcedureNaked NesSegPublishCall()
     ld t0, #NES_U_BANDCOUNT(t9)      ; n: the frame's next record
     daddiu t1, t0, 1
     sd t1, #NES_U_BANDCOUNT(t9)      ; taken
-    dsll t1, t0, 6
-    dsll t2, t0, 5
-    daddu t1, t1, t2                 ; n x 96
+    dsll t1, t0, 3
+    dsubu t1, t1, t0                 ; n x 7 ...
+    dsll t1, t1, 4                   ; ... x 16: n x 112 (#NES_BAND_BYTES)
     la t2, global_nesbandbase
     ld t2, 0(t2)
     daddu s0, t2, t1                 ; rec
@@ -1082,6 +1085,17 @@ nsp_m:
     ld t0, 0(t0)
     sd t0, #NES_B_BANKS(s0)          ; its 8 bank numbers, halfwords
     sd t1, #NES_B_BANKS+8(s0)
+    la t2, global_nesspriteset       ; +96 the sprites' set (8n): NesSpriteBanks now (dot 256: the sprite fetches
+    ld t2, 0(t2)                     ; follow) with +42 = 1 while NesSpriteSet, else segment 0's eight again (+42
+    beqz t2, nsp_spr                 ; cleared by the OAM doubleword store above)
+    nop
+    la t0, global_nesspritebanks
+    ld t1, 8(t0)
+    ld t0, 0(t0)
+    sb t2, #NES_B_SDIFF(s0)
+nsp_spr:
+    sd t0, #NES_B_SPR(s0)
+    sd t1, #NES_B_SPR+8(s0)
     la t0, global_nessegfirste
     ld t0, 0(t0)
     lui t1, 0x1FFF

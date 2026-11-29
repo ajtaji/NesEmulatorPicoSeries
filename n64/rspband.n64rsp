@@ -100,6 +100,7 @@ XIncludeFile "rspband_ids.pmi"
 #RSP_SEGMENT_NesRspBandB = 2            ; #NES_RSP_SEG_B
 #RSP_SEGMENT_NesRspBandS = 6            ; #NES_RSP_SEG_S (design note N.60)
 #RSP_SEGMENT_NesRspBandQ = 7            ; #NES_RSP_SEG_Q
+#RSP_SEGMENT_NesRspBandP = 8            ; #NES_RSP_SEG_P (the sprites, design note 8n)
 #RSP_SEGMENT_NesRspHand = 6             ; (the HAND step: a frame's words handed, N.62)
 #RSP_SEGMENT_NesRspBandE = 6            ; (with NesRspBandS: the band's end after segment 7)
 
@@ -113,6 +114,9 @@ Global Dim nb_sv.l[8]
 Global Dim nb_bs.l[8]                   ; the band's s0-s7 from NesRspBandA to NesRspBandB
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
+Global Dim nb_sbk.l[4]                  ; THE SPRITES' CHR SET (mapper modules 8n): the record's +96, eight halfwords, in force
+Global Dim nb_bbk.l[4]                  ; while the sprites draw when the record's +42 says the sets differ; the background's
+Global nb_phase.l                       ; eight kept here meanwhile. nb_phase: the sprite step's phase (0 behind, 2 front)
 ; THE HAND-OVER (N.62): the band's frame set (0 / 1, RspqArg 2 bit 8), each set's attached flag (bit = set), its
 ; words written and handed (bytes from the area's start)
 Global nb_set.l, nb_att.l
@@ -152,6 +156,46 @@ nba_band:
     lw k1, global_rspqarg+4(zero)
     jal nbdi
     addiu v0, zero, 255
+    ; ---- THE SPRITES' CHR SET (mapper modules, design note 8n): the record's +96, eight 1 KB bank numbers as
+    ; halfwords (the background's unless the mapper's sprites draw from another set - the MMC5 in 8 x 16 mode), in by
+    ; a DMA through the output staging (free until the band's first word) and kept in nb_sbk; when the record's +42
+    ; says the sets differ, the background's eight at +48 are kept in nb_bbk and the sprites' put in force at +48 -
+    ; the tables built below (the empty-row bytes, $v16, the pair table) are then the sprites', for the behind
+    ; sprites (step P); step B swaps the background's back before its strip and the sprites' again before the front
+    ; sprites (P or Q). A record with equal sets changes nothing here. ----
+    lw k1, global_rspqarg(zero)
+    addiu k1, k1, 96
+    addiu k0, zero, global_rspq_scratch+2048
+    jal nbdi
+    addiu v0, zero, 15
+    lw t0, global_rspq_scratch+2048(zero)
+    sw t0, global_nb_sbk+0(zero)
+    lw t0, global_rspq_scratch+2052(zero)
+    sw t0, global_nb_sbk+4(zero)
+    lw t0, global_rspq_scratch+2056(zero)
+    sw t0, global_nb_sbk+8(zero)
+    lw t0, global_rspq_scratch+2060(zero)
+    sw t0, global_nb_sbk+12(zero)
+    lbu t0, global_rspq_scratch+42(zero)
+    beq t0, zero, nba_sets
+    nop
+    lw t0, global_rspq_scratch+48(zero)      ; the background's kept ...
+    sw t0, global_nb_bbk+0(zero)
+    lw t0, global_rspq_scratch+52(zero)
+    sw t0, global_nb_bbk+4(zero)
+    lw t0, global_rspq_scratch+56(zero)
+    sw t0, global_nb_bbk+8(zero)
+    lw t0, global_rspq_scratch+60(zero)
+    sw t0, global_nb_bbk+12(zero)
+    lw t0, global_nb_sbk+0(zero)             ; ... the sprites' in force
+    sw t0, global_rspq_scratch+48(zero)
+    lw t0, global_nb_sbk+4(zero)
+    sw t0, global_rspq_scratch+52(zero)
+    lw t0, global_nb_sbk+8(zero)
+    sw t0, global_rspq_scratch+56(zero)
+    lw t0, global_nb_sbk+12(zero)
+    sw t0, global_rspq_scratch+60(zero)
+nba_sets:
     addu t0, zero, zero                      ; the bank slot, 0-7
 nb_mk:
     sll t1, t0, 1
@@ -574,10 +618,22 @@ nb_sn2:
     bne t0, zero, nb_si
     nop
 nba_done:
-    addiu t0, zero, 2                        ; the band job's next step (RspqCommand): segment 2, NesRspBandB
+    ; the band job's next step (RspqCommand): the behind sprites (step P, segment 8, phase 0) when sprites are shown,
+    ; else the background (step B, segment 2)
+    andi t0, s3, 16
+    beq t0, zero, nba_b
+    addiu t0, zero, 2                        ; (delay slot) segment 2
+    sw zero, global_nb_phase(zero)           ; phase 0
+    addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbandp
+    j nba_go
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+nba_b:
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbandb
     sw t0, global_rspq_scratch+1016(zero)
+nba_go:
     jal nb_leave
     nop
     lw ra, global_nb_ra(zero)
@@ -605,30 +661,23 @@ nba_return:
   EndASM
 EndProcedure
 
-; NesRspBandB (code segment 2) - the three layers and the band's end: the staging's rest and the status out.
+; NesRspBandB (code segment 2) - THE BACKGROUND: the strip, between the sprite steps (P, segment 8: the behind sprites
+; before it, the front ones after - or Q under the priority rule, or S for a split line's record), and the sets' swaps
+; when the record's sprites draw from their own CHR set (design note 8n): the background's set back before the strip,
+; the sprites' again before the front sprites. The band's end is E's (segment 6).
 Procedure NesRspBandB()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter                             ; s0-s7 the band's, from NesRspBandA
+    jal nb_enter                             ; s0-s7 the band's, from NesRspBandA / P
     nop
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
+    lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments draw
+    bne t0, zero, nb_split                   ; the background (segment 6), then the front sprites and the end (7, 6);
+    nop                                      ; the set in force stays the sprites' for Q
+    jal nbb_bgset                            ; the background's set in force (nothing when the sets are one)
+    nop
     addiu t0, zero, global_rspq_scratch+48
     lqv $v16[0], 0(t0)
-    ; ---- the three layers ----
-    andi t0, s3, 16
-    beq t0, zero, nb_ph0
-    nop
-    jal nbspr
-    addiu a0, zero, 1                        ; (delay slot) phase 0: the behind-background sprites
-nb_ph0:
-    lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments next (segment 6), then
-    beq t0, zero, nb_ph0b                    ; the front sprites and the end (segments 7, 6)
-    addiu t0, zero, 6                        ; (#NES_RSP_SEG_S)
-    sw t0, global_rspq_scratch+1012(zero)
-    addiu t0, zero, nesrspbands
-    j nbb_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
-nb_ph0b:
     andi t0, s3, 8
     beq t0, zero, nb_ph1
     nop
@@ -639,6 +688,9 @@ nb_ph1:
     lw t1, global_rspq_scratch+980(zero)     ; priority rule (segment 7), then the band's end (6)
     or t0, t0, t1
     beq t0, zero, nb_ph1b
+    nop
+    jal nbb_sprset                           ; the sprites' set in force for Q
+    nop
     addiu t0, zero, 7                        ; (#NES_RSP_SEG_Q)
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbandq
@@ -648,8 +700,21 @@ nb_ph1b:
     andi t0, s3, 16
     beq t0, zero, nb_ph2
     nop
-    jal nbspr
-    addu a0, zero, zero                      ; (delay slot) phase 2: the front ones
+    jal nbb_sprset                           ; the sprites' set in force for the front sprites (P, phase 2)
+    nop
+    addiu t0, zero, 2
+    sw t0, global_nb_phase(zero)             ; phase 2
+    addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbandp
+    j nbb_out
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+nb_split:
+    addiu t0, zero, 6                        ; (#NES_RSP_SEG_S)
+    sw t0, global_rspq_scratch+1012(zero)
+    addiu t0, zero, nesrspbands
+    j nbb_out
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
 nb_ph2:
     addiu t0, zero, 6                        ; the band's end: segment 6 (NesRspBandE: the status, then the hand)
     sw t0, global_rspq_scratch+1012(zero)
@@ -660,6 +725,77 @@ nbb_out:
     nop
     lw ra, global_nb_ra(zero)
     j nbb_return
+    nop
+
+    ; ==== nbb_bgset / nbb_sprset: when the record's +42 says the sets differ, the background's (nb_bbk) / the sprites'
+    ; (nb_sbk) eight bank halfwords put at scratch 48 and the per-slot tables rebuilt (nbb_banks); else nothing. The
+    ; steps' boundaries are flushes (nothing queued names a slot by position), so the pair table may be rebuilt.
+    ; CLOBBERS nbb_banks' and t2 ====
+nbb_bgset:
+    lbu t2, global_rspq_scratch+42(zero)
+    beq t2, zero, nbb_set_none
+    addiu t2, zero, global_nb_bbk            ; (delay slot)
+    j nbb_setfrom
+    nop
+nbb_sprset:
+    lbu t2, global_rspq_scratch+42(zero)
+    beq t2, zero, nbb_set_none
+    addiu t2, zero, global_nb_sbk            ; (delay slot)
+nbb_setfrom:
+    lw t0, 0(t2)
+    sw t0, global_rspq_scratch+48(zero)
+    lw t0, 4(t2)
+    sw t0, global_rspq_scratch+52(zero)
+    lw t0, 8(t2)
+    sw t0, global_rspq_scratch+56(zero)
+    lw t0, 12(t2)
+    j nbb_banks                              ; a tail: nbb_banks returns to the caller
+    sw t0, global_rspq_scratch+60(zero)      ; (delay slot)
+nbb_set_none:
+    jr ra
+    nop
+
+    ; ==== nbb_banks: the banks at scratch 48 in force: their empty-row bytes (8 DMAs), $v16, the pair table from the
+    ; 32 keys - NesRspBandS's nbs_banks, copied (a segment cannot call another's code). CLOBBERS t0, t1, a0, a1, k0, k1,
+    ; v0, t8, t9, at, $v9, $v10 ====
+nbb_banks:
+    sw ra, global_nb_raroom(zero)
+    addu t0, zero, zero
+nbb_mk:
+    sll t1, t0, 1
+    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
+    sll t1, t1, 6
+    lw k1, global_nb_mask(zero)
+    addu k1, k1, t1
+    sll k0, t0, 6
+    addiu k0, k0, global_rspq_scratch+352
+    jal nbdi
+    addiu v0, zero, 63
+    addiu t0, t0, 1
+    sltiu t1, t0, 8
+    bne t1, zero, nbb_mk
+    nop
+    addiu t0, zero, global_rspq_scratch+48
+    lqv $v16[0], 0(t0)
+    addiu t0, zero, global_rspq_scratch+2304
+    addiu t1, zero, global_rspq_scratch+2560
+nbb_tz:
+    sqv $v21[0], 0(t0)
+    addiu t0, t0, 16
+    bne t0, t1, nbb_tz
+    nop
+    addu t0, zero, zero
+nbb_tk:
+    sll t1, t0, 2
+    lw a0, global_nb_keys(t1)
+    jal nbtab
+    addiu a1, t0, 1                          ; (delay slot)
+    addiu t0, t0, 1
+    sltiu t1, t0, 32
+    bne t1, zero, nbb_tk
+    nop
+    lw ra, global_nb_raroom(zero)
+    jr ra
     nop
 
     ; ==== THE BACKGROUND (phase 1): strips of one tile row ====
@@ -902,6 +1038,78 @@ nbroom1:
     jr ra
     addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
 
+nbb_return:
+  EndASM
+EndProcedure
+
+; NesRspBandP (code segment 8, design note 8n) - THE SPRITES: a band's behind sprites (phase 0, after step A, before the
+; background) or its front sprites (phase 2, after step B) - nb_phase says which - drawn with whatever CHR set step A /
+; B left in force at scratch 48 (the sprites' own when the record's +42 says the sets differ). Then the next step:
+; after phase 0 a split line's record goes to S (segment 6), any other to B (2); after phase 2 the band's end E (6).
+; Moved out of segment 2 whole (nbspr, with its own copy of nbroom): the swaps of the sets needed segment 2's room.
+Procedure NesRspBandP()
+  ASM
+    sw ra, global_nb_ra(zero)
+    jal nb_enter                             ; s0-s7 the band's
+    nop
+    ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
+    addiu t0, zero, global_rspq_scratch+48
+    lqv $v16[0], 0(t0)
+    lw t0, global_nb_phase(zero)
+    beq t0, zero, nbp_draw
+    addiu a0, zero, 1                        ; (delay slot) phase 0: the behind-background sprites
+    addu a0, zero, zero                      ; phase 2: the front ones
+nbp_draw:
+    jal nbspr
+    nop
+    lw t0, global_nb_phase(zero)
+    bne t0, zero, nbp_end
+    addiu t0, zero, 6                        ; (delay slot) segment 6
+    lbu t1, global_rspq_scratch+41(zero)     ; phase 0 done: a split line's record (+41 its segment count) to S ...
+    bne t1, zero, nbp_s
+    addiu t1, zero, nesrspbands              ; (delay slot)
+    addiu t0, zero, 2                        ; ... else the background, B
+    addiu t1, zero, nesrspbandb
+nbp_s:
+    sw t0, global_rspq_scratch+1012(zero)
+    j nbp_out
+    sw t1, global_rspq_scratch+1016(zero)    ; (delay slot)
+nbp_end:
+    sw t0, global_rspq_scratch+1012(zero)    ; phase 2 done: the band's end (NesRspBandE)
+    addiu t0, zero, nesrspbande
+    sw t0, global_rspq_scratch+1016(zero)
+nbp_out:
+    jal nb_leave
+    nop
+    lw ra, global_nb_ra(zero)
+    j nbp_return
+    nop
+
+    ; ==== nbp_room: nbroom (segment 2) here too ====
+nbp_room:
+    lw v0, global_nb_rects(zero)
+    sltiu v1, v0, 64
+    bne v1, zero, nbp_room1
+    nop
+    sw ra, global_nb_raroom(zero)
+    sw a1, global_nb_rtile(zero)
+    jal nbflush
+    nop
+    lw a1, global_nb_rtile(zero)
+    lw ra, global_nb_raroom(zero)
+    addu v0, zero, zero
+nbp_room1:
+    addiu v1, v0, 1
+    sw v1, global_nb_rects(zero)
+    addiu t8, zero, 1
+    sllv t8, t8, a1
+    lw t9, global_nb_qtiles(zero)
+    or t9, t9, t8
+    sw t9, global_nb_qtiles(zero)
+    sll v0, v0, 4
+    jr ra
+    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+
     ; ==== THE SPRITES (phases 0 and 2): a0 = 1 the behind-background ones, 0 the front ones; highest index first ====
 nbspr:
     sw ra, global_nb_raspr(zero)
@@ -1021,7 +1229,7 @@ nbsp_lohi:
     srl a0, a0, 5                            ; (delay slot) the pair index: a >> 5
     sw v0, global_nb_slot(zero)
     lw a1, global_nb_sat(zero)
-    jal nbroom
+    jal nbp_room
     andi a1, a1, 3                           ; (delay slot) the rectangle's tile: its palette
     addu t3, t0, a4
     addiu t3, t3, 1                          ; L1 = y + 1 + r1
@@ -1086,7 +1294,7 @@ nbsp_next:
     jr ra
     nop
 
-nbb_return:
+nbp_return:
   EndASM
 EndProcedure
 
@@ -2399,7 +2607,8 @@ Procedure RspqCommand(id.l)
     Case #NES_RSP_BAND
       ; THE BAND JOB AS A CHAIN OF STEPS (N.60): each step is a procedure in a code segment, and names the next one in
       ; the job's scratch (+1012 the segment, +1016 the procedure's IMEM address; 0: the job is done). A plain band
-      ; is A, B; a band with a behind sprite A, B, Q, E; a split line's record A, B, S, Q, E. Resident, in this one loop.
+      ; is A, B, E (no sprites) or A, P, B, P, E; a band with a behind sprite A, P, B, Q, E; a split line's record A,
+      ; P, S, Q, E (8n: P the sprites, segment 8). Resident, in this one loop.
       ASM
         addiu t0, zero, nesrspbanda          ; NesRspBandA first ...
         sw t0, global_rspq_scratch+1016(zero)

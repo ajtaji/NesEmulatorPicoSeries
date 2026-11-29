@@ -50,6 +50,10 @@ Global NesDeliveredFrame.i, NesLoopRule.i, NesLoopCost.i
 ; (library/runtime.n64), NesSeg0Banks (rspband.n64: segment 0's eight bank halfwords, 16 bytes).
 Global NesDecodedBase.i, NesChrArenaBanks.i, NesCartFree.i, NesRuntimeRefusal.i
 Global Dim NesSeg0Banks.q(1)
+; the sprites' CHR set (mapper modules 8n): NesSpriteSet = 1 while the sprites draw from another set than the background's
+; (the MMC5 in 8 x 16 mode), NesSpriteBanks its eight 1 KB bank numbers as halfwords, slot 0 first (the record's +96)
+Global NesSpriteSet.i
+Global Dim NesSpriteBanks.q(1)
 XIncludeFile "poll.pmi"
 Global NesStatusHorizon.i = -1, NesCpuHorizon.i = -1
 ; THE NMI'S TIMING (design note N.77, the probe cart's rules R3-R5): NesNmiAt = the CPU cycle the pending NMI edge is
@@ -134,12 +138,18 @@ CompilerIf #NES_UNIT
   ;   +24 PPUCTRL | PPUMASK << 8 | fine X << 16 | t << 32        +32 the mirroring (MapMirrorMode)
   ;   +40 the OAM snapshot's index (ONE BYTE)   +41 a split line's segment count (one byte; 0 for a band)
   ;   +42 zero   +44 a split line's first segment entry, physical (a word; rspband.n64, design note N.60)
+  ;   +42 the sprites' CHR set differs from the background's (one byte, 8n)
   ;   +48 the eight 1 KB CHR banks (MapChrSlots), A HALFWORD EACH (big-endian, slot 0 first: Action 52's 512 KB
   ;       CHR has bank numbers up to 511; the RSP loads the eight as one vector, lqv)
   ;   +64 the 32 palette bytes (Pal)
+  ;   +96 THE SPRITES' eight 1 KB CHR banks, a halfword each (8n): the background's again unless +42 is set (the
+  ;       MMC5's set A in 8 x 16 mode: NesSpriteBanks). The RSP's scratch still lays the record's first 96 bytes out at
+  ;       0 and the snapshot at 96: it reads the eight from the record in RDRAM into a DMEM global of its own.
   ; (Before the halfword banks the OAM index was a doubleword at +40, the banks bytes at +48, the count and the
-  ; entry words at +56 / +60. The size stayed 96: the RSP's scratch lays the record out at 0 and the snapshot at 96.)
-  #NES_BAND_BYTES = 96
+  ; entry words at +56 / +60. The size stayed 96 until the sprites' set made it 112.)
+  #NES_BAND_BYTES = 112
+  #NES_B_SDIFF = 42
+  #NES_B_SPR = 96
   #NES_B_FIRST = 0
   #NES_B_END = 8
   #NES_B_V = 16

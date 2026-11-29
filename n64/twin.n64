@@ -184,6 +184,12 @@ Procedure.i NesTwinRow(rec.i, a.i)
   ProcedureReturn PeekU(NesDecodedBase + (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) + (a & $3FF))
 EndProcedure
 
+; THE SPRITES' row (8n): the record's +96 holds the set the sprites draw from - the background's eight again unless +42
+; says the sets differ (the MMC5 in 8 x 16 mode) - so the sprite rows and keys always read it.
+Procedure.i NesTwinRowS(rec.i, a.i)
+  ProcedureReturn PeekU(NesDecodedBase + (PeekU(rec + #NES_B_SPR + ((a >> 9) & 14)) << 10) + (a & $3FF))
+EndProcedure
+
 ; A split line's segment (design note N.60, rspband.n64): the decoded row of pattern address a under the segment's
 ; eight bank numbers (banks = the address of the entry's +88: eight halfwords, slot 0 first, as the record's).
 Procedure.i NesTwinRowB(banks.i, a.i)
@@ -197,7 +203,7 @@ Procedure.i NesTwinOpq(rec.i, oam.i, k.i, L.i, h.i, ctrl.i, mask.i)
   tile = PeekA(oam + k * 4 + 1) : at = PeekA(oam + k * 4 + 2) : x0 = PeekA(oam + k * 4 + 3)
   r = L - 1 - PeekA(oam + k * 4) : If at & 128 : r = h - 1 - r : EndIf
   If h = 8 : a = ((ctrl & 8) << 9) | (tile << 4) | (r << 1) : Else : a = ((tile & 1) << 12) | (((tile & 254) + (r >> 3)) << 4) | ((r & 7) << 1) : EndIf
-  row = NesTwinRow(rec, a)
+  row = NesTwinRowS(rec, a)
   For c = 0 To 7
     x = x0 + c
     If x < 256 And (x >= 8 Or mask & 4)
@@ -304,7 +310,7 @@ Procedure NesTwinBand(rec.i)
           tile = PeekA(oam + i * 4 + 1) : at = PeekA(oam + i * 4 + 2) : x0 = PeekA(oam + i * 4 + 3)
           r = L - 1 - PeekA(oam + i * 4) : If at & 128 : r = h - 1 - r : EndIf
           If h = 8 : a = ((ctrl & 8) << 9) | (tile << 4) | (r << 1) : Else : a = ((tile & 1) << 12) | (((tile & 254) + (r >> 3)) << 4) | ((r & 7) << 1) : EndIf
-          row = NesTwinRow(rec, a)
+          row = NesTwinRowS(rec, a)
           For j = 0 To 7
             x = x0 + j
             If x < 256 And (x >= 8 Or mask & 4)
@@ -428,7 +434,7 @@ Procedure NesTwinBand(rec.i)
             For k = 0 To nb - 1 : If (NesTwinDrawn(L) >> NesTwinBlk(k)) & 1 : blkL = 1 : EndIf : Next
             If blkL
               If h = 8 : ta = tile : a = ((ctrl & 8) << 9) | (ta << 4) : Else : ta = (tile & 254) + half : a = ((tile & 1) << 12) | (ta << 4) : EndIf
-              If NesTwinRow(rec, a | ((r & 7) << 1))
+              If NesTwinRowS(rec, a | ((r & 7) << 1))
                 am = ((1 << (xe - x0)) - 1) & ~((1 << (xs - x0)) - 1)
                 For k = 0 To nb - 1
                   If (NesTwinDrawn(L) >> NesTwinBlk(k)) & 1
@@ -440,7 +446,7 @@ Procedure NesTwinBand(rec.i)
                 Next
                 If am
                   NesTwinDescriptors(4)
-                  key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
+                  key = (PeekU(rec + #NES_B_SPR + ((a >> 9) & 14)) << 10) | (a & $3E0)
                   slot = NesTwinPair(key)
                   c = 0
                   While c < 8
@@ -475,11 +481,11 @@ Procedure NesTwinBand(rec.i)
             empty = 1
             For k = L To L1 - 1
               r0 = k - 1 - y : If flip : r0 = h - 1 - r0 : EndIf
-              If NesTwinRow(rec, a | ((r0 & 7) << 1)) : empty = 0 : Break : EndIf
+              If NesTwinRowS(rec, a | ((r0 & 7) << 1)) : empty = 0 : Break : EndIf
             Next
             If empty = 0
               NesTwinDescriptors(4)
-              key = (PeekU(rec + #NES_B_BANKS + ((a >> 9) & 14)) << 10) | (a & $3E0)
+              key = (PeekU(rec + #NES_B_SPR + ((a >> 9) & 14)) << 10) | (a & $3E0)
               slot = NesTwinPair(key)
               If at & 64
                 NesTwinTexRect(xs, xe, L, L1, at & 3, (ta & 1) * 8 + 7 - (xs - x0), slot * 8 + (r & 7), -1, 1 - 2 * flip)

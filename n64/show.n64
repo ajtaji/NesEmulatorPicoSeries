@@ -348,7 +348,7 @@ ProcedureNaked NesRecAdd(k.i, t.i)
 EndProcedure
 CompilerEndIf
 
-; NesShowRecWriteback(rec) - the band record's 96 bytes and its OAM snapshot's 256 to RDRAM (Hit_Writeback_D: a
+; NesShowRecWriteback(rec) - the band record's 112 bytes and its OAM snapshot's 256 to RDRAM (Hit_Writeback_D: a
 ; dirty line written, every line stays valid) - as rspband.n64's NesBandWriteback without the name tables.
 ; CLOBBERS t0, t1.
 ProcedureNaked NesShowRecWriteback(rec.i)
@@ -360,6 +360,7 @@ ProcedureNaked NesShowRecWriteback(rec.i)
     cache 0x19, 48(a0)
     cache 0x19, 64(a0)
     cache 0x19, 80(a0)
+    cache 0x19, 96(a0)              ; the sprites' set (8n: the record is 112 bytes)
     lbu t0, #NES_B_OAM(a0)           ; the snapshot: NesOamBase + index x 256 (the index is a byte)
     dsll t0, t0, 8
     la t1, global_nesoambase
@@ -660,7 +661,7 @@ Declare NesShowPollE(wait.i, early.i)
 ; WHAT, in order (the plain twin, the compiled procedure it replaces less the copy):
 ;   p = NesShowCur : If NesShowProg = 0 : ProcedureReturn : EndIf
 ;   If NesShowFreeCur = 0 : NesShowAcquire() : EndIf        ; the set's first write: its last frame drawn (N.62)
-;   t0 = Count : idx = (rec - NesBandBase) / 96
+;   t0 = Count : idx = (rec - NesBandBase) / 112
 ;   f = NesShowRecFence(idx) : If f And LpmRspqFenceDone(f) = 0 : LpmRspqWait(f) : NesShowStat(3) + 1 : EndIf
 ;   reads = PPUMASK bit 3 of the record And it is not a split line's (+41 = 0)   ; the job reads the image (N.66)
 ;   NesNtLogBand(rec, reads) : NesShowRecWriteback(rec)
@@ -674,8 +675,9 @@ Declare NesShowPollE(wait.i, early.i)
 ;   If NesShowAtt(p) = 0 : NesShowPollE(0, 1) : EndIf       ; attached as early as it can be (N.62)
 ; HOW: the values that live across the calls in s0-s5 (kept on the stack: s0 rec, s1 p, s2 Count at the start,
 ; s3 idx x 8, s4 reads, s5 b); everything else is loaded where used. The library's command goes through its
-; naked LpmRspqCmdCall (a0-a4); the other calls are compiled procedures (they keep s0-s7). idx = (x x 683) >> 16
-; for x = rec - NesBandBase = 96 idx: exact for idx < 2048 (683 / 65536 = 1 / 96 + 1 / 196,608). The record is
+; naked LpmRspqCmdCall (a0-a4); the other calls are compiled procedures (they keep s0-s7). idx = (x x 586) >> 16
+; for x = rec - NesBandBase = 112 idx: exact for idx < 697 (586 / 65536 = 1 / 112 + 1 / 78,145; 585 falls short). The
+; record is 112 bytes since the sprites' set (8n; it was 96 and the factor 683). The record is
 ; 16-byte aligned (its 6 lines). CLOBBERS what a compiled call may (the caller, NesShowBandCall, keeps the rest).
 ProcedureNaked NesShowBand(rec.i)
   ASM
@@ -708,8 +710,8 @@ nsb_free:
     nop
     la t0, global_nesbandbase
     ld t0, 0(t0)
-    dsubu t0, s0, t0                 ; 96 x idx
-    addiu t1, zero, 683
+    dsubu t0, s0, t0                 ; 112 x idx
+    addiu t1, zero, 586
     multu t0, t1
     mflo t0
     srl t0, t0, 16                   ; idx

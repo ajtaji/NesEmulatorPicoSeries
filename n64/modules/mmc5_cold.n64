@@ -500,10 +500,15 @@ m5_rb_done:
 
 ; ---- m5_chr_update: the eight 1 KB CHR slots from the registers (the reference's M5ChrUpdate): the window's set is B
 ; when PPUCTRL bit 5 (8 x 16 sprites) is set and set B was written last, else A; set A's banks are kept in
-; M5SpriteSlots (the sprites' set in 8 x 16 mode, which the band record cannot carry: 8n). MapperChr masks the bank by
-; the CHR's size, cuts the band, changes only what differs. FRAME (32 B): 0 ra | 8 s0 slot | 16 s1 set | 24 s2 base.
+; M5SpriteSlots and PUBLISHED as the sprites' set (8n): NesSpriteBanks = the eight as halfwords, slot 0 first, masked
+; by the CHR's size as MapperChr masks (the band record's +96), NesSpriteSet = set (its +42). MapperChr masks the bank,
+; cuts the band, changes only what differs; the publication cuts the band itself (u_ppucut) when the flag changes or
+; the banks change while the flag is set - both are picture inputs. FRAME (32 B): 0 ra | 8 s0 slot | 16 s1 set | 24 s2 base.
 ; THE PLAIN TWIN: set = Bool((PpuCtrl & 32) And M5LastSet)
 ;   For slot = 0 To 7 : MapperChr(slot, m5_chr_bank(slot, set)) : M5SpriteSlots(slot) = m5_chr_bank(slot, 0) : Next
+;   mask = MapChrBytes / 1024 - 1 : For slot = 0 To 7 : PokeU(@banks + slot * 2, M5SpriteSlots(slot) & mask) : Next
+;   If set <> NesSpriteSet Or (set And banks <> NesSpriteBanks) : u_ppucut() : EndIf
+;   NesSpriteBanks = banks : NesSpriteSet = set
 m5_chr_update:
     daddiu sp, sp, -32
     sd ra, 0(sp)
@@ -535,6 +540,50 @@ m5_cu_slot:
     sltiu t0, s0, 8
     bnez t0, m5_cu_slot
     nop
+    ; ---- the publication (8n) ----
+    la t0, global_mapchrbytes
+    ld t0, 0(t0)
+    dsrl t0, t0, 10
+    daddiu t0, t0, -1               ; MapperChr's bank mask
+    daddiu t1, s2, global_m5spriteslots-global_m5lastread
+    move a2, zero                   ; a2:a3 the eight halfwords, slot 0 first (big-endian: the record's +96)
+    move a3, zero
+    move a0, zero
+m5_cu_pub:
+    ld t8, 0(t1)
+    and t8, t8, t0
+    dsll a2, a2, 16
+    dsrl32 t9, a3, 16               ; a3 >> 48
+    or a2, a2, t9
+    dsll a3, a3, 16
+    or a3, a3, t8
+    daddiu t1, t1, 8
+    daddiu a0, a0, 1
+    sltiu t9, a0, 8
+    bnez t9, m5_cu_pub
+    nop
+    la a1, global_nesspritebanks
+    ld t8, 0(a1)
+    ld t9, 8(a1)
+    xor t8, t8, a2
+    xor t9, t9, a3
+    or t8, t8, t9
+    sltu t8, zero, t8               ; the banks differ ...
+    and t8, t8, s1                  ; ... and the set is in force
+    la t2, global_nesspriteset
+    ld t2, 0(t2)
+    xor t2, t2, s1                  ; or the flag changes
+    or t8, t8, t2
+    beqz t8, m5_cu_store
+    nop
+    jal u_ppucut                    ; the open band closes before a picture input changes (keeps a0-a7, t0, t1)
+    nop
+m5_cu_store:
+    la a1, global_nesspritebanks
+    sd a2, 0(a1)
+    sd a3, 8(a1)
+    la a1, global_nesspriteset
+    sd s1, 0(a1)
     ld ra, 0(sp)
     ld s0, 8(sp)
     ld s1, 16(sp)
