@@ -1,0 +1,37 @@
+; modules/mmc2_cold.n64 - the MMC2 module's COLD part (PNROM, mapper 9), assembled in the cold slot (unit/cold_slot.n64):
+; its entry table (the layout every module's cold part opens with, modules/mmc3_cold.n64) and the power-on. The hot
+; part is modules/mmc2.n64.
+;
+; nes_cold_init - WHAT: the board's own power-on, run by LoadGame (NesModuleInit) after the shared MapperInit (nes.n64
+; calls it for 9). MapperInit set every field the board reads to its power-on value - MapPrgReg = 0, ExtraRegs cleared,
+; ExtraLatch0 = ExtraLatch1 = 1, MapRamEnable = 1 (the shared core's ExtraMapperInit for 9), the header's mirroring,
+; MapCiram cleared, MapManaged = 1 - then published MMC3's banks (the unit build's MapperUpdate is MMC3's).
+; HOW: the fields the picture and the bus read are set here again, plainly (the latches 1, the work RAM on and
+; unprotected), then m2_update (modules/mmc2.n64) republishes every PRG and CHR slot from the state, so the guest starts
+; from the board's mapping: PRG bank 0 at $8000, the last three fixed, CHR banks ExtraRegs(1) = ExtraRegs(3) = 0 in
+; both halves.
+; In / out: nothing; clobbers what m2_update may.
+; THE PLAIN TWIN: ExtraLatch0 = 1 : ExtraLatch1 = 1 : MapRamEnable = 1 : MapRamProtect = 0 : m2_update()
+  ASM
+nes_cold_init:                      ; +0
+    b m2_cold_init
+    nop
+nes_cold_reserved:                  ; +8
+    jr ra
+    nop
+nes_cold_maptable:                  ; +16: no register handler table (the registers are decoded in m2_apply)
+    .word 0, 0, 0, 0, 0, 0, 0, 0
+nes_cold_moddata:                   ; +48: no module data (256 zero bytes, copied into NesUnitData at load all the same)
+    .space 256
+m2_cold_init:
+    addiu t1, zero, 1
+    la t0, global_extralatch0
+    sd t1, 0(t0)                    ; ExtraLatch0 = 1
+    la t0, global_extralatch1
+    sd t1, 0(t0)                    ; ExtraLatch1 = 1
+    la t0, global_mapramenable
+    sd t1, 0(t0)                    ; the 8 KB work RAM on (the reference's rule for 9) ...
+    sd zero, global_mapramprotect-global_mapramenable(t0)   ; ... never protected
+    j m2_update                     ; every mapping from the power-on state (modules/mmc2.n64), a tail jump
+    nop
+  EndASM

@@ -29,6 +29,8 @@ nes_mapper_cold:
     XIncludeFile "../modules/cycirq_cold.n64"     ; the CPU-cycle IRQ boards (step 4; step 6: 69)
   CompilerElseIf #NES_SLOT_MODULE=105
     XIncludeFile "../modules/nwc_cold.n64"        ; the NES-EVENT board (step 6)
+  CompilerElseIf #NES_SLOT_MODULE=9
+    XIncludeFile "../modules/mmc2_cold.n64"       ; the MMC2 (step 7)
   CompilerElse
     XIncludeFile "../modules/discrete_cold.n64"   ; the latch boards 0, 2, 3, 7, 11, 66
   CompilerEndIf

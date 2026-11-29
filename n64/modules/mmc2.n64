@@ -1,0 +1,292 @@
+; modules/mmc2.n64 - the MMC2 (PNROM: Punch-Out!!, Mike Tyson's Punch-Out!!) module, hot part, as it runs in the mapper
+; slot (unit/slot.n64; the mapper-modules design note, sections 2-3, 8k and 8m). The cold part (the table and the
+; power-on) is modules/mmc2_cold.n64. The pattern is modules/board.n64's (the simple-register boards).
+;
+; THE BOARD (the documented MMC2; the project's compiled core is the reference: anvil/mapper_extra.pi4 case 9,
+; ExtraMapperWrite / ExtraMapperUpdate; anvil/mapper_extra_bus.pi4 ExtraLatchRead). v = the value written. The 4 KB
+; page of the address (addr >> 12) is the register:
+;   $8000-$9FFF  nothing (no register there).
+;   $A000  MapPrgReg = v & 15: the 8 KB PRG bank at $8000; the ROM's last three 8 KB banks fixed at $A000-$FFFF.
+;   $B000 / $C000  ExtraRegs(0) / ExtraRegs(1) = v & 31: the 4 KB CHR bank at $0000-$0FFF while latch 0 is 0 / 1.
+;   $D000 / $E000  ExtraRegs(2) / ExtraRegs(3) = v & 31: the 4 KB CHR bank at $1000-$1FFF while latch 1 is 0 / 1.
+;   $F000  bit 0 the mirroring: 0 vertical, 1 horizontal (MapperMirror((v & 1) ! 1)).
+;   8 KB of work RAM at $6000-$7FFF (the reference enables it for 9), with the save mark; no bus conflicts; no IRQ.
+; THE LATCHES (ExtraLatch0 / ExtraLatch1, 1 at power-on) flip on PPU PATTERN FETCHES, by the picture itself, never by a
+; CPU write: a fetch of $0FD8 clears latch 0, $0FE8 sets it; a fetch in $1FD8-$1FDF clears latch 1, $1FE8-$1FEF sets
+; it (the second pattern byte of tiles $FD / $FE; the triggering fetch reads the OLD bank). The reference applies the
+; rule per tile in its renderer (ExtraLatchTile at every background fetch, ExtraLatchSprites per sprite row). THIS
+; MODULE, AS BUILT (8m): the latches stay at their power-on value and the picture's banks are ExtraRegs(1) / ExtraRegs(3);
+; the latch rule is the next step's (the fetch walk with the deadline look-ahead for the background, the sprite latch
+; per line), decided from the PICDUMP of Punch-Out!! against the old renderer (the per-mapper compiled build, which
+; draws MMC2 with the reference renderer: visible.n64, sprites.n64 under #GAME_MAPPER=9).
+; Every bank is published through the common helpers (mmc3_registers.n64): MapperPrg (8 KB slots, masked by the ROM's
+; size), MapperChr (1 KB slots, the band cut, the CHR-RAM copy), MapperMirror (0 horizontal, 1 vertical).
+;
+; HOW A WRITE REACHES THIS MODULE (unit/write.n64): $8000-$FFFF through write_fast (+48), which returns at once for
+; $8000-$9FFF (nothing there: no window end) and sends every other write on to the common timed path (the registers are
+; guest-timed: a CHR bank changes the picture mid-line); $6000-$7FFF through the untimed work-RAM entry (+32). The timed
+; path stamps the write, then branches to write_sync (+40) with its 32-byte frame on the stack (0(sp) = ra): every
+; device is brought to the write (u_workeradvance), the register applied, then the common close, as the boards'.
+; THE ENTRIES (unit/slot.n64): budget the full window and the common DMC bound; irq_deadline never; ppu_ticks,
+; ppu_addr, clock_irq, cpu_ticks nothing; read the open bus.
+; THE CONTRACT (modules/mmc3.n64's): in through the table; out by j / jal to common labels only; a relative branch
+; never leaves the two slots (build.py, check_mapper_slot).
+; CHECKED BY: the MMC2 conformance cart (bench: rdp-tools conform_mmc2.py, carts/conform_mmc2.s: the PRG bank, the
+; four CHR registers through both latch values, the mirroring, the work RAM, the pages; a pass byte a rule) and one
+; smoke run per game of the board in the ROM folder (smoke_walk.py 9).
+  ASM
+u_mappercpubudget:                  ; +0
+    b m2_e_budget
+    nop
+u_nesmmc3fetchdeadline:             ; +8 never: the largest positive cycle
+    b m2_e_never
+    nop
+u_mapperpputicks:                   ; +16 no PPU clocking (the latch rule: 8m)
+    jr ra
+    nop
+u_mappera12:                        ; +24 no PPU-bus watch
+    jr ra
+    nop
+u_mapperwrite:                      ; +32 the untimed entry: $6000-$7FFF from the bus's work-RAM path
+    b m2_e_write
+    nop
+nes_slot_write_sync:                ; +40 the timed write: sync, apply, close
+    b m2_e_write_sync
+    nop
+nes_slot_write_fast:                ; +48 the untimed look at $8000-$FFFF
+    b m2_e_write_fast
+    nop
+u_mapperclockirq:                   ; +56 no IRQ counter
+    jr ra
+    nop
+nes_slot_cpu_ticks:                 ; +64 no CPU timer
+    jr ra
+    nop
+nes_slot_read:                      ; +72 open bus
+    jr ra
+    move v0, zero
+
+; ---- budget: the window's length (as the boards': no IRQ). The full 128 cycles, bounded by the next DMC fetch while
+; a sample plays (the common bound, unit/cold.n64's mmc3_budget_dmc: a0 the budget, a1 = @MapIrq). Out a0.
+; THE PLAIN TWIN: n = 128 : If DmcBytes > 0 : n = Min(n, F - CpuCycles) : EndIf (F the next fetch's cycle)
+m2_e_budget:
+    la a1, global_mapirq
+    ld t0, global_dmcbytes-global_mapirq(a1)
+    bgtz t0, m2_budget_dmc
+    addiu a0, zero, 128             ; (delay slot) the full window
+    jr ra
+    nop
+m2_budget_dmc:
+    j mmc3_budget_dmc               ; the common DMC bound (an absolute jump: no relative branch leaves the slots)
+    nop
+
+; ---- irq_deadline: never. Out a0 = $7FFF_FFFF_FFFF_FFFF, as the boards'.
+m2_e_never:
+    daddiu a0, zero, -1
+    jr ra
+    dsrl a0, a0, 1
+
+; ---- write_fast: the untimed look at a $8000-$FFFF write. In: a0 addr, a1 value, t0 = @NesOpenBus, t1 = addr & $E001.
+; $8000-$9FFF has no register: back to the bus's caller (no window end). Every other write is a timed register write.
+; THE PLAIN TWIN: If addr >= $A000 : (the timed path) : EndIf
+m2_e_write_fast:
+    andi t2, a0, 0x6000
+    beqz t2, m2_write_fast_done     ; $8000-$9FFF: bits 13-14 clear
+    nop
+    j nes_mmc3_bus_write_timed      ; the common timed path: the stamp, then write_sync below
+    nop
+m2_write_fast_done:
+    jr ra
+    nop
+
+; ---- write (the untimed entry): a $6000-$7FFF write from the bus's work-RAM path. In: a0 address, a1 value, a2 = 0
+; (no stamp: the bus did not time it). The work RAM while enabled and not protected, with the save mark, as the MMC3
+; module's mmc3_write_ram (modules/mmc3_write.n64; the mapper-modules design note, section 8c): MapRam(addr & 8191) =
+; value; when the save is online and the offset is inside it, its 256-byte page is marked dirty and a write pending.
+; Clobbers t0-t3, a0. A leaf.
+; THE PLAIN TWIN: If MapRamEnable And MapRamProtect = 0 : MapRam(addr & 8191) = value
+;   If NesSaveOnline And (addr & 8191) < NesRuntimeSaveBytes : NesSaveDirty((addr & 8191) >> 8) = 1 : NesSavePending = 1
+m2_e_write:
+    la t0, global_mapramenable
+    ld t1, 0(t0)
+    beqz t1, m2_write_done
+    ld t1, global_mapramprotect-global_mapramenable(t0)
+    bnez t1, m2_write_done
+    andi a0, a0, 8191
+    la t0, global_mapram
+    daddu t0, t0, a0
+    sb a1, 0(t0)                    ; the store
+    la t0, global_nessaveonline
+    ld t1, 0(t0)
+    ld t2, global_nesruntimesavebytes-global_nessaveonline(t0)
+    beqz t1, m2_write_done
+    slt t2, a0, t2
+    beqz t2, m2_write_done
+    srl t1, a0, 8
+    la t3, global_nessavedirty
+    daddu t3, t3, t1
+    addiu t1, zero, 1
+    sb t1, 0(t3)                    ; NesSaveDirty(page) = 1
+    jr ra
+    sd t1, global_nessavepending-global_nessaveonline(t0)
+m2_write_done:
+    jr ra
+    nop
+
+; ---- write_sync: a timed register write ($A000-$FFFF). Entered by branch from the common timed path with its
+; 32-byte frame on the stack (0(sp) = ra): a0 addr, a1 value, a2 the stamp. Every device is brought to the write
+; (u_workeradvance: a CHR bank or the mirroring changes what the PPU reads; the PRG bank what the DMC may read), then
+; the register applied with the stamp read again (after they moved, as the boards'), then the common close
+; (unit/write.n64).
+; THE PLAIN TWIN: WorkerAdvance(stamp) : m2_apply(addr, value)
+m2_e_write_sync:
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    jal u_workeradvance             ; every device to the write
+    move a0, a2
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    jal m2_apply                    ; the register
+    nop
+    j nes_mmc3_bus_write_close      ; the common close (unit/write.n64)
+    nop
+
+; ---- m2_apply: the register write, devices synced. In: a0 address ($A000-$FFFF), a1 value (0-255). Clobbers t0-t3,
+; a0-a3 and what the bank helpers clobber. FRAME (16 B): 0 ra. A write that reaches a register publishes through
+; m2_update (every mapping from the state), the reference's MapperUpdate shape, so the power-on and the writes share
+; one publication.
+; THE PLAIN TWIN (the reference's case 9):
+;   reg = addr >> 12
+;   If reg = 10 : MapPrgReg = v & 15
+;   ElseIf reg < 15 : ExtraRegs(reg - 11) = v & 31
+;   Else : MapperMirror((v & 1) ! 1) : EndIf
+;   MapperUpdate()
+m2_apply:
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    srl t0, a0, 12                  ; the 4 KB page
+    sltiu t1, t0, 10
+    bnez t1, m2_apply_done          ; $8000-$9FFF: nothing
+    addiu t1, t0, -10
+    beqz t1, m2_apply_prg           ; $A000: the PRG bank
+    addiu t1, t0, -15
+    beqz t1, m2_apply_mirror        ; $F000: the mirroring
+    addiu t1, t0, -11               ; $B000-$E000: CHR register 0-3
+    sll t1, t1, 3
+    la t2, global_extraregs
+    daddu t2, t2, t1
+    andi a1, a1, 31
+    b m2_apply_update
+    sd a1, 0(t2)                    ; ExtraRegs(page - 11) = v & 31
+m2_apply_prg:
+    la t2, global_mapprgreg
+    andi a1, a1, 15
+    b m2_apply_update
+    sd a1, 0(t2)                    ; MapPrgReg = v & 15
+m2_apply_mirror:
+    andi a0, a1, 1
+    jal mappermirror                ; MapperMirror((v & 1) ! 1): 0 vertical -> 1, 1 horizontal -> 0
+    xori a0, a0, 1
+m2_apply_update:
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    j m2_update                     ; every mapping from the state: a tail jump, it returns to m2_apply's caller
+    nop
+m2_apply_done:
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 16
+
+; ---- m2_update: every mapping from the state, for a register write (above) and the power-on (modules/mmc2_cold.n64).
+; In: nothing. Clobbers t0-t3, a0-a3 and what the helpers may. FRAME (16 B): 0 ra
+; THE PLAIN TWIN (the reference's ExtraMapperUpdate case 9; n = the ROM's 8 KB banks):
+;   MapperPrg(0, MapPrgReg & 15) : For i = 1 To 3 : MapperPrg(i, n - 4 + i) : Next
+;   For i = 0 To 3 : MapperChr(i, ExtraRegs(ExtraLatch0) * 4 + i) : MapperChr(i + 4, ExtraRegs(2 + ExtraLatch1) * 4 + i) : Next
+m2_update:
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    la t0, global_mapprgreg
+    ld a1, 0(t0)
+    andi a1, a1, 15
+    jal mapperprg                   ; MapperPrg(0, MapPrgReg & 15)
+    move a0, zero
+    la t0, global_mapprgbytes
+    ld a1, 0(t0)
+    dsrl a1, a1, 13
+    daddiu a1, a1, -3               ; n - 3: the bank of slot 1
+    addiu a0, zero, 1
+    jal m2_prg_slots                ; slots 1-3: banks n - 3 .. n - 1
+    addiu a2, zero, 4
+    la t0, global_extralatch0
+    ld t1, 0(t0)
+    la t2, global_extraregs
+    sll t1, t1, 3
+    daddu t1, t2, t1
+    ld a1, 0(t1)                    ; ExtraRegs(ExtraLatch0)
+    sll a1, a1, 2                   ; x 4: the 4 KB bank's first 1 KB bank
+    move a0, zero
+    jal m2_chr_slots                ; slots 0-3
+    addiu a2, zero, 4
+    la t0, global_extralatch1
+    ld t1, 0(t0)
+    la t2, global_extraregs
+    sll t1, t1, 3
+    daddu t1, t2, t1
+    ld a1, 16(t1)                   ; ExtraRegs(2 + ExtraLatch1)
+    sll a1, a1, 2
+    addiu a0, zero, 4
+    jal m2_chr_slots                ; slots 4-7
+    addiu a2, zero, 8
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 16
+
+; ---- the publication loops (the boards' bd_chr_slots, generalised to both helpers) ----
+; m2_prg_slots: PRG slots a0 .. a2 - 1 get the 8 KB banks a1 + (slot - a0). FRAME (32 B): 0 ra | 8 slot | 16 bank - slot | 24 end
+; THE PLAIN TWIN: For s = a0 To a2 - 1 : MapperPrg(s, a1 + s - a0) : Next
+m2_prg_slots:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    subu a1, a1, a0                 ; bank - slot: the same for every slot of the run
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    sd a2, 24(sp)
+m2_prg_slot:
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    jal mapperprg                   ; MapperPrg(slot, slot + (bank - slot))
+    addu a1, a1, a0
+    ld a0, 8(sp)
+    ld a2, 24(sp)
+    daddiu a0, a0, 1
+    slt t0, a0, a2
+    bnez t0, m2_prg_slot
+    sd a0, 8(sp)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 32
+; m2_chr_slots: CHR slots a0 .. a2 - 1 get the 1 KB banks a1 + (slot - a0) (MapperChr masks by the CHR size and
+; changes only what differs). The same frame.
+; THE PLAIN TWIN: For s = a0 To a2 - 1 : MapperChr(s, a1 + s - a0) : Next
+m2_chr_slots:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    subu a1, a1, a0
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    sd a2, 24(sp)
+m2_chr_slot:
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    jal mapperchr                   ; MapperChr(slot, slot + (bank - slot))
+    addu a1, a1, a0
+    ld a0, 8(sp)
+    ld a2, 24(sp)
+    daddiu a0, a0, 1
+    slt t0, a0, a2
+    bnez t0, m2_chr_slot
+    sd a0, 8(sp)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM

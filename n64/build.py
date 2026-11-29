@@ -201,7 +201,9 @@ MODULES = {4: "mmc3", 1: "mmc1",
            # step 6: Sunsoft-4 (After Burner: a simple board with the name-table ROM, modules/board.n64), Sunsoft FME-7
            # (Batman - Return of the Joker: a CPU-cycle IRQ board, modules/cycirq.n64), the NES-EVENT board (Nintendo
            # World Championships 1990: an MMC1 with the lock-out and the counter, modules/nwc.n64)
-           68: "board", 69: "cycirq", 105: "nwc"}
+           68: "board", 69: "cycirq", 105: "nwc",
+           # step 7: the MMC2 (Punch-Out!!, Mike Tyson's Punch-Out!!: modules/mmc2.n64; the latch rule is 8m's)
+           9: "mmc2"}
 # THE UNIT BUILD: the runtime cartridge whose CPU runs the hot unit is built once for every mapper. Nothing of it is
 # staged for the cartridge's mapper: #GAME_MAPPER is UNIT_MAPPER ("chosen at load") and the sources' unit branches
 # test #NES_UNIT; the mapper's own code is its module, installed into the two slots at load (modules/install.n64).
