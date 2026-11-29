@@ -203,11 +203,10 @@ MODULES = {4: "mmc3", 1: "mmc1",
            # World Championships 1990: an MMC1 with the lock-out and the counter, modules/nwc.n64)
            68: "board", 69: "cycirq", 105: "nwc",
            # step 7: the MMC2 (Punch-Out!!, Mike Tyson's Punch-Out!!: modules/mmc2.n64; the latch rule is 8m's)
-           9: "mmc2"}
-# step 8: the MMC5 (Castlevania III, Laser Invasion, the Koei boards: modules/mmc5.n64 + mmc5_cold.n64; design note
-# 8n). NOT IN THE STORE YET: the module measures ~2,950 B hot + ~2,000 B cold against the slots' 2,896 + 1,536 (its
-# register file, the detector and the name-table pages: 8n has the figures); whether the cold slot grows is the
-# coordinator's call. With the cold slot at 2,560 B or more: add  5: "mmc5"  above (the slot includes are in place).
+           9: "mmc2",
+           # step 8: the MMC5 (Castlevania III, Laser Invasion, the Koei boards: modules/mmc5.n64 + mmc5_cold.n64; design
+           # note 8n; its cold part is why the cold slot is 2,560 bytes)
+           5: "mmc5"}
 # THE UNIT BUILD: the runtime cartridge whose CPU runs the hot unit is built once for every mapper. Nothing of it is
 # staged for the cartridge's mapper: #GAME_MAPPER is UNIT_MAPPER ("chosen at load") and the sources' unit branches
 # test #NES_UNIT; the mapper's own code is its module, installed into the two slots at load (modules/install.n64).
