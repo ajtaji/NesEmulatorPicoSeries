@@ -10,30 +10,6 @@ CompilerEndIf
 Global NesAudioBlockCount.i, NesOscPending.i
 Global Dim NesSpanCycles.u(#NES_APU_BLOCK)
 Global Dim NesSpanDmc.a(#NES_APU_BLOCK)
-CompilerIf #GAME_MAPPER=5
-  ; THE MMC5 SOUND'S ORACLE (mapper modules 8p): the reference core for mapper 5 runs the reference's model
-  ; (anvil/mapper5_audio.pi4) - M5AudioAdvance over every step of ApuAdvance (apuschedule.n64), its mix at every sample
-  ; (NesM5MixSample: M5AudioMix's arithmetic, the DC blocker's pole staged for the rate as the 2A03's) - and adds the
-  ; sample's y to the 2A03 sample when the block is mixed (apumix.n64), clamped, as M5AudioMix adds it to Pcm. The
-  ; module build's pass C / twin are judged against this core's WAV.
-  Global Dim NesSpanM5.l(#NES_APU_BLOCK)
-  Procedure NesM5MixSample()
-    Protected x.i, y.i
-    x=0
-    If M5SampleCycles>0
-      x=-((M5PulseArea(0)+M5PulseArea(1))*380+M5PcmArea*64)/M5SampleCycles
-    EndIf
-    M5PulseArea(0)=0 : M5PulseArea(1)=0 : M5PcmArea=0 : M5SampleCycles=0
-    CompilerIf #NES_AUDIO_RATE=20000
-      y=M5AudioLastY*65210
-    CompilerElse
-      y=M5AudioLastY*65400
-    CompilerEndIf
-    If y<0 : y=y+65535 : EndIf
-    y=x-M5AudioLastX+(y>>16) : M5AudioLastX=x : M5AudioLastY=y
-    NesSpanM5(NesAudioBlockCount)=y
-  EndProcedure
-CompilerEndIf
 XIncludeFile "apumix.n64"
 
 ProcedureNaked NesOscillatorFlush()

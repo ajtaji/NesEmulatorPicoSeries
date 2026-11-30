@@ -90,6 +90,13 @@ def stage_audio(name: str, source: str, mapper: int, audio_rate: int = 48000, sp
         source = replace(source, "      timer=NesHostUs()\n      PpuAdvance(dt)\n"
                          "      WorkerPpuUs=WorkerPpuUs+NesHostUs()-timer\n", "      PpuAdvance(dt)\n")
         return replace(source, "  QResult=0\n  If command=1", "  QResult=0\n  If command=0 : ProcedureReturn : EndIf\n  If command=1")
+    if name == "mapper5_audio" and audio_rate == 20000:
+        # the MMC5's own DC blocker (M5AudioMix) at the 20 kHz pole, as the 2A03's below: (65400/65536)^(48000/20000)
+        # rounds to 65210. Unstaged, the reference core for mapper 5 - which keeps anvil's ApuAdvance and its
+        # ApuMixSample adapter, M5AudioMix included (an immediate mixer) - filtered the MMC5 at the 48 kHz pole while the
+        # 2A03 used 65210: its MMC5 part decayed 11 a sample slower at y ~ -3,800 than the RSP's pass C and the CPU twin
+        # (mapper modules 8p, the MMC5 sound cart's WAV check)
+        return replace(source, "y=M5AudioLastY*65400", "y=M5AudioLastY*65210")
     if name == "apu":
         if split:
             return stage_apu_split(source)
