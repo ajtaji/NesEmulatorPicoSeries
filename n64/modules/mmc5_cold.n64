@@ -177,6 +177,7 @@ m5_clear:
 ;   If addr < $5016 : ProcedureReturn : EndIf                       (the sound registers: ignored)
 ;   If addr >= $5C00 : m5_exram_write(addr, v) : ElseIf addr in $5113..$5117 : M5Prg(addr - $5113) = v : m5_prg_update()
 ;   ElseIf addr in $5120..$512B : M5Chr(i) = ((v | M5ChrHigh << 8) << (3 - M5ChrMode)) & 1023 : M5LastSet = Bool(i >= 8) : m5_chr_update()
+;   ElseIf addr >> 8 <> $51 And addr >> 8 <> $52 : (no register: nothing)
 ;   Else : Select addr : $5100 mode (prg) : $5101 chrmode (chr) : $5102 / $5103 protect : $5104 exmode (nt) : $5105 (nt)
 ;     : $5106 / $5107 (nt) : $5130 chrhigh : $5203 target (gate) : $5204 enable (irq, gate) : $5205 / $5206 mul : EndSelect
 m5_apply:
@@ -192,10 +193,15 @@ m5_apply:
     addiu t3, a0, -0x5120
     sltiu t1, t3, 12
     bnez t1, m5_ap_chr              ; $5120-$512B (t3 the register)
-    andi t1, a0, 0x200              ; bit 9: $52xx ($51xx has bit 8 set, bit 9 clear)
-    la t2, global_m5lastread        ; the base
-    bnez t1, m5_ap_52
-    andi t0, a0, 0xFF
+    srl t1, a0, 8                   ; the page: $52 the IRQ / multiplier block, $51 the mode / bank block; any other page
+    xori t1, t1, 0x52               ; below $5C00 ($5016-$50FF, $5300-$5BFF) holds no register - nothing, as the
+    la t2, global_m5lastread        ; reference's M5Write. (Before this, bit 9 alone picked $52xx and every other address
+    beqz t1, m5_ap_52               ; fell to the $51xx block by its low byte: Just Breed's NMI writes $5800 each frame,
+    andi t0, a0, 0xFF               ; (delay slot) which became $5100 - PRG mode 1 - and its code ran in the wrong bank.)
+    srl t1, a0, 8
+    xori t1, t1, 0x51
+    bnez t1, m5_ap_done
+    nop
     ; $51xx: 0 the PRG mode, 1 the CHR mode, 2 / 3 the protect, 4 the ExRAM mode, 5 the tables, 6 / 7 the fill, $30 the
     ; CHR high bits
     beqz t0, m5_ap_prgmode
