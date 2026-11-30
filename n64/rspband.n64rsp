@@ -3127,9 +3127,35 @@ nbr_step:
         nop
       EndASM
     Case #NES_RSP_SYNJOB                   ; a synthesis job (the priority ring): its events, its DMC levels, its samples
-      If RspqSegment(#NES_RSP_SEG_SYNA) : NesRspSynEvents() : EndIf
-      If RspqSegment(#NES_RSP_SEG_SYNC) : NesRspSynDmc() : EndIf
-      If RspqSegment(#NES_RSP_SEG_SYNB) : NesRspSynSamples() : EndIf
+      ; THE PASSES (rspsyn.n64rsp), in assembly since mapper modules 8p: WHAT - each pass's code segment into IMEM, then
+      ; the pass: A (3), the DMC (5), B (4) and, while the state's word 252 is not 0 (an MMC5 cartridge with its sound on:
+      ; its state's address), pass C (10). HOW - rspqsegment (a0 the segment, set in the jal's delay slot) and the call,
+      ; as the band job's step loop above calls them; word 252 is read from the scratch, where pass B left the state.
+      ; WHY ASSEMBLY - the three compiled "If RspqSegment(n) : Pass() : EndIf" lines filled the resident code to its last
+      ; 16 bytes, and the fourth pass's needs more; written so, the four take less room than the three did. The
+      ; compiled If tested RspqSegment's result, which is always true for a segment of this program: no test is lost.
+      ASM
+        jal rspqsegment
+        addiu a0, zero, 3                    ; (delay slot) #NES_RSP_SEG_SYNA
+        jal nesrspsynevents
+        nop
+        jal rspqsegment
+        addiu a0, zero, 5                    ; (delay slot) #NES_RSP_SEG_SYNC
+        jal nesrspsyndmc
+        nop
+        jal rspqsegment
+        addiu a0, zero, 4                    ; (delay slot) #NES_RSP_SEG_SYNB
+        jal nesrspsynsamples
+        nop
+        lw t0, global_rspq_scratch+252(zero) ; the MMC5's sound state (mapper modules 8p), 0: none
+        beq t0, zero, nbr_syn_done
+        nop
+        jal rspqsegment
+        addiu a0, zero, 10                   ; (delay slot) #NES_RSP_SEG_SYNM5
+        jal nesrspsynm5
+        nop
+nbr_syn_done:
+      EndASM
   EndSelect
 EndProcedure
 

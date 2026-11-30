@@ -9,6 +9,12 @@ XIncludeFile "cores.pmi"
 #NES_LIB_ROWS=8
 Global NesLibCount.i, NesLibDir.i, NesLibCursor.i, NesLibFirst.i, NesLibSettings.i, NesLibShowTags.i=1, NesLibSaveDir.i
 Global NesLibLaunch.i, NesLibError.s, NesLibAlphabet.i, NesLibLetterIndex.i
+; EXPANSION AUDIO (mapper modules 8p): a cartridge's own sound channels (the MMC5's today) mixed in - ON by default (the
+; Famicom games are its only users); a USA front-loading NES mixes no cartridge audio, so the SETTINGS page offers OFF.
+; Held here like the tags setting, NOT saved to the SD (the owner decides whether it persists). NesLibPrepare hands it to
+; the runtime as one word at PI $107FFFF0, just below the game: bit 0 = OFF (0, every bench cart's, means ON); the MMC5
+; module's power-on reads it (unit/apu_cold.n64, u_m5sndinit).
+Global NesLibExpAudio.i=1
 #NES_LIB_CHR_IMAGE=262144         ; the runtime's CHR arenas in its image (build.py UNIT_CHR_BANKS x 8 KB); more needs the Expansion Pak
 Global Dim NesLibLetterFirst.i[27]
 Global Dim NesLibNames.s[#NES_LIB_LIMIT]
@@ -152,6 +158,12 @@ Procedure.i NesLibPrepare(item.i)
       ProcedureReturn 0
     EndIf
   EndIf
+  ; the expansion-audio setting for the runtime (above): one word below the game image, bit 0 = OFF
+  PokeL(table,Bool(NesLibExpAudio=0)) : PokeL(table+4,0) : PokeL(table+8,0) : PokeL(table+12,0)
+  LpmCacheWritebackData(table,16)
+  ticket=LpmPiWrite(table,#NES_LIB_GAME_PI-16,16)
+  If ticket<=0 : NesLibError="Settings could not be written." : ProcedureReturn 0 : EndIf
+  LpmPiWait(ticket)
   stage=NesScIoRead(core+$1C)
   If NesScIoRead(core)<>$80371240 Or stage<4096 Or stage>$100000
     NesLibError="Emulator component is invalid."
@@ -247,7 +259,11 @@ Procedure NesLibDraw()
     If NesLibShowTags : label="SHOW REGION AND REVISION TAGS" : EndIf
     NesLibText(fb,24,76,"GAME TITLES",muted,1)
     NesLibText(fb,24,93,label,aqua,1)
-    NesLibText(fb,24,124,"A  TOGGLE TAGS     B  BACK",white,1)
+    label="EXPANSION AUDIO OFF"
+    If NesLibExpAudio : label="EXPANSION AUDIO ON" : EndIf
+    NesLibText(fb,24,110,"CARTRIDGE SOUND",muted,1)
+    NesLibText(fb,24,127,label,aqua,1)
+    NesLibText(fb,24,158,"A  TAGS     Z  EXPANSION AUDIO     B  BACK",white,1)
   Else
     For row=0 To #NES_LIB_ROWS-1
       i=NesLibFirst+row
@@ -307,6 +323,8 @@ Procedure NesLibMain()
         NesLibSettings=0 : refresh=1
       Case Bool(NesLibSettings<>0 And mounted<>0 And (change & #LPM_PAD_A))
         NesLibShowTags ! 1 : refresh=1
+      Case Bool(NesLibSettings<>0 And (change & #LPM_PAD_Z))
+        NesLibExpAudio ! 1 : refresh=1
       Case Bool(NesLibSettings=0 And mounted=0 And (change & #LPM_PAD_B))
         mounted=NesLibMount() : refresh=1
       Case Bool(NesLibSettings=0 And NesLibCount>0)

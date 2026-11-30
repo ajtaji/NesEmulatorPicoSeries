@@ -38,8 +38,20 @@ nes_apu_subspan_step:
     sd t2, global_dmctimer-global_apusampleleft(t0)
     sd t3, global_apuframeclock-global_apusampleleft(t0)
     ; With no sample, DMC edge, or frame event, neither published value changed.
+  EndASM
+  CompilerIf #GAME_MAPPER=5
+    ASM
+    sd t1, 0(t0)
+    j m5audioadvance                ; the MMC5 sound's oracle (apublock.n64): its model over the interval (a0 = dt), a tail call
+    nop
+    EndASM
+  CompilerElse
+    ASM
     jr ra
     sd t1, 0(t0)
+    EndASM
+  CompilerEndIf
+  ASM
 nes_apu_full:
     daddiu sp, sp, -80
     sd ra, 0(sp)
@@ -95,6 +107,14 @@ nes_apu_frame_bound:
     nop
     daddu s1, t2, zero
 nes_apu_tick_segment:
+  EndASM
+  CompilerIf #GAME_MAPPER=5
+    ASM
+    jal m5audioadvance              ; the MMC5 sound's oracle: its model over the segment first, as anvil/apu.pi4 does
+    daddu a0, s1, zero
+    EndASM
+  CompilerEndIf
+  ASM
     jal aputick
     daddu a0, s1, zero
     ld t0, 0(s4)
@@ -164,6 +184,14 @@ nes_apu_check_sample:
     sd t0, 0(s3)
     ; Append the same oscillator span and DAC level without entering the
     ; mixer until the block fills.
+  EndASM
+  CompilerIf #GAME_MAPPER=5
+    ASM
+    jal nesm5mixsample              ; the MMC5 sound's oracle: this sample's y (apublock.n64)
+    nop
+    EndASM
+  CompilerEndIf
+  ASM
     ld t0, global_nesaudioblockcount-global_apusampleleft(s3)
     ld t1, global_nesoscpending-global_apusampleleft(s3)
     ld t2, global_dmclevel-global_apusampleleft(s3)

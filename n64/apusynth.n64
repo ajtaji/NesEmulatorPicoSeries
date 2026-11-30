@@ -104,6 +104,14 @@ Procedure NesSynInit(now.i)
   PokeI(s+#NES_S_FRAC,ApuSampleFrac) : PokeI(s+#NES_S_DONE,ApuProduced)
   NesApuSampleAt=now+ApuSampleLeft
   NesApuLogHead=0 : NesApuLogTail=0 : NesApuDmcHead=0 : NesApuDmcTail=0
+  If CartMapper=5 And PeekI(NesUnitBase+#NES_U_EXG+128)
+    ; THE MMC5's SOUND, the twin's start (mapper modules 8p): the reference's state (M5AudioInit: its frame clock from
+    ; now), the twin's own sample cadence - the same samples as the 2A03's - and its place in the sound log
+    M5AudioInit()
+    s=NesUnitBase+#NES_U_EXG
+    PokeI(s+160,now+ApuSampleLeft) : PokeI(s+168,ApuSampleFrac) : PokeI(s+176,ApuProduced)
+    PokeI(s+184,now) : PokeI(s+192,0)
+  EndIf
   CompilerIf #NES_RSP_SYN
     NesSynRspInit(now)                  ; the RSP's copy of the same state (rspsyn.n64)
   CompilerEndIf
@@ -216,6 +224,73 @@ ProcedureNaked NesSynRenderTime(t.i)
   EndASM
 EndProcedure
 CompilerEndIf
+
+; ======================================================================
+; THE MMC5's SOUND, THE CPU TWIN (mapper modules 8p): the two pulses and the PCM added to the samples the driver has
+; just made (Pcm), by THE REFERENCE'S OWN MODEL - anvil/mapper5_audio.pi4's M5AudioAdvance and its state (the M5*
+; globals, which no module code touches), M5SoundWrite for $5000-$5007 / $5015, $5010 / $5011 as M5SoundWrite does
+; them less its IRQ call (the module keeps the IRQ; only READ mode sets the PCM's, refused) - and its mix (M5AudioMix's
+; arithmetic with the 20 kHz pole 65,210, as the 2A03's filter is staged). The writes come from the MMC5's sound log
+; (unit/apu_cold.n64, u_m5sndwrite) with their cycles; for each sample at cycle S the writes before S are applied at
+; their cycles (the model advanced to each first), then the model is advanced to S and mixed: a write at S comes after
+; the sample, as the timing orders them. The twin's own cadence (St +160 / +168 / +176) gives the same samples as the
+; driver's. The RSP's pass C (rspsyn.n64rsp, NesRspSynM5) does the same in assembly; --syn-check compares them.
+; ======================================================================
+Procedure.i NesM5Cycle(low.i, near.i)
+  ; the full cycle of a log entry's low 32 bits, the one nearest near
+  Protected d.i = (low - near) & $FFFFFFFF
+  If d & $80000000 : d - $100000000 : EndIf
+  ProcedureReturn near + d
+EndProcedure
+
+Procedure NesM5Twin()
+  Protected st.i, ring.i, head.i, tail.i, n.i, i.i, s.i, pos.i, e.i, w.i, r.i, v.i, x.i, y.i, frac.i
+  If CartMapper<>5 : ProcedureReturn : EndIf
+  st=NesUnitBase+#NES_U_EXG
+  If PeekI(st+128)=0 : ProcedureReturn : EndIf
+  ring=(PeekI(st+136) & $1FFFFFFF) | $A0000000
+  head=PeekI(st+144)
+  n=PeekI(@NesSynState(0)+#NES_S_DONE)
+  s=PeekI(st+160) : frac=PeekI(st+168) : i=PeekI(st+176) : pos=PeekI(st+184) : tail=PeekI(st+192)
+  While i<n
+    While tail<head
+      e=ring+(tail & 127)*8
+      w=NesM5Cycle(PeekL(e),pos)
+      If w>=s : Break : EndIf
+      M5AudioAdvance(w-pos) : pos=w
+      r=PeekA(e+6) : v=PeekA(e+7)
+      If r<8 Or r=21
+        M5SoundWrite($5000+r,v)
+      ElseIf r=16
+        M5PcmMode=v & 1 : M5PcmEnable=Bool(v & 128)
+        If M5PcmEnable=0 : M5PcmPending=0 : EndIf
+      ElseIf r=17
+        If M5PcmMode=0 And v<>0 : M5PcmValue=v : EndIf
+      EndIf
+      tail+1
+    Wend
+    M5AudioAdvance(s-pos) : pos=s
+    x=0
+    If M5SampleCycles>0
+      x=-((M5PulseArea(0)+M5PulseArea(1))*380+M5PcmArea*64)/M5SampleCycles
+    EndIf
+    M5PulseArea(0)=0 : M5PulseArea(1)=0 : M5PcmArea=0 : M5SampleCycles=0
+    CompilerIf #NES_AUDIO_RATE=20000
+      y=M5AudioLastY*65210
+    CompilerElse
+      y=M5AudioLastY*65400
+    CompilerEndIf
+    If y<0 : y=y+65535 : EndIf
+    y=x-M5AudioLastX+(y>>16) : M5AudioLastX=x : M5AudioLastY=y
+    v=Pcm(i & 4095)+y
+    If v>32767 : v=32767 : ElseIf v<-32768 : v=-32768 : EndIf
+    Pcm(i & 4095)=v
+    frac+ApuFracStep : s+ApuSampleBase
+    If frac>=ApuFracDen : frac-ApuFracDen : s+1 : EndIf
+    i+1
+  Wend
+  PokeI(st+160,s) : PokeI(st+168,frac) : PokeI(st+176,i) : PokeI(st+184,pos) : PokeI(st+192,tail)
+EndProcedure
 
 ProcedureNaked NesSynRender()
   ASM
@@ -376,8 +451,8 @@ syn_exit:
     ld s6, 48(sp)
     ld s7, 56(sp)
     ld s2, 64(sp)
-    jr ra
-    daddiu sp, sp, 144
+    j nesm5twin                     ; the MMC5's sound over the samples just made (8p; nothing for any other cartridge),
+    daddiu sp, sp, 144              ; (delay slot) a tail call: it returns to the driver's caller
 
 ; ---- apply one log entry (s3; s0 the state). Called from the driver (its ra saved here).
 syn_apply:

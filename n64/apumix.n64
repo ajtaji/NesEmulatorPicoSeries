@@ -144,6 +144,33 @@ nes_mix_store:
     sll t2, t2, 1
     addu t2, s6, t2
     sh t0, 0(t2)
+  EndASM
+  CompilerIf #GAME_MAPPER=5
+    ASM
+    ; the MMC5 sound's oracle (apublock.n64): the sample's y added, clamped (the base filter's state keeps the 2A03's)
+    la t3, global_nesspandmc
+    dsubu t3, s1, t3
+    sll t3, t3, 2
+    la t1, global_nesspanm5
+    daddu t3, t3, t1
+    lw t1, 0(t3)
+    daddu t1, t1, t0
+    addiu t3, zero, 32767
+    slt t3, t3, t1
+    beqz t3, nes_mix_m5_lo
+    nop
+    addiu t1, zero, 32767
+nes_mix_m5_lo:
+    addiu t3, zero, -32768
+    slt t3, t1, t3
+    beqz t3, nes_mix_m5_st
+    nop
+    addiu t1, zero, -32768
+nes_mix_m5_st:
+    sh t1, 0(t2)
+    EndASM
+  CompilerEndIf
+  ASM
     daddiu s7, s7, 1
   EndASM
   CompilerIf #VERIFY_FRAME>0

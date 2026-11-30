@@ -36,7 +36,7 @@ Global NesSynClkSeen.i                  ; (NesSynJobs, NesSynRooms, NesSynClocks
 ; Once, from NesSynInit (the twin's state set, HostBegin's ring placed): the RSP's state from the APU's power-on state
 ; (as NesSynInit reads it, in 32-bit words), the fixed addresses and the cadence, the tables.
 Procedure NesSynRspInit(now.i)
-  Protected base.i, k.i, i.i
+  Protected base.i, k.i, i.i, m5.i
   base = (@NesSynRspSpace(0) + 15) & ~15
   If (@NesApuLog(0) & 7) Or (@NesApuDmcLog(0) & 7) Or (HostAiBase & 7) Or HostAiBase = 0
     LpmDebugPrint("NES SYN REFUSED: a log or the AI ring not 8-byte aligned for the RSP's DMA") : WorkerError = 26
@@ -71,6 +71,18 @@ Procedure NesSynRspInit(now.i)
   Next
   For i = 0 To 202 : PokeW(k + #NES_SYN_TABLES + 128 + i * 2, TndMix(i)) : Next
   For i = 0 To 157 : PokeW(k + #NES_SYN_TABLES + 536 + i * 2, PeekU(?NesTndTriMeanData + i * 2)) : Next
+  ; THE MMC5's SOUND (mapper modules 8p): its RSP state's sample cadence - the same samples as passes A and B - and its
+  ; address in the state's word 252, which runs pass C (rspsyn.n64rsp, NesRspSynM5) while it is not 0
+  CompilerIf #NES_UNIT
+  If CartMapper = 5
+    m5 = PeekI(NesUnitBase + #NES_U_EXG + 128)
+    If m5
+      m5 = (m5 & $1FFFFFFF) | $A0000000
+      PokeL(m5 + 96, now + ApuSampleLeft) : PokeL(m5 + 100, ApuSampleFrac) : PokeL(m5 + 104, ApuProduced)
+      PokeL(k + 252, m5 & $1FFFFFFF)
+    EndIf
+  EndIf
+  CompilerEndIf
   NesSynRspK1 = k : NesSynRspPhys = base & $1FFFFFFF
   NesSynDone = ApuProduced : NesSynSent = 0 : NesSynOut = 0 : NesSynWbMain = 0 : NesSynWbDmc = 0
   NesApuLastAt = now + ApuSampleLeft - ApuSampleBase   ; (read only once a sample is counted, which sets it)

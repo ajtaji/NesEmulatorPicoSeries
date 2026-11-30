@@ -380,6 +380,11 @@ Procedure HostDrainCapture()
       LpmDebugPrint("NES SYN CHECK blocks " + Str(NesSynBlocks) + " samples " + Str(NesSynChecked) + " differing " + Str(Bool(WorkerError = 26)))
     CompilerEndIf
   CompilerEndIf
+  CompilerIf #NES_UNIT
+    If CartMapper = 5                   ; the MMC5's sound (mapper modules 8p): its log, and PCM READ mode refused by name
+      LpmDebugPrint("NES M5 SOUND " + Str(Bool(PeekI(NesUnitBase + #NES_U_EXG + 72) = 0)) + " WRITES " + Str(PeekI(NesUnitBase + #NES_U_EXG + 144)) + " PCM READ MODE REFUSED " + Str(PeekI(NesUnitBase + #NES_U_EXG + 152)))
+    EndIf
+  CompilerEndIf
 EndProcedure
 CompilerEndIf
 

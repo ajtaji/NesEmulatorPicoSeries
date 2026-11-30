@@ -434,6 +434,337 @@ mmc3_cpu_apu_dmc_set:
     b mmc3_cpu_apu_ready
     sd t0, global_nesmmc3apulimit-global_nesmmc3apuclock(a1)
 
+; ======================================================================
+; THE MMC5's SOUND, ITS CPU SIDE (mapper modules 8p): the shared routines the MMC5 module calls (its slots have no room
+; for them). The model is the reference's (anvil/mapper5_audio.pi4); the samples are made by the synthesis - the RSP's
+; pass C (rspsyn.n64rsp, NesRspSynM5) or the CPU twin's (apusynth.n64, NesM5Twin) - from a log of their own.
+; THE STATE (St = NesUnitData + #NES_U_EXG: the MMC5's module-data copy, which its code does not read; 0-71 are the
+; ExGraphics copies' state, rspband.n64):
+;   +72 the switch: 1 = expansion audio OFF (the SD menu's SETTINGS page; the word at PI $107FFFF0, bit 0 - 0, every
+;       bench cart's, means ON)   +80 / +88 the two length counters as the guest can read them ($5015)
+;   +96 the MMC5 frame clock's next cycle (every 7,457 CPU cycles from the power-on, never reset)
+;   +104 / +112 $5000 / $5004 as written (bit 5: the length halted)   +120 $5015's enables (bits 0-1)
+;   +128 the RSP's MMC5 state (KSEG0, 160 B; 0: off)   +136 the log's ring (KSEG0, 128 entries of 8 bytes)
+;   +144 the log's head (entries written)   +152 the $5010 writes refused for PCM READ mode (counted)
+;   +160 .. +199 the CPU twin's cadence and log position (apusynth.n64)
+; THE LOG: entry = +0 the write's APU cycle (low 32 bits), +4 register << 8 | value (register 0-21, $5000 + n); the
+; head published (uncached) at the RSP state's home + 160 after every entry; the consumers' tails: the RSP's state +108,
+; the twin's St +192.
+; ======================================================================
+
+; ---- u_m5sndinit: the MMC5's power-on (modules/mmc5_cold.n64 m5_cold_init calls it): the switch read, the CPU model
+; cleared, and - with the sound on - the homes in the cartridge arena: the RSP's state (160 B: zeros, the two timers 2,
+; the frame clock's first cycle, the log's address, the cycle integrated to, the LengthTable at +128; the sample
+; cadence is set by the synthesis's start, rspsyn.n64 NesSynRspInit), the log's head word (8 B), the ring (1 KB).
+; THE PLAIN TWIN: St(72) = PeekL($B07FFFF0) & 1 : St(80..152) = 0 : If St(72) = 0 : homes from NesCartFree (above) :
+;   St(96) = NesMmc3ApuClock + 7457 : the RSP state's words : EndIf. A leaf: CLOBBERS t0-t3, a0-a3.
+u_m5sndinit:
+    la t0, global_nesunitbase
+    ld t0, 0(t0)
+    daddiu t0, t0, #NES_U_EXG       ; St
+    lui t1, 0xB080
+    lw t1, -16(t1)                  ; the menu's word, PI $107FFFF0 (uncached)
+    andi t1, t1, 1
+    sd t1, 72(t0)
+    sd zero, 80(t0)
+    sd zero, 88(t0)
+    sd zero, 96(t0)
+    sd zero, 104(t0)
+    sd zero, 112(t0)
+    sd zero, 120(t0)
+    sd zero, 128(t0)
+    sd zero, 136(t0)
+    sd zero, 144(t0)
+    bnez t1, m5i_ret                ; expansion audio off: no homes, nothing logged
+    sd zero, 152(t0)                ; (delay slot)
+    la t2, global_nesmmc3apuclock
+    ld t2, 0(t2)                    ; now (the power-on)
+    daddiu t3, t2, 7457
+    sd t3, 96(t0)                   ; the frame clock's first cycle
+    la t1, global_nescartfree
+    ld a0, 0(t1)
+    daddiu a0, a0, 15
+    dsrl a0, a0, 4
+    dsll a0, a0, 4                  ; the RSP state's home, 16-aligned
+    daddiu a1, a0, 1192             ; + 160 (the state) + 8 (the head) + 1,024 (the ring)
+    sd a1, 0(t1)
+    sd a0, 128(t0)
+    daddiu a1, a0, 168
+    sd a1, 136(t0)                  ; the ring
+    lui a2, 0x1FFF
+    ori a2, a2, 0xFFFF
+    and a3, a0, a2
+    lui a1, 0xA000
+    or a3, a3, a1                   ; the RSP state, KSEG1
+    daddiu a1, a3, 168              ; to the ring's start: the state and the head word zeroed
+m5i_z:
+    sw zero, 0(a3)
+    daddiu a3, a3, 4
+    bne a3, a1, m5i_z
+    nop
+    daddiu a3, a3, -168             ; the state again
+    addiu a1, zero, 2
+    sw a1, 24(a3)                   ; the timers: 2 (M5AudioInit's)
+    sw a1, 28(a3)
+    sw t3, 84(a3)                   ; the frame clock's first cycle
+    daddiu a1, a0, 168
+    and a1, a1, a2
+    sw a1, 112(a3)                  ; the ring, physical
+    sw t2, 120(a3)                  ; the cycle the MMC5 is integrated to: the power-on
+    la a1, global_lengthtable       ; the LengthTable (32 bytes) at +128
+    move a2, zero
+m5i_lt:
+    daddu t1, a1, a2
+    lbu t1, 0(t1)
+    daddu a0, a3, a2
+    sb t1, 128(a0)
+    addiu a2, a2, 1
+    sltiu t1, a2, 32
+    bnez t1, m5i_lt
+    nop
+m5i_ret:
+    jr ra
+    nop
+
+; ---- m5s_adv: the CPU model's length counters brought to cycle a2 (a3 = St): k = the frame clocks at cycles <= a2
+; since the last (every 7,457 from the power-on), each length not halted ($5000 / $5004 bit 5) less k, down to 0 - the
+; reference's clock in closed form (the halt bit changes only at a write, which brings the model to its cycle first).
+; A leaf: CLOBBERS t0-t3.
+m5s_adv:
+    ld t0, 96(a3)                   ; the next clock
+    dsubu t1, a2, t0
+    bltz t1, m5a_ret                ; not yet
+    addiu t2, zero, 7457            ; (delay slot)
+    divu t1, t2
+    mflo t1
+    addiu t1, t1, 1                 ; k
+    multu t1, t2
+    mflo t3
+    daddu t0, t0, t3
+    sd t0, 96(a3)                   ; the clock after them
+    ld t2, 104(a3)
+    andi t2, t2, 32
+    bnez t2, m5a_c1                 ; pulse 0 halted
+    ld t3, 80(a3)                   ; (delay slot)
+    dsubu t3, t3, t1
+    bgez t3, m5a_s0
+    nop
+    move t3, zero
+m5a_s0:
+    sd t3, 80(a3)
+m5a_c1:
+    ld t2, 112(a3)
+    andi t2, t2, 32
+    bnez t2, m5a_ret                ; pulse 1 halted
+    ld t3, 88(a3)                   ; (delay slot)
+    dsubu t3, t3, t1
+    bgez t3, m5a_s1
+    nop
+    move t3, zero
+m5a_s1:
+    sd t3, 88(a3)
+m5a_ret:
+    jr ra
+    nop
+
+; ---- u_m5sndread: a $5015 read (the module's m5_c_read: a0 = the read's stamp). v0 = the lengths > 0 (bits 0-1) at
+; the stamp (0 with the sound off: nothing was ever loaded). CLOBBERS t0-t3, a2, a3.
+u_m5sndread:
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    la t0, global_nesunitbase
+    ld a3, 0(t0)
+    daddiu a3, a3, #NES_U_EXG
+    jal m5s_adv
+    move a2, a0                     ; (delay slot)
+    ld t0, 80(a3)
+    ld t1, 88(a3)
+    sltu t0, zero, t0
+    sltu t1, zero, t1
+    sll t1, t1, 1
+    or v0, t0, t1
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 16
+
+; ---- u_m5sndwrite: an MMC5 sound write (the module's write_sync: a0 the address, a1 the value, a2 the stamp). With
+; the sound on: the APU timing to the stamp (u_nesmmc3syncapu, the $4000 writes' rule: the log stays in time order),
+; the CPU model brought to it and changed (the length loads of $5003 / $5007 when enabled, $5015's enables and clears,
+; $5000 / $5004's halt bits; a $5010 with bit 0 - PCM READ mode, refused by design - counted at St +152), then the
+; entry appended; a full log first renders everything before the write (nessynrendertime, as the main log's room) and
+; with still no room is a loud stop (WorkerError 28). FRAME (48 B): 0 ra | 8 s0 the register | 16 s1 the value |
+; 24 s2 now | 32 s3 St. CLOBBERS what a compiled call may.
+u_m5sndwrite:
+    addiu t0, a0, -0x5000
+    sltiu t1, t0, 22
+    beqz t1, m5w_out                ; not a sound register ($4020-$4FFF, $5016-)
+    nop
+    la t2, global_nesunitbase
+    ld t2, 0(t2)
+    ld t1, #NES_U_EXG+72(t2)
+    bnez t1, m5w_out                ; expansion audio off: as before 8p (ignored, no sync)
+    nop
+    daddiu sp, sp, -48
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    sd s2, 24(sp)
+    sd s3, 32(sp)
+    move s0, t0
+    move s1, a1
+    daddiu s3, t2, #NES_U_EXG
+    jal u_nesmmc3syncapu            ; the APU to the write
+    move a0, a2                     ; (delay slot)
+    la t0, global_nesmmc3apuclock
+    ld s2, 0(t0)                    ; now
+    move a2, s2
+    jal m5s_adv
+    move a3, s3                     ; (delay slot)
+    beqz s0, m5w_r0                 ; $5000
+    xori t0, s0, 4
+    beqz t0, m5w_r4                 ; $5004
+    xori t0, s0, 3
+    beqz t0, m5w_r3                 ; $5003
+    xori t0, s0, 7
+    beqz t0, m5w_r7                 ; $5007
+    xori t0, s0, 21
+    beqz t0, m5w_r21                ; $5015
+    xori t0, s0, 16
+    bnez t0, m5w_log
+    andi t0, s1, 1                  ; (delay slot) $5010: PCM read mode?
+    beqz t0, m5w_log
+    nop
+    ld t0, 152(s3)
+    daddiu t0, t0, 1
+    b m5w_log
+    sd t0, 152(s3)                  ; (delay slot) refused, counted
+m5w_r0:
+    b m5w_log
+    sd s1, 104(s3)
+m5w_r4:
+    b m5w_log
+    sd s1, 112(s3)
+m5w_r3:
+    ld t0, 120(s3)
+    andi t0, t0, 1
+    beqz t0, m5w_log                ; pulse 0 disabled: no load
+    srl t1, s1, 3                   ; (delay slot)
+    la t2, global_lengthtable
+    daddu t2, t2, t1
+    lbu t1, 0(t2)
+    b m5w_log
+    sd t1, 80(s3)
+m5w_r7:
+    ld t0, 120(s3)
+    andi t0, t0, 2
+    beqz t0, m5w_log
+    srl t1, s1, 3                   ; (delay slot)
+    la t2, global_lengthtable
+    daddu t2, t2, t1
+    lbu t1, 0(t2)
+    b m5w_log
+    sd t1, 88(s3)
+m5w_r21:
+    andi t0, s1, 3
+    sd t0, 120(s3)
+    andi t1, s1, 1
+    bnez t1, m5w_r21b
+    nop
+    sd zero, 80(s3)                 ; pulse 0 off: its length cleared
+m5w_r21b:
+    andi t1, s1, 2
+    bnez t1, m5w_log
+    nop
+    sd zero, 88(s3)
+m5w_log:
+    jal m5w_room                    ; v0 = the entries the log can still take
+    nop
+    bgtz v0, m5w_put
+    nop
+    jal nessynrendertime            ; everything before the write rendered (the compiled ABI)
+    daddiu a0, s2, -1               ; (delay slot)
+    jal m5w_room
+    nop
+    bgtz v0, m5w_put
+    nop
+    la t0, global_workererror       ; still full: a loud stop
+    addiu t1, zero, 28
+    b m5w_done
+    sd t1, 0(t0)
+m5w_put:
+    ld t0, 144(s3)                  ; the head
+    ld t1, 136(s3)                  ; the ring (KSEG0) ...
+    lui t2, 0x1FFF
+    ori t2, t2, 0xFFFF
+    and t1, t1, t2
+    lui t3, 0xA000
+    or t1, t1, t3                   ; ... uncached
+    andi t3, t0, 127
+    sll t3, t3, 3
+    daddu t1, t1, t3                ; the entry
+    sw s2, 0(t1)                    ; +0 the cycle (low 32 bits)
+    sll t3, s0, 8
+    or t3, t3, s1
+    sw t3, 4(t1)                    ; +4 register << 8 | value
+    daddiu t0, t0, 1
+    sd t0, 144(s3)
+    ld t1, 128(s3)                  ; the head published, uncached, after the entry
+    and t1, t1, t2
+    lui t3, 0xA000
+    or t1, t1, t3
+    sw t0, 160(t1)
+m5w_done:
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    ld s2, 24(sp)
+    ld s3, 32(sp)
+    daddiu sp, sp, 48
+m5w_out:
+    jr ra
+    nop
+
+; ---- m5w_room: v0 = 128 - (head - the older consumer's tail): the RSP's (its state +108, uncached) in the builds that
+; synthesize on the RSP, the twin's (St +192) in those where the twin renders (both in the checking build --syn-check).
+; s3 = St. A leaf: CLOBBERS t0-t3, v0.
+m5w_room:
+    ld t0, 144(s3)                  ; the head
+    move t1, t0                     ; the oldest tail so far: none
+  EndASM
+  CompilerIf #NES_RSP_SYN
+    ASM
+    ld t2, 128(s3)
+    lui t3, 0x1FFF
+    ori t3, t3, 0xFFFF
+    and t2, t2, t3
+    lui t3, 0xA000
+    or t2, t2, t3
+    lw t2, 108(t2)                  ; the RSP's tail (32 bits: the count as the RSP keeps it)
+    dsll32 t2, t2, 0
+    dsrl32 t2, t2, 0
+    dsll32 t3, t0, 0
+    dsrl32 t3, t3, 0                ; the head's low 32 bits
+    dsubu t3, t3, t2
+    dsubu t1, t0, t3                ; the RSP's tail as a full count
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_RSP_SYN = 0 Or #NES_SYN_CHECK
+    ASM
+    ld t2, 192(s3)                  ; the twin's
+    slt t3, t2, t1
+    beqz t3, m5w_room1
+    nop
+    move t1, t2
+m5w_room1:
+    EndASM
+  CompilerEndIf
+  ASM
+    dsubu t0, t0, t1
+    addiu v0, zero, 128
+    jr ra
+    dsubu v0, v0, t0                ; (delay slot)
+
+
     .align 2
 apu_frame_steps:                    ; the frame-clock values of the steps, by address (as before)
     .word global_apustep1, global_apustep2, global_apustep3, global_apustep4, global_apustep5

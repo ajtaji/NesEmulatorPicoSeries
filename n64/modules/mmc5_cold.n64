@@ -128,6 +128,8 @@ m5_ci_chr:
     jal m5_clear                    ; the power-on RAM
     move a0, t1
 m5_ci_published:
+    jal u_m5sndinit                 ; THE SOUND (mapper modules 8p): the switch, its homes and state (unit/apu_cold.n64)
+    nop
     ; THE EXGRAPHICS COPIES (mapper modules 8o): four 1 KB buffers of the ExRAM for the RSP, 4 KB of the cartridge arena
     ; after the RAM home; their state at NesUnitData + #NES_U_EXG (rspband.n64 NesExgSnap has the layout): the mark set,
     ; no copy yet, buffer 0 next, no fences

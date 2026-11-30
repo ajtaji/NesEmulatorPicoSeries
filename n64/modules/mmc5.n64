@@ -39,8 +39,13 @@
 ;   $5205 / $5206  the 8-bit multiplier: a read gives the product's low / high byte.
 ;   $5209 / $520A  the cycle timer the reference models (not documented MMC5 hardware; no game writes it): NOT modelled
 ;          here - the writes do nothing, $5209 reads the open bus (stated in 8n; the slots' room decided it).
-;   $5000-$5015  the sound registers: IGNORED (the RSP synthesis has no MMC5 channels: no extra pulses, no PCM, no PCM
-;          IRQ; $5015 reads 0; 8n names the games that lose audio). $5010 reads 0.
+;   $5000-$5015  THE SOUND (mapper modules 8p): the two pulses and the PCM in WRITE mode, synthesized by the RSP's pass C
+;          (rspsyn.n64rsp) / the CPU twin from a log of their own; a write goes to the unit's u_m5sndwrite (the APU synced
+;          to it, the CPU's length model, the log), a $5015 read to u_m5sndread (the lengths > 0 at the read); $5010 reads
+;          0 (only READ mode sets its IRQ). PCM READ MODE ($5010 bit 0: the PCM from CPU reads of $8000-$BFFF) IS REFUSED BY
+;          DESIGN - it would need a hook on every instruction fetch: such a $5010 write is counted (the report's "NES M5 PCM
+;          READ MODE REFUSED"), the PCM keeps its last written value; no game of the owner's folders is known to use it.
+;          With the menu's EXPANSION AUDIO OFF (a USA front-loader mixes no cartridge audio) the registers are ignored.
 ;   PRG-RAM at $8000-$DFFF (a bank register with bit 7 clear): the slot's bias points at the RAM bank's bytes, so the
 ;          core reads it as it reads ROM; a write lands through write_fast (below). Code executing from such a bank is
 ;          outside the RAM-wait index (the index is built from the ROM: stated in 8n).
@@ -193,7 +198,7 @@ m5_e_write_sync:
     sd a0, 8(sp)
     sd a1, 16(sp)
     sltiu t0, a0, 0x5016
-    bnez t0, m5_ws_none             ; $4020-$5015: the sound registers (and nothing below $5000)
+    bnez t0, m5_ws_snd              ; $4020-$5015: the sound registers (and nothing below $5000)
     xori t0, a0, 0x5100
     beqz t0, m5_ws_prg              ; $5100 the PRG mode
     addiu t0, a0, -0x5113
@@ -240,6 +245,11 @@ m5_ws_none:
     jal m5_apply                    ; the register (cold part)
     nop
     j nes_mmc3_bus_write_close      ; the common close (unit/write.n64)
+    nop
+m5_ws_snd:                          ; THE SOUND (mapper modules 8p): the unit's shared write - the switch, the APU to the
+    jal u_m5sndwrite                ; stamp, the CPU's length model, the sound log (unit/apu_cold.n64); a0 / a1 / a2 as
+    nop                             ; this entry got them
+    j nes_mmc3_bus_write_close
     nop
 
 ; ---- ppu_addr (a12): the PPU-bus notice at a $2006 / $2007 access (a0 = the PPU address & $3FFF; a1 unused). Nothing
@@ -946,7 +956,7 @@ m5_c_read:
     xori t0, a0, 0x5010
     beqz t0, m5_cr_zero
     xori t0, a0, 0x5015
-    beqz t0, m5_cr_zero
+    beqz t0, m5_cr_snd
     nop
 m5_cr_open:
     la t0, global_nesopenbus
@@ -955,6 +965,14 @@ m5_cr_open:
 m5_cr_zero:
     b m5_cr_done
     move v0, zero
+m5_cr_snd:                          ; $5015 (mapper modules 8p): the lengths > 0 at the read's stamp (unit/apu_cold.n64)
+    la t0, global_cpucycles
+    ld a0, 0(t0)
+    ld t1, global_accessphase-global_cpucycles(t0)
+    jal u_m5sndread
+    daddu a0, a0, t1                ; (delay slot)
+    b m5_cr_done
+    nop
 m5_cr_exram:
     la t0, global_m5exmode
     ld t1, 0(t0)
