@@ -87,8 +87,36 @@ def build_library(sdk, output, audio_rate):
     print(f"{sha256(image).hexdigest()}  {output}")
 
 
+SETTINGS_NAME = "NESMENU.SET"
+SETTINGS_SECTOR = 512
+
+
+def settings_record():
+    """The NES menu's settings record as first made (library/menu.n64 holds the layout): the magic "NSET", version 1,
+    no field in use yet, every other byte unset (0xFF), which the menu reads as that setting's default. Fields only
+    ever append; a full sector gets a second one appended to the file by this tool, never a rewrite of the first."""
+    record = bytearray(b"\xff" * SETTINGS_SECTOR)
+    record[0:6] = b"NSET\x01\x00"
+    return bytes(record)
+
+
+def prepare_settings(folder):
+    """Create the NES menu's settings file once; an existing one is never rewritten, so saved settings survive."""
+    settings = folder / SETTINGS_NAME
+    if settings.exists():
+        size = settings.stat().st_size
+        if size < SETTINGS_SECTOR or size % SETTINGS_SECTOR:
+            raise ValueError(f"existing menu settings file has the wrong size: {settings}")
+        print(f"menu settings kept: {settings}")
+        return
+    with settings.open("xb") as stream:
+        stream.write(settings_record())
+    print(f"menu settings created: {settings}")
+
+
 def prepare_saves(source, destination):
-    """Provision erased 32 KiB save files without altering existing slots."""
+    """Provision erased 32 KiB save files without altering existing slots, and the menu's settings file beside the
+    saves folder (NES/) when it is absent."""
     seen = {}
     for rom in sorted(source.iterdir()):
         if not rom.is_file() or rom.suffix.casefold() != ".nes":
@@ -116,6 +144,7 @@ def prepare_saves(source, destination):
         with save.open("xb") as stream:
             stream.write(b"\xff" * capacity)
     print(f"{len(seen)} battery save slots in {destination}")
+    prepare_settings(destination.resolve().parent)
 
 
 if __name__ == "__main__":
@@ -127,7 +156,8 @@ if __name__ == "__main__":
     launcher.add_argument("--audio-rate", type=int, choices=(20000, 48000), default=20000)
     saves = commands.add_parser("saves")
     saves.add_argument("source", type=Path)
-    saves.add_argument("destination", type=Path)
+    saves.add_argument("destination", type=Path,
+                       help="the SD card's NES/SAVES folder; the menu's settings file is made beside it, in NES/")
     args = parser.parse_args()
     try:
         if args.command == "build":

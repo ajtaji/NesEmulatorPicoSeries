@@ -11,10 +11,35 @@ Global NesLibCount.i, NesLibDir.i, NesLibCursor.i, NesLibFirst.i, NesLibSettings
 Global NesLibLaunch.i, NesLibError.s, NesLibAlphabet.i, NesLibLetterIndex.i
 ; EXPANSION AUDIO (mapper modules 8p): a cartridge's own sound channels (the MMC5's today) mixed in - ON by default (the
 ; Famicom games are its only users); a USA front-loading NES mixes no cartridge audio, so the SETTINGS page offers OFF.
-; Held here like the tags setting, NOT saved to the SD (the owner decides whether it persists). NesLibPrepare hands it to
-; the runtime as one word at PI $107FFFF0, just below the game: bit 0 = OFF (0, every bench cart's, means ON); the MMC5
-; module's power-on reads it (unit/apu_cold.n64, u_m5sndinit).
+; Saved on the SD with the tags setting (below). NesLibPrepare hands it to the runtime as one word at PI $107FFFF0,
+; just below the game: bit 0 = OFF (0, every bench cart's, means ON); the MMC5 module's power-on reads it
+; (unit/apu_cold.n64, u_m5sndinit).
 Global NesLibExpAudio.i=1
+; THE SAVED SETTINGS RECORD: NES/NESMENU.SET (the NES menu's settings), one whole 512-byte sector reserved, created
+; once by library.py's "saves" command (never rewritten there), so the FAT never changes on the console.
+; THE LAYOUT (an offset never moves):
+;   0-3   magic "NSET"
+;   4     version: 1 = the fields below; a new field APPENDS after the last and bumps the version
+;   5     the count of field bytes in use from offset 8 (2 at version 1)
+;   6-7   reserved, $FF
+;   8     tags line:       0 hide region / revision tags, 1 show            (version 1)
+;   9     expansion audio: 0 off, 1 on                                      (version 1)
+;   10-511 unset, $FF - the next field is offset 10, then 11, ...
+; Every field is one byte at a fixed offset; no field is ever moved, resized or reinterpreted. Any byte other than 0 / 1,
+; or a field at or past the count in use, reads as that setting's default (tags ON, expansion audio ON); a missing file,
+; a file of another size or a wrong magic reads as all defaults. A newer menu never resets an older field; an older
+; menu keeps the newer fields it does not know: the store writes back the sector AS READ with only its own fields
+; changed, the version and the count never lowered. A full sector: the library tool appends a second sector to the
+; file, never a rewrite of the first. Read at mount (NesLibSettingsLoad); written back, the one sector by the
+; SummerCart64's SD sector write, only when a setting is toggled and only while no save writeback is pending
+; (NesLibSettingsStore). NesLibSettingsSector = 0: no record, the settings last this session only.
+#NES_LIB_SETTINGS_MAGIC=$4E534554      ; "NSET" as PeekL reads it (big-endian)
+#NES_LIB_SETTINGS_VERSION=1
+#NES_LIB_SETTINGS_FIELDS=2
+#NES_LIB_SETTINGS_TAGS=8
+#NES_LIB_SETTINGS_EXPAUDIO=9
+Global NesLibSettingsSector.i, NesLibSettingsNote.s
+Global Dim NesLibSettingsRecord.a[528]
 #NES_LIB_CHR_IMAGE=262144         ; the runtime's CHR arenas in its image (build.py UNIT_CHR_BANKS x 8 KB); more needs the Expansion Pak
 Global Dim NesLibLetterFirst.i[27]
 Global Dim NesLibNames.s[#NES_LIB_LIMIT]
@@ -33,10 +58,70 @@ Procedure NesFatEntry(title.s, cluster.i, size.i)
   NesLibCount+1
 EndProcedure
 
+Procedure.i NesLibSettingsField(record.i, offset.i, fallback.i)
+  Protected value.i=PeekA(record+offset)
+  If offset-8>=PeekA(record+5) : ProcedureReturn fallback : EndIf
+  If value=0 Or value=1 : ProcedureReturn value : EndIf
+  ProcedureReturn fallback
+EndProcedure
+
+; A fresh record: the header, every other byte unset ($FF).
+Procedure NesLibSettingsFresh(record.i)
+  Protected i.i
+  For i=0 To 511 : PokeA(record+i,$FF) : Next
+  PokeL(record,#NES_LIB_SETTINGS_MAGIC) : PokeA(record+4,#NES_LIB_SETTINGS_VERSION) : PokeA(record+5,0)
+EndProcedure
+
+Procedure NesLibSettingsLoad(folder.i)
+  Protected cluster.i, sector.i, b.i=NesFatBufferAddress(), record.i=(@NesLibSettingsRecord[0]+15)&~15, i.i
+  NesLibSettingsSector=0 : NesLibShowTags=1 : NesLibExpAudio=1
+  NesLibSettingsNote="NO SETTINGS FILE - NOT SAVED"
+  NesLibSettingsFresh(record)
+  If folder=0 : ProcedureReturn : EndIf
+  cluster=NesFatFind(folder,"NESMENU SET",0)
+  If cluster=0 Or NesFatFileSize<512 Or NesFatFileSize%512 : ProcedureReturn : EndIf
+  sector=NesFatFileSector(cluster)
+  If sector=0 Or NesFatReadSector(sector)=0 : ProcedureReturn : EndIf
+  NesLibSettingsSector=sector
+  NesLibSettingsNote="SETTINGS ARE SAVED"
+  If PeekL(b)=#NES_LIB_SETTINGS_MAGIC And PeekA(b+4)>=1 And PeekA(b+4)<>$FF
+    For i=0 To 511 : PokeA(record+i,PeekA(b+i)) : Next
+    NesLibShowTags=NesLibSettingsField(record,#NES_LIB_SETTINGS_TAGS,1)
+    NesLibExpAudio=NesLibSettingsField(record,#NES_LIB_SETTINGS_EXPAUDIO,1)
+  EndIf
+  LpmDebugPrint("NES LIBRARY SETTINGS V"+Str(PeekA(record+4))+" TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
+EndProcedure
+
+; The one sector back to the SD: the record as read with this menu's fields set (the version and the field count never
+; lowered, every other byte kept), staged in the SummerCart64's buffer, then the sector select (73) and the SD write
+; (83, one sector from the buffer). Refused while a save writeback is pending (119): it uses the same card.
+Procedure.i NesLibSettingsStore()
+  Protected record.i=(@NesLibSettingsRecord[0]+15)&~15, ticket.i
+  If NesLibSettingsSector=0 : ProcedureReturn 0 : EndIf
+  If NesScCommand(119,0,0)=0 Or NesScIoRead(#NES_SC_CFG+4)
+    NesLibSettingsNote="SAVE STILL WRITING - NOT SAVED"
+    ProcedureReturn 0
+  EndIf
+  If PeekA(record+4)<#NES_LIB_SETTINGS_VERSION : PokeA(record+4,#NES_LIB_SETTINGS_VERSION) : EndIf
+  If PeekA(record+5)<#NES_LIB_SETTINGS_FIELDS : PokeA(record+5,#NES_LIB_SETTINGS_FIELDS) : EndIf
+  PokeA(record+#NES_LIB_SETTINGS_TAGS,NesLibShowTags) : PokeA(record+#NES_LIB_SETTINGS_EXPAUDIO,NesLibExpAudio)
+  LpmCacheWritebackData(record,512)
+  ticket=LpmPiWrite(record,#NES_SC_DATA,512)
+  If ticket<=0 : NesLibSettingsNote="SETTINGS COULD NOT BE SAVED" : ProcedureReturn 0 : EndIf
+  LpmPiWait(ticket)
+  If NesScCommand(73,NesLibSettingsSector,0)=0 Or NesScCommand(83,#NES_SC_DATA,1)=0
+    NesLibSettingsNote="SETTINGS COULD NOT BE SAVED"
+    ProcedureReturn 0
+  EndIf
+  NesLibSettingsNote="SETTINGS ARE SAVED"
+  LpmDebugPrint("NES LIBRARY SETTINGS SAVED TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
+  ProcedureReturn 1
+EndProcedure
+
 Procedure.i NesLibMount()
   Protected folder.i, letter.i
   For letter=0 To 26 : NesLibLetterFirst[letter]=-1 : Next
-  NesLibCount=0 : NesLibFirst=0 : NesLibCursor=0
+  NesLibCount=0 : NesLibFirst=0 : NesLibCursor=0 : NesLibSettingsSector=0
   If NesFatMount()=0
     NesLibError="Insert a FAT32 SummerCart64 SD card."
     ProcedureReturn 0
@@ -44,6 +129,7 @@ Procedure.i NesLibMount()
   folder=NesFatFind(NesFatRoot,"NES        ",16)
   NesLibDir=NesFatFind(folder,"USA        ",16)
   NesLibSaveDir=NesFatFind(folder,"SAVES      ",16)
+  NesLibSettingsLoad(folder)
   If NesLibDir=0
     NesLibError="The NES/USA folder is missing."
     ProcedureReturn 0
@@ -322,9 +408,9 @@ Procedure NesLibMain()
       Case Bool(NesLibSettings<>0 And (change & #LPM_PAD_B))
         NesLibSettings=0 : refresh=1
       Case Bool(NesLibSettings<>0 And mounted<>0 And (change & #LPM_PAD_A))
-        NesLibShowTags ! 1 : refresh=1
+        NesLibShowTags ! 1 : NesLibSettingsStore() : refresh=1
       Case Bool(NesLibSettings<>0 And (change & #LPM_PAD_Z))
-        NesLibExpAudio ! 1 : refresh=1
+        NesLibExpAudio ! 1 : NesLibSettingsStore() : refresh=1
       Case Bool(NesLibSettings=0 And mounted=0 And (change & #LPM_PAD_B))
         mounted=NesLibMount() : refresh=1
       Case Bool(NesLibSettings=0 And NesLibCount>0)
