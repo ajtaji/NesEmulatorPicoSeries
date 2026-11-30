@@ -454,8 +454,8 @@ mmc3_cpu_apu_dmc_set:
 
 ; ---- u_m5sndinit: the MMC5's power-on (modules/mmc5_cold.n64 m5_cold_init calls it): the switch read, the CPU model
 ; cleared, and - with the sound on - the homes in the cartridge arena: the RSP's state (160 B: zeros, the two timers 2,
-; the frame clock's first cycle, the log's address, the cycle integrated to, the LengthTable at +128; the sample
-; cadence is set by the synthesis's start, rspsyn.n64 NesSynRspInit), the log's head word (8 B), the ring (1 KB).
+; the frame clock's first cycle, the log's address, the cycle integrated to; the sample cadence and the LengthTable
+; at +128 are set by the synthesis's start, rspsyn.n64 NesSynRspInit), the log's head word (8 B), the ring (1 KB).
 ; THE PLAIN TWIN: St(72) = PeekL($B07FFFF0) & 1 : St(80..152) = 0 : If St(72) = 0 : homes from NesCartFree (above) :
 ;   St(96) = NesMmc3ApuClock + 7457 : the RSP state's words : EndIf. A leaf: CLOBBERS t0-t3, a0-a3.
 u_m5sndinit:
@@ -511,17 +511,8 @@ m5i_z:
     and a1, a1, a2
     sw a1, 112(a3)                  ; the ring, physical
     sw t2, 120(a3)                  ; the cycle the MMC5 is integrated to: the power-on
-    la a1, global_lengthtable       ; the LengthTable (32 bytes) at +128
-    move a2, zero
-m5i_lt:
-    daddu t1, a1, a2
-    lbu t1, 0(t1)
-    daddu a0, a3, a2
-    sb t1, 128(a0)
-    addiu a2, a2, 1
-    sltiu t1, a2, 32
-    bnez t1, m5i_lt
-    nop
+    ; (the LengthTable at +128 is copied by the synthesis's start, rspsyn.n64 NesSynRspInit: LoadGame fills the table
+    ; AFTER this power-on, so a copy made here was 32 zeros - every length 0, both pulses silent)
 m5i_ret:
     jr ra
     nop

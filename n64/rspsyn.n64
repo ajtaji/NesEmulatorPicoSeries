@@ -79,6 +79,9 @@ Procedure NesSynRspInit(now.i)
     If m5
       m5 = (m5 & $1FFFFFFF) | $A0000000
       PokeL(m5 + 96, now + ApuSampleLeft) : PokeL(m5 + 100, ApuSampleFrac) : PokeL(m5 + 104, ApuProduced)
+      ; the LengthTable at +128, HERE: LoadGame fills it after the module's power-on (u_m5sndinit), so a copy made
+      ; there was 32 zeros - every length loaded 0 and both pulses silent (the MMC5 sound cart's first WAV check)
+      For i = 0 To 31 : PokeA(m5 + 128 + i, LengthTable(i)) : Next
       PokeL(k + 252, m5 & $1FFFFFFF)
     EndIf
   EndIf
