@@ -5,7 +5,7 @@
 ; judge them, so this cart does, from its first frames, and a fixed run of both cores' WAVs must agree sample for sample.
 ; HOW TO BUILD: the compiler with this folder's board (PureMetalForge --compile mmc5_sound.m6502 --board
 ; mmc5_sound_test.board): an iNES image, mapper 5, 32 KB of PRG (four 8 KB banks), 8 KB of CHR ROM from the table chr_rom:
-; (the compiler's iNES writer, PureBasicCode 3a7ef6207 or later; the loader refuses MMC5 without CHR ROM; the table's place is
+; (the compiler's iNES writer builds it; the loader refuses MMC5 without CHR ROM; the table's place is
 ; said where it stands, after Main()). The code sits at $E000-$FFFF:
 ; at power-on the MMC5 shows ROM there alone ($5117 = $FF), its other windows are RAM. Rendering stays off.
 ; WHAT IT PLAYS (one step a frame, by polling $2002's vblank flag; 400 frames, then silence and Repeat : ForEver):
