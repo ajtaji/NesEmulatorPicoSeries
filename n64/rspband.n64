@@ -527,11 +527,12 @@ ASM
 EndASM
 ; WHERE: the 64 KB between the cartridge arena's end and the library's crash display (#NES_CART_LOW_END,
 ; storage.n64; the library's map: "$80200000 - $803BFFFF free for your fixed buffers"): the frame command area
-; (4,096 doublewords + 16 bytes of status) at +0, the RSP's TLUT blocks (32 x 256) at +$8100, the program's copy
-; (its file + 128 bytes, at most 20 KB) at +$B000. The RAM below the stack has no room for them beside the twin.
+; (4,096 doublewords + 16 bytes of status) at +0, the RSP's TLUT blocks (32 x 256, to +$A100) at +$8100, the program's
+; copy (its file + 128 bytes, at most 23,552 B) at +$A400 - moved from +$B000 (20,480 B) when the MMC5 sound's pass C
+; (mapper modules 8p) took the program's file to 20,968 B. The RAM below the stack has no room for them beside the twin.
 #NES_RSP_AREA = #NES_CART_LOW_END
 #NES_RSP_TLUT_AT = $8100
-#NES_RSP_PROG_AT = $B000
+#NES_RSP_PROG_AT = $A400
 Global NesRspProg.i, NesRspTlut.i, NesRspFirst.s          ; (NesRspOut: twin.n64)
 Global Dim NesRspNtSpace.a(8192+8192+4096+16)        ; the RSP's name-table image and the log's ring (N.66)
 Global Dim NesRspStat.i(8)                          ; frames, words, TLUT blocks compared, differences, RSP clocks, bands
