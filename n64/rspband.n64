@@ -287,6 +287,14 @@ nntq_shift:
   EndASM
 EndProcedure
 
+Procedure NesNtReport()
+  LpmDebugPrint("NES NTLOG JOBS " + Str(NesNtStat(0)) + " ENTRIES " + Str(NesNtStat(1)) + " MOST A JOB " + Str(NesNtStat(6)) + " RESYNCS " + Str(NesNtStat(2)) + " DROPPED " + Str(NesNtStat(3)) + " MAP " + Str(NesNtStat(4)) + " WAITS " + Str(NesNtStat(5)))
+EndProcedure
+
+; (Placed AFTER NesNtReport on purpose: the compiler's layout glues a ProcedureNaked ending in "jr ra" with a delay slot
+; other than nop to the procedure written after it, so NesNtLogBand, NesNtLogQueued and NesNtReport are one unit, laid
+; out as hot as NesNtReport; written between them, these two - NesExgFence ends "jr ra / nop" - made that unit end
+; without its hot member and moved it past the hot unit, with 26 other symbols: mapper modules 8o, the record.)
 ; ======================================================================
 ; THE MMC5's EXRAM SNAPSHOTS FOR EXGRAPHICS (mapper modules 8o, the ruling E2). An ExGraphics band (the record's +43
 ; bit 0: the close's, unit/ppu_cold.n64) draws each tile's bank and palette from the ExRAM byte of its position; the
@@ -418,10 +426,6 @@ nexf_done:
     jr ra
     nop
   EndASM
-EndProcedure
-
-Procedure NesNtReport()
-  LpmDebugPrint("NES NTLOG JOBS " + Str(NesNtStat(0)) + " ENTRIES " + Str(NesNtStat(1)) + " MOST A JOB " + Str(NesNtStat(6)) + " RESYNCS " + Str(NesNtStat(2)) + " DROPPED " + Str(NesNtStat(3)) + " MAP " + Str(NesNtStat(4)) + " WAITS " + Str(NesNtStat(5)))
 EndProcedure
 CompilerEndIf
 

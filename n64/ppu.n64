@@ -125,6 +125,20 @@ ProcedureNaked NesPackedBgTile()
   ; Shared native tile fetch. t0 holds the scroll address, a4 the pattern
   ; row base or MMC3 logical offset, a7 the nametable base and t9 the pixel-spread table. Returns
   ; eight palette indices in a5 and preserves the other argument registers.
+  CompilerIf #NES_UNIT
+    ASM
+      ; EXGRAPHICS (the MMC5's ExRAM mode 1, mapper modules 8o): the tile's bank and palette from the ExRAM (NesExgBgTile)
+      la t1, global_m5exmode
+      ld t1, 0(t1)
+      xori t1, t1, 1
+      bnez t1, nes_pbt_plain
+      andi t2, t0, 0xFFF              ; (delay slot)
+      daddu t2, a7, t2
+      j nesexgbgtile
+      lbu t2, 0(t2)                   ; (delay slot) the tile
+nes_pbt_plain:
+    EndASM
+  CompilerEndIf
   ASM
     ; Fetch the decoded pattern first. Every palette aliases color zero to
     ; the backdrop, so an empty row needs no attribute lookup.
@@ -210,12 +224,79 @@ nes_blank_bg_row:
   EndASM
 EndProcedure
 CompilerIf #NES_UNIT
+; NesExgBgTile - THE OLD PATH'S EXGRAPHICS TILE (mapper modules 8o: the split / fallback lines of an MMC5 game in ExRAM
+; mode 1, drawn by this renderer, must show what the RSP's segment X shows). Entered by a jump from NesPackedBgTile or
+; NesMmc3BatchTile when M5ExMode = 1, with their registers: t0 = v, t2 = the tile byte, a4 = (PPUCTRL & 16) << 8 | fine
+; Y x 2, t9 the pixel-spread table; returns a5 to their caller, as they do (eight palette indices; 0 for an empty row).
+; THE RULE (the reference core's M5FetchTile, mmc5_video.n64): e = the ExRAM byte of the tile's position (CIRAM page
+; 2, the ExRAM's view, at v & $3FF - the same byte for all four name tables); its 1 KB bank = (((e & 63) | $5130 << 6)
+; << 2 & (MapChrBytes / 1024 - 1)) + tile >> 6 (PPUCTRL's pattern bit not used); the row = the decoded CHR at bank x
+; 1024 + (tile & 63) x 16 + fine Y x 2; the palette = e >> 6 (the attribute table not read). CLOBBERS t1-t3, v0, a5.
+ProcedureNaked NesExgBgTile()
+  ASM
+    la t1, global_mapciram
+    andi t3, t0, 0x3FF
+    addu t1, t1, t3
+    lbu t3, 2048(t1)                  ; e
+    la t1, global_m5chrhigh
+    ld t1, 0(t1)
+    sll t1, t1, 6
+    andi v0, t3, 63
+    or v0, v0, t1
+    sll v0, v0, 2                     ; the 4 KB bank's first 1 KB bank ...
+    la t1, global_mapchrbytes
+    ld t1, 0(t1)
+    dsrl t1, t1, 10
+    addiu t1, t1, -1
+    and v0, v0, t1                    ; ... masked by the CHR's size
+    srl t1, t2, 6
+    addu v0, v0, t1                   ; the tile's 1 KB bank
+    sll v0, v0, 10
+    andi t1, t2, 63
+    sll t1, t1, 4
+    addu v0, v0, t1
+    andi t1, a4, 14                   ; fine Y x 2
+    addu v0, v0, t1
+    la t1, global_nesdecodedbase
+    ld t1, 0(t1)
+    addu v0, v0, t1
+    lhu a5, 0(v0)                     ; the decoded row
+    beq a5, zero, nes_exg_blank
+    srl v0, t3, 6                     ; (delay slot) the palette
+    sll v0, v0, 10
+    addu v0, t9, v0
+    andi t2, a5, 255
+    srl t3, a5, 8
+    sll t2, t2, 2
+    sll t3, t3, 2
+    addu t2, v0, t2
+    addu t3, v0, t3
+    lw t2, 0(t2)
+    lwu t3, 0(t3)
+    dsll32 t2, t2, 0
+    jr ra
+    or a5, t2, t3
+nes_exg_blank:
+    jr ra
+    nop
+  EndASM
+EndProcedure
+
 ProcedureNaked NesMmc3BatchTile()
   ; s6 holds the last attribute group of four tiles and s5 its palette pair.
   ; a7 is based 16 KiB below the nametables (signed displacements reach all of
   ; them); the CHR bias table is reached by its own address.
   ASM
-    andi t2, t0, 0xfff
+    la t1, global_m5exmode            ; EXGRAPHICS (the MMC5's ExRAM mode 1, mapper modules 8o): NesExgBgTile
+    ld t1, 0(t1)
+    xori t1, t1, 1
+    bnez t1, nes_batch_plain
+    andi t2, t0, 0xfff                ; (delay slot)
+    addu t2, a7, t2
+    lbu t2, 0x4000(t2)                ; the tile
+    j nesexgbgtile
+    addiu s6, zero, -1                ; (delay slot) the attribute group cached: none
+nes_batch_plain:
     addu t2, a7, t2
     lbu t2, 0x4000(t2)
     andi v0, t0, 0x0c1c
