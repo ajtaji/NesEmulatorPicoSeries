@@ -350,6 +350,7 @@ Procedure NesLibDraw()
     NesLibText(fb,24,110,"CARTRIDGE SOUND",muted,1)
     NesLibText(fb,24,127,label,aqua,1)
     NesLibText(fb,24,158,"A  TAGS     Z  EXPANSION AUDIO     B  BACK",white,1)
+    NesLibText(fb,24,175,NesLibSettingsNote,muted,1)
   Else
     For row=0 To #NES_LIB_ROWS-1
       i=NesLibFirst+row
