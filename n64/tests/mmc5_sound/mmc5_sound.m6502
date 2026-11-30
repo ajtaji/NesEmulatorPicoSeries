@@ -1,0 +1,74 @@
+; mmc5_sound.m6502 - THE MMC5 SOUND CONFORMANCE CART (the NES emulator's mapper modules, design note 8p)
+;
+; WHY: the MMC5's two pulses and its PCM channel (the RSP's pass C, the CPU twin) are judged against the reference core
+; with the reference's own model wired in (anvil/mapper5_audio.pi4). No game of the folders drives them early enough to
+; judge them, so this cart does, from its first frames, and a fixed run of both cores' WAVs must agree sample for sample.
+; HOW TO BUILD: the compiler with this folder's board (PureMetalForge --compile mmc5_sound.m6502 --board
+; mmc5_sound_test.board): an iNES image, mapper 5, 16 KB of PRG (two 8 KB banks), CHR RAM. The code sits at $E000-$FFFF:
+; at power-on the MMC5 shows ROM there alone ($5117 = $FF), its other windows are RAM. Rendering stays off.
+; WHAT IT PLAYS (one step a frame, by polling $2002's vblank flag; 400 frames, then silence and Repeat : ForEver):
+;   - a 2A03 reference tone beside it all: pulse 1, 50 % duty, constant volume 8, length halted, period 253;
+;   - MMC5 pulse 1: a note every 20 frames from the table below - its envelope decaying (period 2), its length counter
+;     running ($5003's index 1 = 254 frames' worth, every fourth note index 3 = 2 clocks: the length's own stop);
+;   - MMC5 pulse 2: constant volume 10, its period's low byte stepped every 10 frames, its duty every 50; frames 300-319
+;     at period 2 (below 4: the reference's ultrasonic mean); frames 340-359 disabled by $5015 (its length cleared), then
+;     enabled and reloaded;
+;   - the PCM in write mode: a ramp, a value a frame ($5011); the 0 every 256 values is ignored by the board.
+;   About 5 MMC5 sound writes a frame: ~2,000 in all. The frame clock (7,457 cycles), the envelopes and the lengths run
+;   on their own clock, never in step with the 60 Hz writes - the case the model must get exactly right.
+EnableExplicit
+Global f.w, n.a, pcm.a, ctl.a
+
+Procedure WaitVblank()
+  While (PeekA($2002) & $80) = 0 : Wend
+EndProcedure
+
+Procedure Main()
+  PokeA($2000, 0) : PokeA($2001, 0)          ; no NMI, rendering off
+  WaitVblank() : WaitVblank()                 ; the PPU's warm-up
+  PokeA($5100, 3) : PokeA($5117, $FF)         ; PRG mode 3, this bank at $E000 (as at power-on)
+  PokeA($4015, $01)                           ; the 2A03 reference tone
+  PokeA($4000, $B8) : PokeA($4001, $08) : PokeA($4002, 253) : PokeA($4003, $00)
+  PokeA($5015, $03)                           ; the MMC5's pulses enabled
+  PokeA($5010, $00)                           ; the PCM in write mode, no IRQ
+  PokeA($5004, $7A)                           ; pulse 2: duty 1, length halted, constant volume 10
+  PokeA($5006, 200) : PokeA($5007, $01)
+  f = 0
+  Repeat
+    WaitVblank()
+    If f < 400
+      If (f % 20) = 0                         ; pulse 1: the next note
+        n = PeekA(?notes + ((f / 20) & 15))
+        PokeA($5000, $82)                     ; duty 2, the length running, the envelope (period 2)
+        PokeA($5002, n)
+        If ((f / 20) & 3) = 3
+          PokeA($5003, $19)                   ; length index 3 (2 clocks), period high 1
+        Else
+          PokeA($5003, $09)                   ; length index 1 (254), period high 1
+        EndIf
+      EndIf
+      If (f % 10) = 0 : PokeA($5006, 120 + (f & 127)) : EndIf
+      If (f % 50) = 0
+        ctl = (((f / 50) & 3) << 6) | $3A
+        PokeA($5004, ctl)                     ; pulse 2's duty stepped (constant volume 10, halted)
+      EndIf
+      If f = 300 : PokeA($5006, 2) : PokeA($5007, $08) : EndIf     ; ultrasonic: period 2
+      If f = 320 : PokeA($5006, 200) : PokeA($5007, $09) : EndIf
+      If f = 340 : PokeA($5015, $01) : EndIf                       ; pulse 2 off: its length cleared
+      If f = 360 : PokeA($5015, $03) : PokeA($5007, $F9) : EndIf   ; on again, reloaded
+      pcm = (f * 5) & 255
+      PokeA($5011, pcm)                       ; the PCM ramp (a 0 is ignored by the board)
+      f = f + 1
+    ElseIf f = 400
+      PokeA($5015, 0) : PokeA($4015, 0) : PokeA($5011, $80)
+      f = f + 1
+    EndIf
+  ForEver
+EndProcedure
+
+Main()
+
+DataSection
+  notes:
+  Data.a 253, 225, 201, 189, 169, 150, 134, 126, 112, 100, 89, 84, 75, 67, 59, 56
+EndDataSection
