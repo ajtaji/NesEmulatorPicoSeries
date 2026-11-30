@@ -1,10 +1,10 @@
 {
-  "BoardName": "NES MMC5 sound test cartridge (iNES mapper 5, 16 KB PRG, CHR RAM)",
+  "BoardName": "NES MMC5 sound test cartridge (iNES mapper 5, 32 KB PRG, 8 KB CHR ROM)",
   "TargetChip": "MOS_6502",
   "ClockSpeed": 1789773,
   "Category": "Game consoles",
   "Memory": { "CodeStart": 57344, "CodeEnd": 65529, "RamStart": 768, "RamEnd": 2047 },
-  "Image": { "Format": "ines", "Mapper": 5, "PrgBanks": 1, "ChrBanks": 0, "Mirroring": "vertical" },
+  "Image": { "Format": "ines", "Mapper": 5, "PrgBanks": 2, "ChrBanks": 1, "Mirroring": "vertical" },
   "Vectors": "compiler",
   "Pins": []
 }
