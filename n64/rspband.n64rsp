@@ -135,7 +135,6 @@ XIncludeFile "rspband_ids.pmi"
 #NB_SEG_PARAMS = 944                    ; a split entry's parameters (its +80): +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
                                         ;   +4 PPUMASK, +6 v
 #NB_SEG_BANKS = 952                     ;   its eight bank halfwords (its +88), to 967
-#NB_AM_RA = 960                         ; nbq_am's return address (segment 7)
 #NB_Q_TILE = 964                        ; a blocker's tile; a sprite's xe kept (segment 7)
 #NB_S_LEFT = 968                        ; a split line's segments left (segment 6); the clip flag of the run drawn (7)
 #NB_S_NEXT = 972                        ; a split line's next entry (segment 6)
@@ -160,8 +159,9 @@ Global nb_nt.l, nb_mask.l, nb_rgb.l, nb_pair.l, nb_tlut.l, nb_tlutw.l, nb_out.l,
 Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
-Global nb_key.l, nb_rtile.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
-Global nb_ra.l, nb_rabg.l, nb_raspr.l, nb_rapair.l, nb_rafl.l, nb_raroom.l, nb_radesc.l
+Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
+Global nb_ra.l, nb_rapair.l, nb_rafl.l, nb_radesc.l   ; return addresses still kept in words: step A's, and the resident
+                                        ; nbloadk's, nbflush's and nbdesc's (owed: the stack, as the steps keep theirs)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
@@ -2125,30 +2125,40 @@ EndProcedure
 ; is selected is drawn alone - the blockers' opaque pixels there (their pair rows, nbq_am) taken out of [xs, xe), each
 ; run of what is left one rectangle - and ends the run of i's other lines. With no blocker a sprite is drawn exactly as
 ; segment 2's nbspr draws it (the same code). The twin's NesTwinBand, phase 2.
-; SCRATCH used here: 960 ra of nbq_am, 964 a blocker's tile, 984 / 988 the blockers, 992 the pixels left, 996 a
-; blocker's attributes, 1000 its pair row (8 bytes), 968 the clip flag of the run being drawn.
+; SCRATCH used here: #NB_Q_TILE a blocker's tile, #NB_BLOCKERS the blockers, #NB_PIXELS the pixels left, #NB_Q_AT a
+; blocker's attributes, #NB_Q_ROW its pair row (8 bytes), #NB_S_LEFT the clip flag of the run being drawn.
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s0-s7 (the header: REGISTERS), the
+; record and the OAM snapshot in the scratch, nb_srows, nb_h, the behind-sprite bitmap at #NB_BEHIND, the banks in force
+; at #NB_REC_BANKS, nb_pair. OUT: the front sprites' rectangles into the frame's words, the next step (always E) at
+; #NB_NEXT_SEG / #NB_NEXT_PROC. KEEPS s0-s7 and sp; ra goes on the stack across the one call, and in nbqspr, nbq_rect
+; and nbq_am the same way. USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp ($v8-$v10, $v16: nbflush, nbpair). Its one
+; DMA (a blocker's pair row) is the kernel's rspqk_dma_in (gp and at scratch: nothing here is held in them). In nbqspr
+; a0, a1, t3, t8, t9, v0, v1 are scratch; a2 the sprite x 4, a3 r, a4 r1, a5 its rows, a6 c, a7 h, t0 y, t1 xs, t2 xe.
+; nbq_blk and nbq_am still use at as a working register (owed).
 ProcedureNaked NesRspBandQ()
   ASM
-    sw ra, global_nb_ra(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the call below
     addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
     lqv $v16[0], 0(t0)
     andi t0, s3, 16
     beq t0, zero, nbq_end
-    nop
+    nop                                      ; (the branch tests the line before it)
     jal nbqspr
-    nop
+    nop                                      ; (the call is alone in its block)
 nbq_end:
-    addiu t0, zero, 6                        ; next: the band's end (segment 6, NesRspBandE: this segment is full)
+    addiu t0, zero, #NES_RSP_SEG_S           ; next: the band's end (NesRspBandE, in S's segment)
     sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbande
     sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
-    lw ra, global_nb_ra(zero)
-    jr ra                                    ; (ProcedureNaked: the body's own return)
-    nop
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nbqspr: phase 2, highest index first (nbspr with the rule) ====
 nbqspr:
-    sw ra, global_nb_raspr(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls
     lw a7, global_nb_h(zero)
     addiu a2, zero, 252
 nbqs_i:
@@ -2247,9 +2257,9 @@ nbqs_r1x:
     lw t3, global_nb_sat(zero)
     andi v1, t3, 128
     beq v1, zero, nbqs_nf
-    addu gp, a3, zero                        ; (delay slot)
-    subu gp, a7, a3
-    addiu gp, gp, -1
+    addu t8, a3, zero                        ; (delay slot) rr = r ...
+    subu t8, a7, a3
+    addiu t8, t8, -1                         ; ... or h - 1 - r, flipped (t8 to nbqs_16 only; nbq_rect makes it again)
 nbqs_nf:
     addiu t3, zero, 8
     bne a7, t3, nbqs_16
@@ -2261,7 +2271,7 @@ nbqs_nf:
     j nbqs_ta
     addu a1, v1, zero                        ; (delay slot)
 nbqs_16:
-    srl t3, gp, 3
+    srl t3, t8, 3
     andi a1, v1, 254
     addu a1, a1, t3
     andi t3, v1, 1
@@ -2356,17 +2366,18 @@ nbqs_pend:
 nbqs_next:
     addiu a2, a2, -4
     bgez a2, nbqs_i
-    nop
+    nop                                      ; (the branch tests the line before it)
     jal nbflush
-    nop
-    lw ra, global_nb_raspr(zero)
+    nop                                      ; (the call is alone in its block)
+    lw ra, 4(sp)
     jr ra
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
-    ; ==== nbq_rect: one rectangle of sprite a2 / 4: xs t1, xe t2, rows a3 .. a4 - 1, y t0, rr gp (nbspr's words).
-    ; Keeps t0-t2, a2-a7, gp. ====
+    ; ==== nbq_rect: one rectangle of sprite a2 / 4: xs t1, xe t2, rows a3 .. a4 - 1, y t0 (nbspr's words); the row's
+    ; rr is r, or h - 1 - r flipped, made here from a3, a7 and the attributes. Keeps t0-t2, a2-a7. ====
 nbq_rect:
-    sw ra, global_nb_rapair(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the call
     lw a1, global_nb_sat(zero)
     jal nbroom
     andi a1, a1, 3                           ; (delay slot)
@@ -2406,23 +2417,29 @@ nbqr_nh:
     addu a0, a1, a0
 nbqr_s:
     sll a0, a0, 21
+    andi v1, t3, 128
+    beq v1, zero, nbqr_rr                    ; not flipped: rr = r ...
+    andi v1, a3, 7                           ; (delay slot) its low 3 bits (both ways; made again below when flipped)
+    subu v1, a7, a3
+    addiu v1, v1, -1                         ; ... flipped: rr = h - 1 - r
+    andi v1, v1, 7
+nbqr_rr:
     lw a1, global_nb_slot(zero)
     sll a1, a1, 3
-    andi v1, gp, 7
     addu a1, a1, v1
-    sll a1, a1, 5
+    sll a1, a1, 5                            ; t = slot x 8 + (rr & 7)
     or a0, a0, a1
-    sw a0, 8(v0)
+    sw a0, 8(v0)                             ; w2
     andi v1, t3, 128
     beq v1, zero, nbqr_nv
-    ori t9, t9, 0x0400                       ; (delay slot)
+    ori t9, t9, 0x0400                       ; (delay slot) dt = +1
     xori t9, t9, 0x0400
-    ori t9, t9, 0xFC00
+    ori t9, t9, 0xFC00                       ; flipped: dt = -1
 nbqr_nv:
-    sw t9, 12(v0)
-    lw ra, global_nb_rapair(zero)
+    sw t9, 12(v0)                            ; w3
+    lw ra, 4(sp)
     jr ra
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nbq_blk: v0 = 1 when a blocker (984 / 988) is selected on line a0. CLOBBERS t8, t9, at, k0, k1, v0 ====
 nbq_blk:
@@ -2465,10 +2482,11 @@ nbqk_yes:
     addiu v0, zero, 1                        ; (delay slot)
 
     ; ==== nbq_am: v1 = the pixels of [xs, xe) (bit c: x0 + c; t1 xs, t2 xe) no blocker selected on line a0 covers
-    ; with an opaque pixel (also at 992). Each such blocker's pair row by DMA (8 bytes to 1000). CLOBBERS a1, t3, t8,
-    ; t9, at, k0, k1, v0, v1 ====
+    ; with an opaque pixel (also at #NB_PIXELS). Each such blocker's pair row by DMA (8 bytes to #NB_Q_ROW). CLOBBERS
+    ; a1, t3, t8, t9, at, k0, k1, v0, v1, gp ====
 nbq_am:
-    sw ra, global_rspq_scratch+#NB_AM_RA(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the DMA calls
     addu a1, a0, zero                        ; L
     lw t9, global_nb_sx0(zero)
     subu t8, t2, t9
@@ -2541,8 +2559,8 @@ nbqa_ta:
     sll t8, t8, 3
     addu k1, k1, t8                          ; the pair's row
     addiu k0, zero, global_rspq_scratch+#NB_Q_ROW
-    jal nbdi
-    addiu v0, zero, 7                        ; (delay slot)
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 7                        ; (delay slot) 8 bytes
     lw t8, global_rspq_scratch+#NB_Q_TILE(zero)
     andi t8, t8, 1
     sll t8, t8, 2
@@ -2603,23 +2621,25 @@ nbqa_n:
     srl at, a2, 2
     slt at, t3, at
     bne at, zero, nbqa_l
-    nop
-    lw ra, global_rspq_scratch+#NB_AM_RA(zero)
+    nop                                      ; (the branch tests the line before it)
+    lw ra, 4(sp)
+    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; the result
     jr ra
-    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; (delay slot)
+    addiu sp, sp, 8                          ; (delay slot) the stack back
   EndASM
 EndProcedure
 
 ; NesRspCommon (resident) - THE SUBROUTINES EVERY SEGMENT CALLS, by their labels (jal nbdi, jal nbw ...). It is a
 ; ProcedureNaked so that the compiler emits its body as written in the resident code with no frame around it; nothing
-; calls it by name and its first instruction is nb_enter's: the language has no other form for a block of resident
+; calls it by name and its first instruction is nbw's: the language has no other form for a block of resident
 ; subroutines (a block at the top level would run at the program's start). The contract of each subroutine is in the
 ; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
 ; a load of ra with nothing else in its block.
 ; STILL WRITTEN TWICE (owed): nbdi / nbdo are the kernel's rspqk_dma_in / rspqk_dma_out (rspq_kernel.n64rsp) with the
-; same k0 / k1 / v0 contract; the kernel's use gp as scratch, and the band code holds a value in gp (nbbg, nbx_bg,
-; nbs: the empty-row base) - once that is gone, the callers go to the kernel's and these two leave.
+; same k0 / k1 / v0 contract; the kernel's use gp as scratch. Every band step now calls the kernel's; what still calls
+; these two is step A (which holds nothing in gp either) and the synthesis (rspsyn.n64rsp, which holds the sample in
+; fp and the job's end in gp). Once those go, these two leave.
 ProcedureNaked NesRspCommon()
   ASM
     ; ==== nbw: one doubleword (a0, a1) to the frame's words (the twin's NesTwinCmdW) ====
