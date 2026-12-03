@@ -2075,69 +2075,68 @@ nbs_return:
 EndProcedure
 
 ; NesRspBandE (code segment 6, with NesRspBandS) - the band's end after segment 7: the staging's rest and the status
-; out, as segment 2's (N.60).
-Procedure NesRspBandE()
+; out, then the hand (N.60, N.62).
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s6 / s7 (the staging's write pointer
+; and its half's end), nb_odram / nb_out / nb_lim / nb_over / nb_clk0 / nb_clk / nb_idx / nb_set / nb_att / nb_hnd.
+; OUT: the status's 16 bytes at the area's end (+0 the frame's words, +4 the words that did not fit, +8 the frame's
+; RDP clock ticks, +12 the bands done), nb_clk, nb_wr, nb_hnd and the RDP's DPC through RspqRdpHand; it names no next
+; step (+1012 stays 0: the job ends). KEEPS s0-s7 and sp; ra goes on the stack across the calls. USES a0, a1, t0-t3,
+; t8, t9, k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as scratch,
+; and this step holds nothing in either. RspqRdpHand is compiled (a0, a1, t0, t1 and its frame): t1, t3 and t9 hold
+; across it. The DMA out is waited, so the status lands after every word before it.
+ProcedureNaked NesRspBandE()
   ASM
-    sw ra, global_nb_ra(zero)
-    jal nbsend                               ; the band's end, as segment 2's
-    nop
-nbe_e1:
-    mfc0 at, $4
-    andi at, at, 12
-    bne at, zero, nbe_e1
-    nop
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls below
+    jal nbsend                               ; the staging's rest out, unwaited
+    nop                                      ; (the call's block holds only the stack entry, which no call's slot may take)
+    jal rspqk_dma_idle                       ; every DMA landed before the status goes out behind them
+    nop                                      ; (the call is alone in its block)
     lw t0, global_nb_odram(zero)
-    lw t1, global_nb_out(zero)
-    subu t0, t0, t1
-    srl t0, t0, 3
-    sw t0, global_rspq_scratch+944(zero)
+    lw t1, global_nb_out(zero)               ; the area (kept to the hand)
+    subu t3, t0, t1                          ; the set's bytes written from the area's start (kept to the hand)
+    srl t0, t3, 3
+    sw t0, global_rspq_scratch+944(zero)     ; +0 the frame's words
     lw t0, global_nb_over(zero)
-    sw t0, global_rspq_scratch+948(zero)
-    mfc0 t1, $12
+    sw t0, global_rspq_scratch+948(zero)     ; +4 the words that did not fit
+    mfc0 t8, $12                             ; DPC_CLOCK now ...
     lw t2, global_nb_clk0(zero)
-    subu t1, t1, t2
+    subu t8, t8, t2                          ; ... less the band's start: this band's ticks
     lui t2, 0x00FF
     ori t2, t2, 0xFFFF
-    and t1, t1, t2
+    and t8, t8, t2                           ; (24 bits)
     lw t2, global_nb_clk(zero)
-    addu t2, t2, t1
+    addu t2, t2, t8
     sw t2, global_nb_clk(zero)
-    sw t2, global_rspq_scratch+952(zero)
+    sw t2, global_rspq_scratch+952(zero)     ; +8 the frame's ticks so far
     lw t0, global_nb_idx(zero)
     addiu t0, t0, 1
-    sw t0, global_rspq_scratch+956(zero)
-    lw k1, global_nb_lim(zero)
+    sw t0, global_rspq_scratch+956(zero)     ; +12 the bands done
+    lw k1, global_nb_lim(zero)               ; the status to the area's end
     addiu k0, zero, global_rspq_scratch+944
-    jal nbdo
-    addiu v0, zero, 15
+    jal rspqk_dma_out                        ; waited: it lands behind every word before it
+    addiu v0, zero, 15                       ; (delay slot) 16 bytes
     ; THE HAND (N.62): the set's words written so far; if its frame is attached, handed to the RDP now unless a
     ; START is pending (then the next band's end, or the frame's HAND step, hands them)
-    lw t0, global_nb_odram(zero)
-    lw t1, global_nb_out(zero)
-    subu t0, t0, t1                          ; bytes written
     lw t2, global_nb_set(zero)
-    sll t3, t2, 2
-    sw t0, global_nb_wr(t3)
+    sll t9, t2, 2                            ; the set's word in nb_wr / nb_hnd (kept across the call)
+    sw t3, global_nb_wr(t9)                  ; written so far
     lw t8, global_nb_att(zero)
     srlv t8, t8, t2
     andi t8, t8, 1
     beq t8, zero, nbe_out                    ; not attached: the HAND step hands them
-    lw a0, global_nb_hnd(t3)                 ; (delay slot)
-    beq a0, t0, nbe_out                      ; nothing new
-    addu a1, t1, t0                          ; (delay slot) the end
-    jal rspqrdphand
-    addu a0, t1, a0                          ; (delay slot) the start
+    lw a0, global_nb_hnd(t9)                 ; (delay slot) handed so far, read on both ways
+    beq a0, t3, nbe_out                      ; nothing new
+    addu a1, t1, t3                          ; (delay slot) the list's end, on both ways (dead on the taken one)
+    jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
+    addu a0, t1, a0                          ; (delay slot) its start
     beq a0, zero, nbe_out                    ; a START pending: later
-    lw t2, global_nb_set(zero)               ; (delay slot)
-    sll t2, t2, 2
-    lw t0, global_nb_wr(t2)
-    sw t0, global_nb_hnd(t2)                 ; handed
+    nop                                      ; (the store below must not run on the pending way; nothing else is left)
+    sw t3, global_nb_hnd(t9)                 ; handed: everything written
 nbe_out:
-    lw ra, global_nb_ra(zero)
-    j nbe_return
-    nop
-
-nbe_return:
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
   EndASM
 EndProcedure
 
@@ -2717,7 +2716,7 @@ EndProcedure
 
 ; NesRspCommon (resident) - THE SUBROUTINES EVERY SEGMENT CALLS, by their labels (jal nbdi, jal nbw ...). It is a
 ; ProcedureNaked so that the compiler emits its body as written in the resident code with no frame around it; nothing
-; calls it by name and its first instruction is nbw's: the language has no other form for a block of resident
+; calls it by name and its first instruction is nb_enter's: the language has no other form for a block of resident
 ; subroutines (a block at the top level would run at the program's start). The contract of each subroutine is in the
 ; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
