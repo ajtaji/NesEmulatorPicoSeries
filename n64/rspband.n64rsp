@@ -131,8 +131,10 @@ XIncludeFile "rspband_ids.pmi"
 #NB_ROWS = 352                          ; the empty-row bytes, 8 bank slots x 64 (segment X: its eight-bank cache)
 #NB_NT = 864                            ; the strip's name-table rows, bit 10 = 0 and 1 (2 x 32); a split entry's 104 bytes
 #NB_AT = 928                            ; their attribute rows (2 x 8)
-#NB_STATUS = 944                        ; the status (16) | a split entry's parameters: +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
-                                        ;   +4 PPUMASK, +6 v, +8 its banks (eight halfwords)
+#NB_STATUS = 944                        ; the status (16)
+#NB_SEG_PARAMS = 944                    ; a split entry's parameters (its +80): +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
+                                        ;   +4 PPUMASK, +6 v
+#NB_SEG_BANKS = 952                     ;   its eight bank halfwords (its +88), to 967
 #NB_AM_RA = 960                         ; nbq_am's return address (segment 7)
 #NB_Q_TILE = 964                        ; a blocker's tile; a sprite's xe kept (segment 7)
 #NB_S_LEFT = 968                        ; a split line's segments left (segment 6); the clip flag of the run drawn (7)
@@ -1866,9 +1868,18 @@ EndProcedure
 ; SCRATCH used here: 968 the segments left, 972 the next entry's address; the record's banks (16 bytes: eight halfwords)
 ; are kept in the DMEM globals nb_kbk (an entry's 104 bytes at 864 reach 967).
 ; REGISTERS in the strip: as nbbg's (segment 2), with s1 = xhi.
-Procedure NesRspBandS()
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s0-s7 (the header: REGISTERS), the
+; record (+41 the segments, +44 the first entry, +48 the banks in force), nb_bs, nb_keys, nb_mask. OUT: the segments'
+; rectangles into the frame's words, the record's banks back in force at #NB_REC_BANKS with their tables, nb_kbk, the
+; next step at #NB_NEXT_SEG / #NB_NEXT_PROC (always Q). KEEPS s0-s7 (the strip uses s0-s5 for its own and loads the
+; band's back from nb_bs) and sp; ra goes on the stack across the calls, in nbs_banks and nbs_room (with the tile) the
+; same way. USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp, $v8-$v10, $v16, $v21. Its DMAs are the kernel's
+; rspqk_dma_in (gp and at scratch: nothing here is held in them). nbs_banks and nbs_room are nbb_banks and nbroom
+; (segment 2) written again: a segment cannot call another's code and the resident code has no room for them.
+ProcedureNaked NesRspBandS()
   ASM
-    sw ra, global_nb_ra(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls below
     ctc2 zero, $0
     vxor $v21, $v21, $v21
     addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
@@ -1897,17 +1908,17 @@ nbs_seg:
     beq t0, zero, nbs_done
     addiu t0, t0, -1                         ; (delay slot)
     sw t0, global_rspq_scratch+#NB_S_LEFT(zero)
-    addiu k0, zero, global_rspq_scratch+#NB_NT  ; the entry's 104 bytes (to 967: the words at 968 / 972 are kept)
+    addiu k0, zero, global_rspq_scratch+#NB_NT  ; the entry's 104 bytes (to 967: the words at #NB_S_LEFT / #NB_S_NEXT are kept)
     lw k1, global_rspq_scratch+#NB_S_NEXT(zero)
-    jal nbdi
-    addiu v0, zero, 103
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 103                      ; (delay slot) 104 bytes
     lw t0, global_rspq_scratch+#NB_S_NEXT(zero)
     addiu t0, t0, 104                        ; (#NES_SEG_BYTES)
     sw t0, global_rspq_scratch+#NB_S_NEXT(zero)
-    lw t0, global_rspq_scratch+#NB_STATUS+8(zero)     ; its banks (eight halfwords at the entry's +88) those in force?
-    lw t2, global_rspq_scratch+#NB_STATUS+12(zero)
-    lw t8, global_rspq_scratch+#NB_AM_RA(zero)
-    lw t9, global_rspq_scratch+#NB_Q_TILE(zero)
+    lw t0, global_rspq_scratch+#NB_SEG_BANKS(zero)    ; its banks (eight halfwords at the entry's +88) those in force?
+    lw t2, global_rspq_scratch+#NB_SEG_BANKS+4(zero)
+    lw t8, global_rspq_scratch+#NB_SEG_BANKS+8(zero)
+    lw t9, global_rspq_scratch+#NB_SEG_BANKS+12(zero)
     lw t1, global_rspq_scratch+#NB_REC_BANKS(zero)
     bne t0, t1, nbs_bank
     lw t1, global_rspq_scratch+#NB_REC_BANKS+4(zero)      ; (delay slot)
@@ -1924,8 +1935,8 @@ nbs_bank:
     jal nbs_banks
     sw t9, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
 nbs_bank_ok:
-    lbu t0, global_rspq_scratch+#NB_STATUS(zero)    ; k0
-    lbu t1, global_rspq_scratch+#NB_STATUS+4(zero)    ; PPUMASK
+    lbu t0, global_rspq_scratch+#NB_SEG_PARAMS(zero)    ; k0
+    lbu t1, global_rspq_scratch+#NB_SEG_PARAMS+4(zero)  ; PPUMASK
     sll s5, t0, 3                            ; xlo = 8 k0 ...
     bne t0, zero, nbs_xlo
     andi t1, t1, 2                           ; (delay slot)
@@ -1933,11 +1944,11 @@ nbs_bank_ok:
     nop
     addiu s5, zero, 8                        ; ... 8 for span 0 with the left column hidden
 nbs_xlo:
-    lbu t1, global_rspq_scratch+#NB_STATUS+1(zero)
+    lbu t1, global_rspq_scratch+#NB_SEG_PARAMS+1(zero)
     sll s1, t1, 3                            ; xhi = 8 k1
     slt t1, s5, s1
     beq t1, zero, nbs_seg                    ; nothing of it visible
-    lbu t2, global_rspq_scratch+#NB_STATUS+2(zero)    ; (delay slot) fine X
+    lbu t2, global_rspq_scratch+#NB_SEG_PARAMS+2(zero)  ; (delay slot) fine X
     andi t2, t2, 7
     srl t3, s5, 3                            ; jlo
     sll a4, t3, 3
@@ -1947,7 +1958,7 @@ nbs_xlo:
     srl a6, a6, 3                            ; jhi = (xhi + fine X - 1) >> 3
     subu a6, a6, t3
     addiu a6, a6, 1                          ; the tiles
-    lhu t1, global_rspq_scratch+#NB_STATUS+6(zero)    ; v
+    lhu t1, global_rspq_scratch+#NB_SEG_PARAMS+6(zero)  ; v
     srl t2, t1, 12
     andi t2, t2, 7                           ; fy
     sll s3, t2, 5
@@ -1962,16 +1973,14 @@ nbs_xlo:
     or t8, t8, t9                            ; p of v: coarse X | bit 10 << 5
     subu t8, t8, t0
     addu a7, t8, t3                          ; p of tile jlo: p - k0 + jlo
-    lbu t1, global_rspq_scratch+#NB_STATUS+3(zero)    ; PPUCTRL
+    lbu t1, global_rspq_scratch+#NB_SEG_PARAMS+3(zero)  ; PPUCTRL
     andi t1, t1, 16
-    sll a2, t1, 3                            ; the pair index's half
-    sll gp, t1, 4
-    addiu gp, gp, global_rspq_scratch+#NB_ROWS    ; that half's empty-row bytes
+    sll a2, t1, 4                            ; the segment's pattern half in the empty-row bytes: (PPUCTRL & 16) << 4
 nbs_tile:
     andi t3, a7, 63
     lbu t0, global_rspq_scratch+#NB_NT(t3)      ; the tile
-    addu t8, gp, t0
-    lbu t8, 0(t8)
+    addu t8, a2, t0                          ; its empty-row byte: the half + the tile
+    lbu t8, global_rspq_scratch+#NB_ROWS(t8)
     and t8, t8, a5
     bne t8, zero, nbs_draw
     addiu a7, a7, 1                          ; (delay slot)
@@ -2005,7 +2014,8 @@ nbs_xe:
     sll v1, v1, 3
     addu t8, t8, v1                          ; s = (tile & 1) x 8 + xs - x0
     srl a0, t0, 1
-    addu a0, a0, a2                          ; the pair index
+    srl v1, a2, 1                            ; the half's pair index base (bank slot 4 x 32)
+    addu a0, a0, v1                          ; the pair index
     sll t0, t8, 21
     sll t1, t1, 24
     addiu t2, t2, 32
@@ -2068,19 +2078,20 @@ nbs_end:
     lw s3, global_nb_bs+12(zero)
     lw s4, global_nb_bs+16(zero)
     lw s5, global_nb_bs+20(zero)
-    addiu t0, zero, 7                        ; next: segment 7 (#NES_RSP_SEG_Q), the front sprites
+    addiu t0, zero, #NES_RSP_SEG_Q           ; next: the front sprites under the priority rule
     sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandq
     sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
-    lw ra, global_nb_ra(zero)
-    j nbs_return
-    nop
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
-    ; ==== nbs_banks: the banks at scratch 48 in force: their empty-row bytes (8 DMAs), $v16, the pair table from the
-    ; 32 keys (as NesRspBandA does at a band's start). Nothing is queued (each segment ends with a flush).
-    ; CLOBBERS t0, t1, a0, a1, k0, k1, v0, t8, t9, at, $v9, $v10 ====
+    ; ==== nbs_banks: the banks at #NB_REC_BANKS in force: their empty-row bytes (8 DMAs), $v16, the pair table from
+    ; the 32 keys (nbb_banks, segment 2, written again - the header says why). Nothing is queued (each segment ends
+    ; with a flush). CLOBBERS t0, t1, a0, a1, k0, k1, v0, t8, t9, at, gp, $v9, $v10 ====
 nbs_banks:
-    sw ra, global_nb_raroom(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls
     addu t0, zero, zero
 nbs_mk:
     sll t1, t0, 1
@@ -2090,12 +2101,12 @@ nbs_mk:
     addu k1, k1, t1
     sll k0, t0, 6
     addiu k0, k0, global_rspq_scratch+#NB_ROWS
-    jal nbdi
-    addiu v0, zero, 63
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 63                       ; (delay slot) 64 bytes
     addiu t0, t0, 1
     sltiu t1, t0, 8
     bne t1, zero, nbs_mk
-    nop
+    nop                                      ; (the branch tests the line before it)
     addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
     addiu t0, zero, global_rspq_scratch+#NB_TAB
@@ -2104,7 +2115,7 @@ nbs_tz:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
     bne t0, t1, nbs_tz
-    nop
+    nop                                      ; (the branch tests the line before it)
     addu t0, zero, zero
 nbs_tk:
     sll t1, t0, 2
@@ -2114,24 +2125,25 @@ nbs_tk:
     addiu t0, t0, 1
     sltiu t1, t0, 32
     bne t1, zero, nbs_tk
-    nop
-    lw ra, global_nb_raroom(zero)
+    nop                                      ; (the branch tests the line before it)
+    lw ra, 4(sp)
     jr ra
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
-    ; ==== nbs_room: nbroom (segment 2) here too ====
+    ; ==== nbs_room: nbroom (segment 2) written again - the header says why ====
 nbs_room:
     lw v0, global_nb_rects(zero)
     sltiu v1, v0, 64
     bne v1, zero, nbs_room1
-    nop
-    sw ra, global_nb_raroom(zero)
-    sw a1, global_nb_rtile(zero)
+    nop                                      ; (the branch tests the line before it)
+    addiu sp, sp, -8                         ; the queue is full: ra and the tile kept across the flush
+    sw ra, 4(sp)
     jal nbflush
-    nop
-    lw a1, global_nb_rtile(zero)
-    lw ra, global_nb_raroom(zero)
-    addu v0, zero, zero
+    sw a1, 0(sp)                             ; (delay slot) the rectangle's tile
+    lw a1, 0(sp)
+    lw ra, 4(sp)
+    addiu sp, sp, 8
+    addu v0, zero, zero                      ; the queue's first slot
 nbs_room1:
     addiu v1, v0, 1
     sw v1, global_nb_rects(zero)
@@ -2143,7 +2155,6 @@ nbs_room1:
     sll v0, v0, 4
     jr ra
     addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
-nbs_return:
   EndASM
 EndProcedure
 
