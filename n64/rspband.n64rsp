@@ -140,7 +140,7 @@ EndProcedure
 
 ; NesRspBandA (code segment 1) - a band's first part: its inputs in, the modes, the backdrop, the pair table, the
 ; TLUT, and the sprite selection (NesTwinBand up to "the three layers"). Its registers s0-s7 go to nb_bs.
-Procedure NesRspBandA()
+ProcedureNaked NesRspBandA()
   ASM
     sw ra, global_nb_ra(zero)
     lw t0, global_rspqarg(zero)              ; record 0: the HAND step (N.62), in segment 6
@@ -148,7 +148,7 @@ Procedure NesRspBandA()
     addiu t0, zero, 6                        ; (delay slot)
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrsphand
-    j nba_return
+    jr ra                                    ; (ProcedureNaked: the body's own return; ra the caller's)
     sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
 nba_band:
     jal nb_enter                             ; the caller's s0-s7 kept
@@ -645,7 +645,7 @@ nba_go:
     jal nb_leave
     nop
     lw ra, global_nb_ra(zero)
-    j nba_return
+    jr ra                                    ; (ProcedureNaked: the body's own return)
     nop
 
     ; ==== nbcol: v0 = the RGBA5551 colour of palette byte a0 under the band's mask (the twin's NesTwinColour),
@@ -664,8 +664,6 @@ nbcol1:
     or v0, v0, t9
     jr ra
     ori v0, v0, 1                            ; (delay slot)
-
-nba_return:
   EndASM
 EndProcedure
 
