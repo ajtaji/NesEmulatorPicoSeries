@@ -44,8 +44,8 @@
 ;    and counted at once (lines outside the band hold 8, so "below 8" alone decides).
 ;  - The TLUT: 16 vector stores of 0 and the 25 colours that are not 0.
 ;
-;  THE SCRATCH, as a band's job lays it out (byte offsets from rspq_scratch; the assembly writes the numbers, it
-;  cannot read a # constant - change both together):
+;  THE SCRATCH, as a band's job lays it out (byte offsets from rspq_scratch; the assembly names them by the #NB_
+;  constants after the segment constants below - one place to change):
 ;      0  the record (96)              96  the OAM snapshot (256)        352  the empty-row bytes, 8 banks x 64
 ;    864  the strip's rows of the name tables with bit 10 = 0 and 1 (2 x 32)  928 their attribute rows (2 x 8)
 ;    944  the status (16)
@@ -110,6 +110,50 @@ XIncludeFile "rspband_ids.pmi"
 #RSP_SEGMENT_NesRspHand = 6             ; (the HAND step: a frame's words handed, N.62)
 #RSP_SEGMENT_NesRspBandE = 6            ; (with NesRspBandS: the band's end after segment 7)
 
+; THE SCRATCH LAYOUT BY NAME (byte offsets from rspq_scratch; the header above says what each holds and when). The
+; assembly names them: global_rspq_scratch+#NB_OAM(t2). The record's fields are nes.n64's layout.
+#NB_REC_FIRST = 4                       ; the record (96 bytes at 0): its first line
+#NB_REC_LAST = 12                       ;   its end line (exclusive)
+#NB_REC_V = 20                          ;   v at the first line
+#NB_REC_T = 24                          ;   t
+#NB_REC_FX = 29                         ;   fine X (bits 0-2)
+#NB_REC_MASK = 30                       ;   PPUMASK
+#NB_REC_CTRL = 31                       ;   PPUCTRL
+#NB_REC_NTLOG = 32                      ;   the name-table log's span: from | to << 16 (N.66)
+#NB_REC_MAP = 36                        ;   the name tables' map
+#NB_REC_SEGS = 41                       ;   a split line's segment count (N.60)
+#NB_REC_SETS = 42                       ;   1 when the sprites draw from their own CHR set (8n)
+#NB_REC_EXG = 43                        ;   bit 0 an ExGraphics band, bits 1-5 its bank rule (8o)
+#NB_REC_ENTRY = 44                      ;   a split line's first entry / an ExGraphics band's ExRAM copy (physical)
+#NB_REC_BANKS = 48                      ;   the eight 1 KB CHR bank numbers in force, halfwords (48-63)
+#NB_REC_PAL = 64                        ;   the 32 palette bytes
+#NB_OAM = 96                            ; the OAM snapshot (256): a sprite's y, tile, attributes, x at +0 .. +3
+#NB_ROWS = 352                          ; the empty-row bytes, 8 bank slots x 64 (segment X: its eight-bank cache)
+#NB_NT = 864                            ; the strip's name-table rows, bit 10 = 0 and 1 (2 x 32); a split entry's 104 bytes
+#NB_AT = 928                            ; their attribute rows (2 x 8)
+#NB_STATUS = 944                        ; the status (16) | a split entry's parameters: +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
+                                        ;   +4 PPUMASK, +6 v, +8 its banks (eight halfwords)
+#NB_AM_RA = 960                         ; nbq_am's return address (segment 7)
+#NB_Q_TILE = 964                        ; a blocker's tile; a sprite's xe kept (segment 7)
+#NB_S_LEFT = 968                        ; a split line's segments left (segment 6); the clip flag of the run drawn (7)
+#NB_S_NEXT = 972                        ; a split line's next entry (segment 6)
+#NB_BEHIND = 976                        ; the behind sprites that meet the band: bit i sprite i, +0 sprites 0-31, +4 32-63
+#NB_BLOCKERS = 984                      ; a front sprite's blockers, the same shape (segment 7)
+#NB_PIXELS = 992                        ; the pixels the blockers leave (segment 7)
+#NB_Q_AT = 996                          ; a blocker's attributes; a sprite's xs kept (segment 7)
+#NB_Q_ROW = 1000                        ; a blocker's pair row, 8 bytes (segment 7)
+#NB_Q_C1 = 1004                         ; the run's end column kept across nbq_rect (segment 7)
+#NB_NEXT_SEG = 1012                     ; THE CHAIN: the next step's segment (0: the job ends)
+#NB_NEXT_PROC = 1016                    ;   the next step's procedure, its IMEM address
+#NB_Q = 1024                            ; the rectangle queue, 64 x 16 | at the band's start the colour row (128) | the
+                                        ;   sprite selection's line counts, a halfword a line, lines 0-287 (to #NB_Q+576)
+#NB_TLUT = 1152                         ; the TLUT block (256), at the band's start
+#NB_STAGE = 2048                        ; the output staging's first half (128)
+#NB_STAGE2 = 2176                       ;   its second half
+#NB_STAGE_END = 2304                    ;   where the staging ends (the pair table begins there)
+#NB_TAB = 2304                          ; the pair table (256) | segment X: the strip's ExRAM row (32)
+#NB_XKEYS = 2336                        ; segment X: the 32 TMEM slots' pair keys, halfwords
+
 Global nb_nt.l, nb_mask.l, nb_rgb.l, nb_pair.l, nb_tlut.l, nb_tlutw.l, nb_out.l, nb_lim.l
 Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
@@ -147,10 +191,10 @@ ProcedureNaked NesRspBandA()
     lw t0, global_rspqarg(zero)              ; record 0: the HAND step (N.62), in segment 6
     bne t0, zero, nba_band
     addiu t0, zero, 6                        ; (delay slot)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrsphand
     jr ra                                    ; (ProcedureNaked: the body's own return; ra the caller's)
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nba_band:
     mfc0 t0, $12                             ; DPC_CLOCK at the start (the RSP time, an emulator figure)
     sw t0, global_nb_clk0(zero)
@@ -159,7 +203,7 @@ nba_band:
     lw k1, global_rspqarg(zero)
     jal nbdi
     addiu v0, zero, 95
-    addiu k0, zero, global_rspq_scratch+96
+    addiu k0, zero, global_rspq_scratch+#NB_OAM
     lw k1, global_rspqarg+4(zero)
     jal nbdi
     addiu v0, zero, 255
@@ -172,46 +216,46 @@ nba_band:
     ; sprites (P or Q). A record with equal sets changes nothing here. ----
     lw k1, global_rspqarg(zero)
     addiu k1, k1, 96
-    addiu k0, zero, global_rspq_scratch+2048
+    addiu k0, zero, global_rspq_scratch+#NB_STAGE
     jal nbdi
     addiu v0, zero, 15
-    lw t0, global_rspq_scratch+2048(zero)
+    lw t0, global_rspq_scratch+#NB_STAGE(zero)
     sw t0, global_nb_sbk+0(zero)
-    lw t0, global_rspq_scratch+2052(zero)
+    lw t0, global_rspq_scratch+#NB_STAGE+4(zero)
     sw t0, global_nb_sbk+4(zero)
-    lw t0, global_rspq_scratch+2056(zero)
+    lw t0, global_rspq_scratch+#NB_STAGE+8(zero)
     sw t0, global_nb_sbk+8(zero)
-    lw t0, global_rspq_scratch+2060(zero)
+    lw t0, global_rspq_scratch+#NB_STAGE+12(zero)
     sw t0, global_nb_sbk+12(zero)
-    lbu t0, global_rspq_scratch+42(zero)
+    lbu t0, global_rspq_scratch+#NB_REC_SETS(zero)
     beq t0, zero, nba_sets
     nop
-    lw t0, global_rspq_scratch+48(zero)      ; the background's kept ...
+    lw t0, global_rspq_scratch+#NB_REC_BANKS(zero)      ; the background's kept ...
     sw t0, global_nb_bbk+0(zero)
-    lw t0, global_rspq_scratch+52(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
     sw t0, global_nb_bbk+4(zero)
-    lw t0, global_rspq_scratch+56(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     sw t0, global_nb_bbk+8(zero)
-    lw t0, global_rspq_scratch+60(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)
     sw t0, global_nb_bbk+12(zero)
     lw t0, global_nb_sbk+0(zero)             ; ... the sprites' in force
-    sw t0, global_rspq_scratch+48(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
     lw t0, global_nb_sbk+4(zero)
-    sw t0, global_rspq_scratch+52(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
     lw t0, global_nb_sbk+8(zero)
-    sw t0, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     lw t0, global_nb_sbk+12(zero)
-    sw t0, global_rspq_scratch+60(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)
 nba_sets:
     addu t0, zero, zero                      ; the bank slot, 0-7
 nb_mk:
     sll t1, t0, 1
-    lhu t1, global_rspq_scratch+48(t1)       ; its 1 KB bank number (a halfword: 0-511)
+    lhu t1, global_rspq_scratch+#NB_REC_BANKS(t1)       ; its 1 KB bank number (a halfword: 0-511)
     sll t1, t1, 6                            ; 64 tiles a bank, a byte each
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
     sll k0, t0, 6
-    addiu k0, k0, global_rspq_scratch+352
+    addiu k0, k0, global_rspq_scratch+#NB_ROWS
     jal nbdi
     addiu v0, zero, 63
     addiu t0, t0, 1
@@ -235,11 +279,11 @@ nb_mk:
     ; see every value. REGISTERS (free here; the record's fields are loaded after): a1 the position of the last
     ; entry applied, a2 to, a3 the map, a4 the block held (its offset in a table, -1 none), a5 the run's end, a6 its
     ; DMA start, a7 / t9 the entry in DMEM / the run's end in DMEM, t0-t3, t8, v1, a0 per entry.
-    lw a0, global_rspq_scratch+32(zero)      ; from | to << 16
+    lw a0, global_rspq_scratch+#NB_REC_NTLOG(zero)      ; from | to << 16
     andi a1, a0, 0xFFFF                      ; from
     srl a2, a0, 16                           ; to
     beq a1, a2, nbl_done                     ; none
-    lw a3, global_rspq_scratch+36(zero)      ; (delay slot) the map
+    lw a3, global_rspq_scratch+#NB_REC_MAP(zero)      ; (delay slot) the map
     addiu a4, zero, -1                       ; no block held
 nbl_run:
     addiu a1, a1, 4
@@ -263,11 +307,11 @@ nbl_len:
     addiu k1, k1, 8192                       ; the ring
     addu k1, k1, a6
     jal nbdi
-    addiu k0, zero, global_rspq_scratch+1024 ; (delay slot)
+    addiu k0, zero, global_rspq_scratch+#NB_Q ; (delay slot)
     subu a7, a1, a6
-    addiu a7, a7, global_rspq_scratch+1024   ; the first entry in DMEM
+    addiu a7, a7, global_rspq_scratch+#NB_Q   ; the first entry in DMEM
     subu t9, a5, a6
-    addiu t9, t9, global_rspq_scratch+1024   ; the run's end in DMEM
+    addiu t9, t9, global_rspq_scratch+#NB_Q   ; the run's end in DMEM
 nbl_entry:
     lw t0, 0(a7)                             ; the entry
     srl t1, t0, 8                            ; its CIRAM offset
@@ -278,7 +322,7 @@ nbl_entry:
     nop
     lw k1, global_nb_nt(zero)
     addu k1, k1, a4
-    addiu k0, zero, global_rspq_scratch+864
+    addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80                           ; skip 1016, 4 rows, 8 bytes
     jal nbdo                                 ; the held block back
     ori v0, v0, 0x3007                       ; (delay slot)
@@ -286,7 +330,7 @@ nbl_in:
     addu a4, t2, zero
     lw k1, global_nb_nt(zero)
     addu k1, k1, a4
-    addiu k0, zero, global_rspq_scratch+864
+    addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80
     jal nbdi                                 ; the entry's block of all four tables
     ori v0, v0, 0x3007                       ; (delay slot)
@@ -294,7 +338,7 @@ nbl_put:
     srl t1, t1, 10
     andi t1, t1, 3                           ; the entry's CIRAM slot
     addu t8, a3, zero                        ; the map, table 0 first
-    addiu v1, t3, global_rspq_scratch+864    ; table 0's byte
+    addiu v1, t3, global_rspq_scratch+#NB_NT    ; table 0's byte
     addiu a0, zero, 4
 nbl_t:
     andi t2, t8, 3
@@ -313,7 +357,7 @@ nbl_tn:
     nop
     lw k1, global_nb_nt(zero)                ; the held block back (one is held: the run had an entry)
     addu k1, k1, a4
-    addiu k0, zero, global_rspq_scratch+864
+    addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80
     jal nbdo
     ori v0, v0, 0x3007                       ; (delay slot)
@@ -352,16 +396,16 @@ nb_k0:
 nb_nf:
     sw t1, global_nb_descs(zero)             ; tiles 0-3 unknown at every band
     ; ---- the record's fields ----
-    lw s0, global_rspq_scratch+4(zero)       ; first
-    lw s1, global_rspq_scratch+12(zero)      ; last (exclusive)
-    lbu s2, global_rspq_scratch+31(zero)     ; ctrl
-    lbu s3, global_rspq_scratch+30(zero)     ; mask
-    lbu s4, global_rspq_scratch+29(zero)
+    lw s0, global_rspq_scratch+#NB_REC_FIRST(zero)       ; first
+    lw s1, global_rspq_scratch+#NB_REC_LAST(zero)      ; last (exclusive)
+    lbu s2, global_rspq_scratch+#NB_REC_CTRL(zero)     ; ctrl
+    lbu s3, global_rspq_scratch+#NB_REC_MASK(zero)     ; mask
+    lbu s4, global_rspq_scratch+#NB_REC_FX(zero)
     andi s4, s4, 7                           ; fx
-    lw s5, global_rspq_scratch+24(zero)
+    lw s5, global_rspq_scratch+#NB_REC_T(zero)
     andi s5, s5, 0x7FFF                      ; t
-    addiu s6, zero, global_rspq_scratch+2048 ; the staging's first half
-    addiu s7, zero, global_rspq_scratch+2176
+    addiu s6, zero, global_rspq_scratch+#NB_STAGE ; the staging's first half
+    addiu s7, zero, global_rspq_scratch+#NB_STAGE2
     sw s0, global_nb_bs+0(zero)              ; the band's copy of s0-s5 for the strip code (the header: REGISTERS)
     sw s1, global_nb_bs+4(zero)
     sw s2, global_nb_bs+8(zero)
@@ -370,7 +414,7 @@ nb_nf:
     sw s5, global_nb_bs+20(zero)
     ; ---- the vector constants: VCO 0, $v16 the bank numbers, $v20 lane 0 = 8 / lane 1 = 1, $v21 = 0 ----
     ctc2 zero, $0
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)                       ; bank slot b in lane b (the record's eight halfwords, 16-byte aligned)
     vxor $v21, $v21, $v21
     addiu t0, zero, 8
@@ -378,8 +422,8 @@ nb_nf:
     addiu t0, zero, 1
     mtc2 t0, $v20[2]
     ; ---- the pair table: 256 bytes of 0, then every key's entries ----
-    addiu t0, zero, global_rspq_scratch+2304
-    addiu t1, zero, global_rspq_scratch+2560
+    addiu t0, zero, global_rspq_scratch+#NB_TAB
+    addiu t1, zero, global_rspq_scratch+#NB_TAB+256
 nb_tz:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
@@ -401,7 +445,7 @@ nb_tk:
     sll t0, t0, 7
     lw k1, global_nb_rgb(zero)
     addu k1, k1, t0
-    addiu k0, zero, global_rspq_scratch+1024
+    addiu k0, zero, global_rspq_scratch+#NB_Q
     jal nbdi
     addiu v0, zero, 127
     ; ---- the modes, the backdrop ----
@@ -420,7 +464,7 @@ nb_tk:
     jal nbw
     ori a1, a1, 0xF6FB                       ; SET_COMBINE: PRIM
     jal nbcol
-    lbu a0, global_rspq_scratch+64(zero)     ; (delay slot) palette byte 0, the call's argument
+    lbu a0, global_rspq_scratch+#NB_REC_PAL(zero)     ; (delay slot) palette byte 0, the call's argument
     srl t0, v0, 11                           ; SET_PRIM_COLOR: the 5-bit fields widened to 8
     andi t0, t0, 31
     sll t1, t0, 3
@@ -455,28 +499,28 @@ nb_tk:
     sw t0, global_nb_pipe(zero)
     ; ---- the TLUT: entry 16p + c is, for c < 4, the colour of palette byte 4p + c (c = 0: byte 0's, alpha 0);
     ; every other entry 0. So 16 stores of 0, byte 0's colour in the 8 entries c = 0, and 24 colours. ----
-    addiu t0, zero, global_rspq_scratch+1152
-    addiu t1, zero, global_rspq_scratch+1408
+    addiu t0, zero, global_rspq_scratch+#NB_TLUT
+    addiu t1, zero, global_rspq_scratch+#NB_TLUT+256
 nb_tl0:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
     bne t0, t1, nb_tl0
     nop
     jal nbcol
-    lbu a0, global_rspq_scratch+64(zero)     ; (delay slot) palette byte 0, the call's argument
+    lbu a0, global_rspq_scratch+#NB_REC_PAL(zero)     ; (delay slot) palette byte 0, the call's argument
     andi t3, v0, 0xFFFE                      ; byte 0's colour, alpha 0: transparent
     addu t0, zero, zero                      ; 4p
 nb_tl:
     sll t1, t0, 3                            ; entry 16p's byte offset, 32p
-    sh t3, global_rspq_scratch+1152(t1)
+    sh t3, global_rspq_scratch+#NB_TLUT(t1)
     addiu t2, zero, 1                        ; c
 nb_tlc:
     addu a0, t0, t2
     jal nbcol
-    lbu a0, global_rspq_scratch+64(a0)       ; (delay slot) palette byte 4p + c, the call's argument
+    lbu a0, global_rspq_scratch+#NB_REC_PAL(a0)       ; (delay slot) palette byte 4p + c, the call's argument
     sll t8, t2, 1
     addu t8, t8, t1
-    sh v0, global_rspq_scratch+1152(t8)
+    sh v0, global_rspq_scratch+#NB_TLUT(t8)
     addiu t2, t2, 1
     sltiu t8, t2, 4
     bne t8, zero, nb_tlc
@@ -489,7 +533,7 @@ nb_tlc:
     sll t0, t0, 8                            ; idx x 256
     lw k1, global_nb_tlutw(zero)
     addu k1, k1, t0
-    addiu k0, zero, global_rspq_scratch+1152
+    addiu k0, zero, global_rspq_scratch+#NB_TLUT
     jal nbdo                                 ; the band's TLUT block out
     addiu v0, zero, 255
     jal nbsp
@@ -522,8 +566,8 @@ nb_tlc:
     jal nbw
     ori a1, a1, 0xF279                       ; SET_COMBINE: TEXEL0 (no primitive since the sync)
     ; ---- the sprites each line shows: the first eight in OAM order (NesTwinDrawn, kept per sprite as rows) ----
-    sw zero, global_rspq_scratch+976(zero)   ; the behind sprites that meet the band (bit i: sprite i; 976 sprites
-    sw zero, global_rspq_scratch+980(zero)   ; 0-31, 980 sprites 32-63): the priority rule's blockers (N.60)
+    sw zero, global_rspq_scratch+#NB_BEHIND(zero)   ; the behind sprites that meet the band (bit i: sprite i; 976 sprites
+    sw zero, global_rspq_scratch+#NB_BEHIND+4(zero)   ; 0-31, 980 sprites 32-63): the priority rule's blockers (N.60)
     andi t0, s3, 16
     beq t0, zero, nba_done                   ; no sprites: the layers do not read the rows
     andi t0, s2, 32                          ; (delay slot)
@@ -536,17 +580,17 @@ nb_h8:
     ; each line's count, a halfword for lines 0-287: 8 outside [first, end) - so "count below 8" alone decides
     ; a row, as the twin's in-band test and count do together - and 0 in the band
     vadd $v22, $v21, $v20[0]                 ; 8 in every lane
-    addiu t0, zero, global_rspq_scratch+1024
-    addiu t1, zero, global_rspq_scratch+1600
+    addiu t0, zero, global_rspq_scratch+#NB_Q
+    addiu t1, zero, global_rspq_scratch+#NB_Q+576
 nb_cz:
     sqv $v22[0], 0(t0)
     addiu t0, t0, 16
     bne t0, t1, nb_cz
     nop
     sll t0, s0, 1
-    addiu t0, t0, global_rspq_scratch+1024   ; the count of line first ...
+    addiu t0, t0, global_rspq_scratch+#NB_Q   ; the count of line first ...
     sll t1, s1, 1
-    addiu t1, t1, global_rspq_scratch+1024   ; ... and of line end
+    addiu t1, t1, global_rspq_scratch+#NB_Q   ; ... and of line end
     subu t2, t1, t0
     slti t2, t2, 16
     bne t2, zero, nb_cs                      ; fewer than 8 lines: one by one
@@ -576,13 +620,13 @@ nb_cd:
     addiu v1, v1, -1                         ; y - lo below this: the sprite meets the band
     addu t2, zero, zero                      ; sprite i x 4
 nb_si:
-    lbu t1, global_rspq_scratch+96(t2)       ; its y
+    lbu t1, global_rspq_scratch+#NB_OAM(t2)       ; its y
     subu t0, t1, t3
     sltu t0, t0, v1
     beq t0, zero, nb_sn                      ; not in the band: no rows
     addu a1, zero, zero                      ; (delay slot) the rows drawn
     sll t0, t1, 1
-    addiu t0, t0, global_rspq_scratch+1026   ; the count of line y + 1
+    addiu t0, t0, global_rspq_scratch+#NB_Q+2   ; the count of line y + 1
     lqv $v23[0], 0(t0)                       ; lines y + 1 .. y + 8 (the load pair)
     lrv $v23[0], 16(t0)
     vlt $v24, $v23, $v20[0]                  ; VCC: the rows whose line has fewer than 8
@@ -610,7 +654,7 @@ nb_sn:
     srl t0, t2, 1
     sh a1, global_nb_srows(t0)
     beq a1, zero, nb_sn2                     ; it meets the band ...
-    lbu t0, global_rspq_scratch+98(t2)       ; (delay slot) its attributes
+    lbu t0, global_rspq_scratch+#NB_OAM+2(t2)       ; (delay slot) its attributes
     andi t0, t0, 32
     beq t0, zero, nb_sn2                     ; ... behind the background: a possible blocker
     srl t0, t2, 2                            ; (delay slot) i
@@ -619,9 +663,9 @@ nb_sn:
     sllv at, at, t1
     srl t0, t0, 5
     sll t0, t0, 2                            ; the bitmap's word
-    lw t1, global_rspq_scratch+976(t0)
+    lw t1, global_rspq_scratch+#NB_BEHIND(t0)
     or t1, t1, at
-    sw t1, global_rspq_scratch+976(t0)
+    sw t1, global_rspq_scratch+#NB_BEHIND(t0)
 nb_sn2:
     addiu t2, t2, 4
     sltiu t0, t2, 256
@@ -635,14 +679,14 @@ nba_done:
     addiu t0, zero, 2                        ; (delay slot) segment 2
     sw zero, global_nb_phase(zero)           ; phase 0
     addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandp
     j nba_go
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nba_b:
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandb
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
 nba_go:
     lw ra, global_nb_ra(zero)
     jr ra                                    ; (ProcedureNaked: the body's own return)
@@ -657,7 +701,7 @@ nbcol:
     andi a0, a0, 48                          ; greyscale
 nbcol1:
     sll a0, a0, 1
-    lhu v0, global_rspq_scratch+1024(a0)
+    lhu v0, global_rspq_scratch+#NB_Q(a0)
     andi t9, v0, 31
     sll t9, t9, 1
     andi v0, v0, 0xFFC0
@@ -675,16 +719,16 @@ Procedure NesRspBandB()
   ASM
     sw ra, global_nb_ra(zero)
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
-    lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments draw
+    lbu t0, global_rspq_scratch+#NB_REC_SEGS(zero)     ; a split line's record (N.60, +41 its segment count): its segments draw
     bne t0, zero, nb_split                   ; the background (segment 6), then the front sprites and the end (7, 6);
     nop                                      ; the set in force stays the sprites' for Q
-    lbu t0, global_rspq_scratch+43(zero)     ; an ExGraphics band (the MMC5's ExRAM mode 1, mapper modules 8o: +43 bit 0)
+    lbu t0, global_rspq_scratch+#NB_REC_EXG(zero)     ; an ExGraphics band (the MMC5's ExRAM mode 1, mapper modules 8o: +43 bit 0)
     andi t0, t0, 1                           ; with the sprites off (A names B then, not P): its background is segment
     bne t0, zero, nb_tox                     ; X's, which names the steps after it itself
     nop
     jal nbb_bgset                            ; the background's set in force (nothing when the sets are one)
     nop
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
     andi t0, s3, 8
     beq t0, zero, nb_ph1
@@ -692,18 +736,18 @@ Procedure NesRspBandB()
     jal nbbg
     nop
 nb_ph1:
-    lw t0, global_rspq_scratch+976(zero)     ; a behind sprite meets the band: the front sprites under the
-    lw t1, global_rspq_scratch+980(zero)     ; priority rule (segment 7), then the band's end (6)
+    lw t0, global_rspq_scratch+#NB_BEHIND(zero)     ; a behind sprite meets the band: the front sprites under the
+    lw t1, global_rspq_scratch+#NB_BEHIND+4(zero)     ; priority rule (segment 7), then the band's end (6)
     or t0, t0, t1
     beq t0, zero, nb_ph1b
     nop
     jal nbb_sprset                           ; the sprites' set in force for Q
     nop
     addiu t0, zero, 7                        ; (#NES_RSP_SEG_Q)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandq
     j nbb_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nb_ph1b:
     andi t0, s3, 16
     beq t0, zero, nb_ph2
@@ -713,27 +757,27 @@ nb_ph1b:
     addiu t0, zero, 2
     sw t0, global_nb_phase(zero)             ; phase 2
     addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandp
     j nbb_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nb_tox:
     addiu t0, zero, 9                        ; (#NES_RSP_SEG_X)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandx
     j nbb_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nb_split:
     addiu t0, zero, 6                        ; (#NES_RSP_SEG_S)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbands
     j nbb_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nb_ph2:
     addiu t0, zero, 6                        ; the band's end: segment 6 (NesRspBandE: the status, then the hand)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
 nbb_out:
     lw ra, global_nb_ra(zero)
     j nbb_return
@@ -744,25 +788,25 @@ nbb_out:
     ; steps' boundaries are flushes (nothing queued names a slot by position), so the pair table may be rebuilt.
     ; CLOBBERS nbb_banks' and t2 ====
 nbb_bgset:
-    lbu t2, global_rspq_scratch+42(zero)
+    lbu t2, global_rspq_scratch+#NB_REC_SETS(zero)
     beq t2, zero, nbb_set_none
     addiu t2, zero, global_nb_bbk            ; (delay slot)
     j nbb_setfrom
     nop
 nbb_sprset:
-    lbu t2, global_rspq_scratch+42(zero)
+    lbu t2, global_rspq_scratch+#NB_REC_SETS(zero)
     beq t2, zero, nbb_set_none
     addiu t2, zero, global_nb_sbk            ; (delay slot)
 nbb_setfrom:
     lw t0, 0(t2)
-    sw t0, global_rspq_scratch+48(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
     lw t0, 4(t2)
-    sw t0, global_rspq_scratch+52(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
     lw t0, 8(t2)
-    sw t0, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     lw t0, 12(t2)
     j nbb_banks                              ; a tail: nbb_banks returns to the caller
-    sw t0, global_rspq_scratch+60(zero)      ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
 nbb_set_none:
     jr ra
     nop
@@ -775,22 +819,22 @@ nbb_banks:
     addu t0, zero, zero
 nbb_mk:
     sll t1, t0, 1
-    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
+    lhu t1, global_rspq_scratch+#NB_REC_BANKS(t1)       ; the slot's bank number (a halfword)
     sll t1, t1, 6
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
     sll k0, t0, 6
-    addiu k0, k0, global_rspq_scratch+352
+    addiu k0, k0, global_rspq_scratch+#NB_ROWS
     jal nbdi
     addiu v0, zero, 63
     addiu t0, t0, 1
     sltiu t1, t0, 8
     bne t1, zero, nbb_mk
     nop
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
-    addiu t0, zero, global_rspq_scratch+2304
-    addiu t1, zero, global_rspq_scratch+2560
+    addiu t0, zero, global_rspq_scratch+#NB_TAB
+    addiu t1, zero, global_rspq_scratch+#NB_TAB+256
 nbb_tz:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
@@ -835,12 +879,12 @@ nbbg_x:
     subu t2, t2, t0
     sw t2, global_nb_jn(zero)                ; how many: jhi + 1 - jlo
     addu a3, s0, zero                        ; L = first
-    lw t0, global_rspq_scratch+20(zero)
+    lw t0, global_rspq_scratch+#NB_REC_V(zero)
     sw t0, global_nb_vnext(zero)             ; v at the first line
     andi t0, s2, 16
     sll a2, t0, 3                            ; the pair index's half: (PPUCTRL & 16) << 3
     sll gp, t0, 4
-    addiu gp, gp, global_rspq_scratch+352    ; that half's empty-row bytes
+    addiu gp, gp, global_rspq_scratch+#NB_ROWS    ; that half's empty-row bytes
     addu s5, t1, zero                        ; xmin
 nbbg_strip:
     slt t0, a3, s1
@@ -889,7 +933,7 @@ nbbg_n:
     lw k1, global_nb_nt(zero)
     addu k1, k1, t0
     addu k1, k1, v1
-    addiu k0, zero, global_rspq_scratch+864
+    addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3E00                           ; skip 992, 2 rows, 32 bytes
     jal nbdi
     ori v0, v0, 0x101F
@@ -899,7 +943,7 @@ nbbg_n:
     lw k1, global_nb_nt(zero)
     addu k1, k1, t0
     addu k1, k1, v1
-    addiu k0, zero, global_rspq_scratch+928
+    addiu k0, zero, global_rspq_scratch+#NB_AT
     lui v0, 0x3F80                           ; skip 1016, 2 rows, 8 bytes
     jal nbdi
     ori v0, v0, 0x1007
@@ -915,7 +959,7 @@ nbbg_n:
     lw a6, global_nb_jn(zero)
 nbbg_tile:
     andi t3, a7, 63
-    lbu t0, global_rspq_scratch+864(t3)      ; the tile
+    lbu t0, global_rspq_scratch+#NB_NT(t3)      ; the tile
     addu t8, gp, t0
     lbu t8, 0(t8)                            ; its empty-row byte
     and t8, t8, a5
@@ -931,7 +975,7 @@ nbbg_next:
     nop
 nbbg_draw:
     srl t8, t3, 2
-    lbu t1, global_rspq_scratch+928(t8)      ; its attribute byte
+    lbu t1, global_rspq_scratch+#NB_AT(t8)      ; its attribute byte
     andi t8, t3, 2
     or t8, t8, s4
     srlv t1, t1, t8
@@ -961,7 +1005,7 @@ nbd_xe:
     addiu t9, t9, 32
     sll t2, t9, 14
     or t2, t2, s0                            ; w0 = TEXTURE_RECTANGLE | (xe + 32) << 14 | L1 << 2
-    lbu v0, global_rspq_scratch+2304(a0)     ; the pair's slot + 1 (0: absent)
+    lbu v0, global_rspq_scratch+#NB_TAB(a0)     ; the pair's slot + 1 (0: absent)
     beq v0, zero, nbd_miss
     addiu v0, v0, -1                         ; (delay slot)
     lw t8, global_nb_pinm(zero)              ; pinned
@@ -1048,7 +1092,7 @@ nbroom1:
     sw t9, global_nb_qtiles(zero)
     sll v0, v0, 4
     jr ra
-    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+    addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
 
 nbb_return:
   EndASM
@@ -1063,7 +1107,7 @@ Procedure NesRspBandP()
   ASM
     sw ra, global_nb_ra(zero)
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
     lw t0, global_nb_phase(zero)
     beq t0, zero, nbp_draw
@@ -1075,10 +1119,10 @@ nbp_draw:
     lw t0, global_nb_phase(zero)
     bne t0, zero, nbp_end
     addiu t0, zero, 6                        ; (delay slot) segment 6
-    lbu t1, global_rspq_scratch+41(zero)     ; phase 0 done: a split line's record (+41 its segment count) to S ...
+    lbu t1, global_rspq_scratch+#NB_REC_SEGS(zero)     ; phase 0 done: a split line's record (+41 its segment count) to S ...
     bne t1, zero, nbp_s
     addiu t1, zero, nesrspbands              ; (delay slot)
-    lbu t2, global_rspq_scratch+43(zero)     ; ... an ExGraphics band (+43 bit 0, mapper modules 8o) to X (segment 9) ...
+    lbu t2, global_rspq_scratch+#NB_REC_EXG(zero)     ; ... an ExGraphics band (+43 bit 0, mapper modules 8o) to X (segment 9) ...
     andi t2, t2, 1
     addiu t0, zero, 9
     bne t2, zero, nbp_s
@@ -1086,13 +1130,13 @@ nbp_draw:
     addiu t0, zero, 2                        ; ... else the background, B
     addiu t1, zero, nesrspbandb
 nbp_s:
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     j nbp_out
-    sw t1, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t1, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nbp_end:
-    sw t0, global_rspq_scratch+1012(zero)    ; phase 2 done: the band's end (NesRspBandE)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)    ; phase 2 done: the band's end (NesRspBandE)
     addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
 nbp_out:
     lw ra, global_nb_ra(zero)
     j nbp_return
@@ -1121,7 +1165,7 @@ nbp_room1:
     sw t9, global_nb_qtiles(zero)
     sll v0, v0, 4
     jr ra
-    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+    addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
 
     ; ==== THE SPRITES (phases 0 and 2): a0 = 1 the behind-background ones, 0 the front ones; highest index first ====
 nbspr:
@@ -1134,14 +1178,14 @@ nbsp_i:
     lhu a5, global_nb_srows(v1)              ; the rows the selection drew (bit r: line y + 1 + r)
     beq a5, zero, nbsp_next                  ; none: nothing of it in this band
     nop
-    lbu t3, global_rspq_scratch+98(a2)       ; at
+    lbu t3, global_rspq_scratch+#NB_OAM+2(a2)       ; at
     srl v1, t3, 5
     andi v1, v1, 1
     bne v1, a6, nbsp_next                    ; not this phase's
     nop
     sw t3, global_nb_sat(zero)
-    lbu t0, global_rspq_scratch+96(a2)       ; y
-    lbu t1, global_rspq_scratch+99(a2)       ; x0
+    lbu t0, global_rspq_scratch+#NB_OAM(a2)       ; y
+    lbu t1, global_rspq_scratch+#NB_OAM+3(a2)       ; x0
     sw t1, global_nb_sx0(zero)
     addiu t2, t1, 8
     slti v1, t2, 257
@@ -1191,7 +1235,7 @@ nbsp_r1x:
     subu gp, a7, a3
     addiu gp, gp, -1                         ; flipped: rr = h - 1 - r
 nbsp_nf:
-    lbu v1, global_rspq_scratch+97(a2)       ; tile
+    lbu v1, global_rspq_scratch+#NB_OAM+1(a2)       ; tile
     addiu t3, zero, 8
     bne a7, t3, nbsp_16
     nop
@@ -1230,7 +1274,7 @@ nbsp_lohi:
     addiu t9, t9, -1
     sllv t9, t9, v1                          ; the rows
     srl v1, a0, 4                            ; the tile's empty-row byte: bank slot x 64 + tile = a >> 4
-    lbu v1, global_rspq_scratch+352(v1)
+    lbu v1, global_rspq_scratch+#NB_ROWS(v1)
     and v1, v1, t9
     beq v1, zero, nbsp_runx                  ; empty: not drawn
     nop
@@ -1342,11 +1386,11 @@ Procedure NesRspBandX()
     ctc2 zero, $0                            ; the vector state again (VCO 0)
     ; ---- the cache's tags all none, and $v16 the same: nbtab inert ----
     addiu t0, zero, -1
-    sw t0, global_rspq_scratch+48(zero)
-    sw t0, global_rspq_scratch+52(zero)
-    sw t0, global_rspq_scratch+56(zero)
-    sw t0, global_rspq_scratch+60(zero)
-    addiu t0, zero, global_rspq_scratch+48
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
     lqv $v17[0], 0(t0)
     sw zero, global_nb_xnext(zero)
@@ -1365,7 +1409,7 @@ nbx_k:
     lw t1, global_nb_keys(t1)
     sra t1, t1, 5
     sll t2, t0, 1
-    sh t1, global_rspq_scratch+2336(t2)
+    sh t1, global_rspq_scratch+#NB_XKEYS(t2)
     addiu t0, t0, 1
     sltiu t1, t0, 32
     bne t1, zero, nbx_k
@@ -1373,7 +1417,7 @@ nbx_k:
     jal nbx_keys
     nop
     ; ---- the bank rule's two numbers from +43: 63 >> k (bits 3-5) and hi' << 6 (bits 1-2) ----
-    lbu t0, global_rspq_scratch+43(zero)
+    lbu t0, global_rspq_scratch+#NB_REC_EXG(zero)
     srl t1, t0, 3
     andi t1, t1, 7
     addiu t2, zero, 63
@@ -1389,18 +1433,18 @@ nbx_k:
     jal nbx_bg
     nop
 nbx_layers:
-    lw t0, global_rspq_scratch+976(zero)     ; a behind sprite meets the band: the front sprites under the
-    lw t1, global_rspq_scratch+980(zero)     ; priority rule (segment 7), then the band's end (6)
+    lw t0, global_rspq_scratch+#NB_BEHIND(zero)     ; a behind sprite meets the band: the front sprites under the
+    lw t1, global_rspq_scratch+#NB_BEHIND+4(zero)     ; priority rule (segment 7), then the band's end (6)
     or t0, t0, t1
     beq t0, zero, nbx_ph1b
     nop
     jal nbx_sprset                           ; the sprites' set in force for Q
     nop
     addiu t0, zero, 7                        ; (#NES_RSP_SEG_Q)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandq
     j nbx_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nbx_ph1b:
     andi t0, s3, 16
     beq t0, zero, nbx_ph2
@@ -1410,15 +1454,15 @@ nbx_ph1b:
     addiu t0, zero, 2
     sw t0, global_nb_phase(zero)             ; phase 2
     addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandp
     j nbx_out
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nbx_ph2:
     addiu t0, zero, 6                        ; the band's end: segment 6 (NesRspBandE)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
 nbx_out:
     lw ra, global_nb_ra(zero)
     j nbx_return
@@ -1426,7 +1470,7 @@ nbx_out:
 
     ; ==== nbx_keys: $v11-$v14 = the 32 halfword pair indices at scratch 2336. Leaf: CLOBBERS t8 ====
 nbx_keys:
-    addiu t8, zero, global_rspq_scratch+2336
+    addiu t8, zero, global_rspq_scratch+#NB_XKEYS
     lqv $v11[0], 0(t8)
     lqv $v12[0], 16(t8)
     lqv $v13[0], 32(t8)
@@ -1440,32 +1484,32 @@ nbx_keys:
 nbx_sprset:
     sw ra, global_nb_raroom(zero)
     lw t0, global_nb_sbk+0(zero)
-    sw t0, global_rspq_scratch+48(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
     lw t0, global_nb_sbk+4(zero)
-    sw t0, global_rspq_scratch+52(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
     lw t0, global_nb_sbk+8(zero)
-    sw t0, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     lw t0, global_nb_sbk+12(zero)
-    sw t0, global_rspq_scratch+60(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)
     addu t0, zero, zero
 nbx_mk:
     sll t1, t0, 1
-    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
+    lhu t1, global_rspq_scratch+#NB_REC_BANKS(t1)       ; the slot's bank number (a halfword)
     sll t1, t1, 6
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
     sll k0, t0, 6
-    addiu k0, k0, global_rspq_scratch+352
+    addiu k0, k0, global_rspq_scratch+#NB_ROWS
     jal nbdi
     addiu v0, zero, 63
     addiu t0, t0, 1
     sltiu t1, t0, 8
     bne t1, zero, nbx_mk
     nop
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
-    addiu t0, zero, global_rspq_scratch+2304
-    addiu t1, zero, global_rspq_scratch+2560
+    addiu t0, zero, global_rspq_scratch+#NB_TAB
+    addiu t1, zero, global_rspq_scratch+#NB_TAB+256
 nbx_tz:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
@@ -1506,7 +1550,7 @@ nbx_x:
     subu t2, t2, t0
     sw t2, global_nb_jn(zero)                ; how many: jhi + 1 - jlo
     addu a3, s0, zero                        ; L = first
-    lw t0, global_rspq_scratch+20(zero)
+    lw t0, global_rspq_scratch+#NB_REC_V(zero)
     sw t0, global_nb_vnext(zero)             ; v at the first line
     lw a2, global_nb_xm(zero)                ; the ExRAM byte's bank mask: 63 >> k
     lw gp, global_nb_xh(zero)                ; the $5130 bits << 6
@@ -1556,13 +1600,13 @@ nbx_n:
     lw k1, global_nb_nt(zero)
     addu k1, k1, t0
     addu k1, k1, v1
-    addiu k0, zero, global_rspq_scratch+864
+    addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3E00                           ; skip 992, 2 rows, 32 bytes
     jal nbdi
     ori v0, v0, 0x101F
-    lw k1, global_rspq_scratch+44(zero)      ; the ExRAM snapshot (physical, 8-aligned)
+    lw k1, global_rspq_scratch+#NB_REC_ENTRY(zero)      ; the ExRAM snapshot (physical, 8-aligned)
     addu k1, k1, v1                          ; + coarse Y x 32
-    addiu k0, zero, global_rspq_scratch+2304
+    addiu k0, zero, global_rspq_scratch+#NB_TAB
     jal nbdi
     addiu v0, zero, 31                       ; (delay slot) 32 bytes
     andi t8, t1, 31
@@ -1575,9 +1619,9 @@ nbx_n:
     lw a6, global_nb_jn(zero)
 nbx_tile:
     andi t3, a7, 63
-    lbu t0, global_rspq_scratch+864(t3)      ; the tile
+    lbu t0, global_rspq_scratch+#NB_NT(t3)      ; the tile
     andi t8, t3, 31                          ; coarse X: the ExRAM row's byte (both tables index the same one)
-    lbu t1, global_rspq_scratch+2304(t8)     ; e
+    lbu t1, global_rspq_scratch+#NB_TAB(t8)     ; e
     and t9, t1, a2                           ; e & (63 >> k)
     or t9, t9, gp                            ; | hi' << 6: the 4 KB bank
     sll t9, t9, 2
@@ -1600,7 +1644,7 @@ nbx_chit:
     sll v1, v1, 6
     andi t8, t0, 63
     addu v1, v1, t8
-    lbu t8, global_rspq_scratch+352(v1)      ; the tile's empty-row byte
+    lbu t8, global_rspq_scratch+#NB_ROWS(v1)      ; the tile's empty-row byte
     and t8, t8, a5
     bne t8, zero, nbx_draw                   ; a row of it in the strip has a pixel
     addiu a7, a7, 1                          ; (delay slot)
@@ -1618,15 +1662,15 @@ nbx_cmiss:
     andi t8, t8, 7
     sw t8, global_nb_xnext(zero)
     sll t8, v1, 1
-    sh t9, global_rspq_scratch+48(t8)        ; its tag
+    sh t9, global_rspq_scratch+#NB_REC_BANKS(t8)        ; its tag
     sll k0, v1, 6
-    addiu k0, k0, global_rspq_scratch+352
+    addiu k0, k0, global_rspq_scratch+#NB_ROWS
     sll k1, t9, 6
     lw t8, global_nb_mask(zero)
     addu k1, k1, t8                          ; the bank's 64 empty-row bytes (NesChrMask + bank x 64)
     jal nbdi
     addiu v0, zero, 63                       ; (delay slot)
-    addiu t8, zero, global_rspq_scratch+48
+    addiu t8, zero, global_rspq_scratch+#NB_REC_BANKS
     j nbx_chit
     lqv $v17[0], 0(t8)                       ; (delay slot) the tags again
 nbx_draw:
@@ -1685,7 +1729,7 @@ nbx_xe:
     lw t8, global_nb_key(zero)
     srl t8, t8, 5
     sll v1, v0, 1
-    sh t8, global_rspq_scratch+2336(v1)      ; the slot's halfword
+    sh t8, global_rspq_scratch+#NB_XKEYS(v1)      ; the slot's halfword
     jal nbx_keys
     nop
     j nbx_slot
@@ -1777,7 +1821,7 @@ nbx_room1:
     sw t9, global_nb_qtiles(zero)
     sll v0, v0, 4
     jr ra
-    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+    addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
 
 nbx_return:
   EndASM
@@ -1798,20 +1842,20 @@ Procedure NesRspBandS()
     sw ra, global_nb_ra(zero)
     ctc2 zero, $0
     vxor $v21, $v21, $v21
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
-    lw t0, global_rspq_scratch+48(zero)      ; the record's banks kept (eight halfwords)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS(zero)      ; the record's banks kept (eight halfwords)
     sw t0, global_nb_kbk+0(zero)
-    lw t0, global_rspq_scratch+52(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+4(zero)
     sw t0, global_nb_kbk+4(zero)
-    lw t0, global_rspq_scratch+56(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     sw t0, global_nb_kbk+8(zero)
-    lw t0, global_rspq_scratch+60(zero)
+    lw t0, global_rspq_scratch+#NB_REC_BANKS+12(zero)
     sw t0, global_nb_kbk+12(zero)
-    lbu t0, global_rspq_scratch+41(zero)
-    sw t0, global_rspq_scratch+968(zero)     ; the segments (the record's +41)
-    lw t0, global_rspq_scratch+44(zero)
-    sw t0, global_rspq_scratch+972(zero)     ; the first entry (the record's +44)
+    lbu t0, global_rspq_scratch+#NB_REC_SEGS(zero)
+    sw t0, global_rspq_scratch+#NB_S_LEFT(zero)     ; the segments (the record's +41)
+    lw t0, global_rspq_scratch+#NB_REC_ENTRY(zero)
+    sw t0, global_rspq_scratch+#NB_S_NEXT(zero)     ; the first entry (the record's +44)
     jal nbdesc
     addu a0, zero, zero                      ; (delay slot) tiles 0-3: the background's palettes
     sll s2, s0, 2                            ; L << 2 (the line, for every segment)
@@ -1820,39 +1864,39 @@ Procedure NesRspBandS()
     lui t9, 0x2400
     or s0, s0, t9                            ; TEXTURE_RECTANGLE | L1 << 2
 nbs_seg:
-    lw t0, global_rspq_scratch+968(zero)
+    lw t0, global_rspq_scratch+#NB_S_LEFT(zero)
     beq t0, zero, nbs_done
     addiu t0, t0, -1                         ; (delay slot)
-    sw t0, global_rspq_scratch+968(zero)
-    addiu k0, zero, global_rspq_scratch+864  ; the entry's 104 bytes (to 967: the words at 968 / 972 are kept)
-    lw k1, global_rspq_scratch+972(zero)
+    sw t0, global_rspq_scratch+#NB_S_LEFT(zero)
+    addiu k0, zero, global_rspq_scratch+#NB_NT  ; the entry's 104 bytes (to 967: the words at 968 / 972 are kept)
+    lw k1, global_rspq_scratch+#NB_S_NEXT(zero)
     jal nbdi
     addiu v0, zero, 103
-    lw t0, global_rspq_scratch+972(zero)
+    lw t0, global_rspq_scratch+#NB_S_NEXT(zero)
     addiu t0, t0, 104                        ; (#NES_SEG_BYTES)
-    sw t0, global_rspq_scratch+972(zero)
-    lw t0, global_rspq_scratch+952(zero)     ; its banks (eight halfwords at the entry's +88) those in force?
-    lw t2, global_rspq_scratch+956(zero)
-    lw t8, global_rspq_scratch+960(zero)
-    lw t9, global_rspq_scratch+964(zero)
-    lw t1, global_rspq_scratch+48(zero)
+    sw t0, global_rspq_scratch+#NB_S_NEXT(zero)
+    lw t0, global_rspq_scratch+#NB_STATUS+8(zero)     ; its banks (eight halfwords at the entry's +88) those in force?
+    lw t2, global_rspq_scratch+#NB_STATUS+12(zero)
+    lw t8, global_rspq_scratch+#NB_AM_RA(zero)
+    lw t9, global_rspq_scratch+#NB_Q_TILE(zero)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS(zero)
     bne t0, t1, nbs_bank
-    lw t1, global_rspq_scratch+52(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+4(zero)      ; (delay slot)
     bne t2, t1, nbs_bank
-    lw t1, global_rspq_scratch+56(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+8(zero)      ; (delay slot)
     bne t8, t1, nbs_bank
-    lw t1, global_rspq_scratch+60(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
     beq t9, t1, nbs_bank_ok
     nop
 nbs_bank:
-    sw t0, global_rspq_scratch+48(zero)
-    sw t2, global_rspq_scratch+52(zero)
-    sw t8, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
+    sw t2, global_rspq_scratch+#NB_REC_BANKS+4(zero)
+    sw t8, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     jal nbs_banks
-    sw t9, global_rspq_scratch+60(zero)      ; (delay slot)
+    sw t9, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
 nbs_bank_ok:
-    lbu t0, global_rspq_scratch+944(zero)    ; k0
-    lbu t1, global_rspq_scratch+948(zero)    ; PPUMASK
+    lbu t0, global_rspq_scratch+#NB_STATUS(zero)    ; k0
+    lbu t1, global_rspq_scratch+#NB_STATUS+4(zero)    ; PPUMASK
     sll s5, t0, 3                            ; xlo = 8 k0 ...
     bne t0, zero, nbs_xlo
     andi t1, t1, 2                           ; (delay slot)
@@ -1860,11 +1904,11 @@ nbs_bank_ok:
     nop
     addiu s5, zero, 8                        ; ... 8 for span 0 with the left column hidden
 nbs_xlo:
-    lbu t1, global_rspq_scratch+945(zero)
+    lbu t1, global_rspq_scratch+#NB_STATUS+1(zero)
     sll s1, t1, 3                            ; xhi = 8 k1
     slt t1, s5, s1
     beq t1, zero, nbs_seg                    ; nothing of it visible
-    lbu t2, global_rspq_scratch+946(zero)    ; (delay slot) fine X
+    lbu t2, global_rspq_scratch+#NB_STATUS+2(zero)    ; (delay slot) fine X
     andi t2, t2, 7
     srl t3, s5, 3                            ; jlo
     sll a4, t3, 3
@@ -1874,7 +1918,7 @@ nbs_xlo:
     srl a6, a6, 3                            ; jhi = (xhi + fine X - 1) >> 3
     subu a6, a6, t3
     addiu a6, a6, 1                          ; the tiles
-    lhu t1, global_rspq_scratch+950(zero)    ; v
+    lhu t1, global_rspq_scratch+#NB_STATUS+6(zero)    ; v
     srl t2, t1, 12
     andi t2, t2, 7                           ; fy
     sll s3, t2, 5
@@ -1889,14 +1933,14 @@ nbs_xlo:
     or t8, t8, t9                            ; p of v: coarse X | bit 10 << 5
     subu t8, t8, t0
     addu a7, t8, t3                          ; p of tile jlo: p - k0 + jlo
-    lbu t1, global_rspq_scratch+947(zero)    ; PPUCTRL
+    lbu t1, global_rspq_scratch+#NB_STATUS+3(zero)    ; PPUCTRL
     andi t1, t1, 16
     sll a2, t1, 3                            ; the pair index's half
     sll gp, t1, 4
-    addiu gp, gp, global_rspq_scratch+352    ; that half's empty-row bytes
+    addiu gp, gp, global_rspq_scratch+#NB_ROWS    ; that half's empty-row bytes
 nbs_tile:
     andi t3, a7, 63
-    lbu t0, global_rspq_scratch+864(t3)      ; the tile
+    lbu t0, global_rspq_scratch+#NB_NT(t3)      ; the tile
     addu t8, gp, t0
     lbu t8, 0(t8)
     and t8, t8, a5
@@ -1912,7 +1956,7 @@ nbs_next:
     nop
 nbs_draw:
     srl t8, t3, 2
-    lbu t1, global_rspq_scratch+928(t8)      ; its attribute byte
+    lbu t1, global_rspq_scratch+#NB_AT(t8)      ; its attribute byte
     andi t8, t3, 2
     or t8, t8, s4
     srlv t1, t1, t8
@@ -1942,7 +1986,7 @@ nbs_xe:
     addiu t9, t9, 32
     sll t2, t9, 14
     or t2, t2, s0                            ; w0
-    lbu v0, global_rspq_scratch+2304(a0)
+    lbu v0, global_rspq_scratch+#NB_TAB(a0)
     beq v0, zero, nbs_miss
     addiu v0, v0, -1                         ; (delay slot)
     lw t8, global_nb_pinm(zero)
@@ -1973,21 +2017,21 @@ nbs_done:
     lw t2, global_nb_kbk+4(zero)
     lw t8, global_nb_kbk+8(zero)
     lw t9, global_nb_kbk+12(zero)
-    lw t1, global_rspq_scratch+48(zero)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS(zero)
     bne t0, t1, nbs_rb
-    lw t1, global_rspq_scratch+52(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+4(zero)      ; (delay slot)
     bne t2, t1, nbs_rb
-    lw t1, global_rspq_scratch+56(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+8(zero)      ; (delay slot)
     bne t8, t1, nbs_rb
-    lw t1, global_rspq_scratch+60(zero)      ; (delay slot)
+    lw t1, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
     beq t9, t1, nbs_end
     nop
 nbs_rb:
-    sw t0, global_rspq_scratch+48(zero)
-    sw t2, global_rspq_scratch+52(zero)
-    sw t8, global_rspq_scratch+56(zero)
+    sw t0, global_rspq_scratch+#NB_REC_BANKS(zero)
+    sw t2, global_rspq_scratch+#NB_REC_BANKS+4(zero)
+    sw t8, global_rspq_scratch+#NB_REC_BANKS+8(zero)
     jal nbs_banks
-    sw t9, global_rspq_scratch+60(zero)      ; (delay slot)
+    sw t9, global_rspq_scratch+#NB_REC_BANKS+12(zero)      ; (delay slot)
 nbs_end:
     lw s0, global_nb_bs+0(zero)              ; the band's registers again
     lw s1, global_nb_bs+4(zero)
@@ -1996,9 +2040,9 @@ nbs_end:
     lw s4, global_nb_bs+16(zero)
     lw s5, global_nb_bs+20(zero)
     addiu t0, zero, 7                        ; next: segment 7 (#NES_RSP_SEG_Q), the front sprites
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandq
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
     lw ra, global_nb_ra(zero)
     j nbs_return
     nop
@@ -2011,22 +2055,22 @@ nbs_banks:
     addu t0, zero, zero
 nbs_mk:
     sll t1, t0, 1
-    lhu t1, global_rspq_scratch+48(t1)       ; the slot's bank number (a halfword)
+    lhu t1, global_rspq_scratch+#NB_REC_BANKS(t1)       ; the slot's bank number (a halfword)
     sll t1, t1, 6
     lw k1, global_nb_mask(zero)
     addu k1, k1, t1
     sll k0, t0, 6
-    addiu k0, k0, global_rspq_scratch+352
+    addiu k0, k0, global_rspq_scratch+#NB_ROWS
     jal nbdi
     addiu v0, zero, 63
     addiu t0, t0, 1
     sltiu t1, t0, 8
     bne t1, zero, nbs_mk
     nop
-    addiu t0, zero, global_rspq_scratch+48
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS
     lqv $v16[0], 0(t0)
-    addiu t0, zero, global_rspq_scratch+2304
-    addiu t1, zero, global_rspq_scratch+2560
+    addiu t0, zero, global_rspq_scratch+#NB_TAB
+    addiu t1, zero, global_rspq_scratch+#NB_TAB+256
 nbs_tz:
     sqv $v21[0], 0(t0)
     addiu t0, t0, 16
@@ -2069,7 +2113,7 @@ nbs_room1:
     sw t9, global_nb_qtiles(zero)
     sll v0, v0, 4
     jr ra
-    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+    addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
 nbs_return:
   EndASM
 EndProcedure
@@ -2096,9 +2140,9 @@ ProcedureNaked NesRspBandE()
     lw t1, global_nb_out(zero)               ; the area (kept to the hand)
     subu t3, t0, t1                          ; the set's bytes written from the area's start (kept to the hand)
     srl t0, t3, 3
-    sw t0, global_rspq_scratch+944(zero)     ; +0 the frame's words
+    sw t0, global_rspq_scratch+#NB_STATUS(zero)     ; +0 the frame's words
     lw t0, global_nb_over(zero)
-    sw t0, global_rspq_scratch+948(zero)     ; +4 the words that did not fit
+    sw t0, global_rspq_scratch+#NB_STATUS+4(zero)     ; +4 the words that did not fit
     mfc0 t8, $12                             ; DPC_CLOCK now ...
     lw t2, global_nb_clk0(zero)
     subu t8, t8, t2                          ; ... less the band's start: this band's ticks
@@ -2108,12 +2152,12 @@ ProcedureNaked NesRspBandE()
     lw t2, global_nb_clk(zero)
     addu t2, t2, t8
     sw t2, global_nb_clk(zero)
-    sw t2, global_rspq_scratch+952(zero)     ; +8 the frame's ticks so far
+    sw t2, global_rspq_scratch+#NB_STATUS+8(zero)     ; +8 the frame's ticks so far
     lw t0, global_nb_idx(zero)
     addiu t0, t0, 1
-    sw t0, global_rspq_scratch+956(zero)     ; +12 the bands done
+    sw t0, global_rspq_scratch+#NB_STATUS+12(zero)     ; +12 the bands done
     lw k1, global_nb_lim(zero)               ; the status to the area's end
-    addiu k0, zero, global_rspq_scratch+944
+    addiu k0, zero, global_rspq_scratch+#NB_STATUS
     jal rspqk_dma_out                        ; waited: it lands behind every word before it
     addiu v0, zero, 15                       ; (delay slot) 16 bytes
     ; THE HAND (N.62): the set's words written so far; if its frame is attached, handed to the RDP now unless a
@@ -2210,7 +2254,7 @@ EndProcedure
 ProcedureNaked NesRspBandQ()
   ASM
     sw ra, global_nb_ra(zero)
-    addiu t0, zero, global_rspq_scratch+48   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
+    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
     lqv $v16[0], 0(t0)
     andi t0, s3, 16
     beq t0, zero, nbq_end
@@ -2219,9 +2263,9 @@ ProcedureNaked NesRspBandQ()
     nop
 nbq_end:
     addiu t0, zero, 6                        ; next: the band's end (segment 6, NesRspBandE: this segment is full)
-    sw t0, global_rspq_scratch+1012(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+1016(zero)
+    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
     lw ra, global_nb_ra(zero)
     jr ra                                    ; (ProcedureNaked: the body's own return)
     nop
@@ -2236,13 +2280,13 @@ nbqs_i:
     lhu a5, global_nb_srows(v1)
     beq a5, zero, nbqs_next
     nop
-    lbu t3, global_rspq_scratch+98(a2)
+    lbu t3, global_rspq_scratch+#NB_OAM+2(a2)
     andi v1, t3, 32
     bne v1, zero, nbqs_next                  ; behind: phase 0's
     nop
     sw t3, global_nb_sat(zero)
-    lbu t0, global_rspq_scratch+96(a2)       ; y
-    lbu t1, global_rspq_scratch+99(a2)       ; x0
+    lbu t0, global_rspq_scratch+#NB_OAM(a2)       ; y
+    lbu t1, global_rspq_scratch+#NB_OAM+3(a2)       ; x0
     addiu t2, t1, 8
     slti v1, t2, 257
     bne v1, zero, nbqs_xe
@@ -2260,8 +2304,8 @@ nbqs_xs:
     beq v1, zero, nbqs_next
     nop
     ; the blockers: behind sprites k < i meeting the band, |x_k - x_i| < 8
-    sw zero, global_rspq_scratch+984(zero)
-    sw zero, global_rspq_scratch+988(zero)
+    sw zero, global_rspq_scratch+#NB_BLOCKERS(zero)
+    sw zero, global_rspq_scratch+#NB_BLOCKERS+4(zero)
     addu t3, zero, zero                      ; k
 nbqb_l:
     srl v1, a2, 2
@@ -2269,13 +2313,13 @@ nbqb_l:
     beq at, zero, nbqb_done
     srl at, t3, 5                            ; (delay slot)
     sll at, at, 2
-    lw t8, global_rspq_scratch+976(at)
+    lw t8, global_rspq_scratch+#NB_BEHIND(at)
     andi t9, t3, 31
     srlv t8, t8, t9
     andi t8, t8, 1
     beq t8, zero, nbqb_n
     sll t8, t3, 2                            ; (delay slot)
-    lbu t8, global_rspq_scratch+99(t8)       ; x_k
+    lbu t8, global_rspq_scratch+#NB_OAM+3(t8)       ; x_k
     lw v1, global_nb_sx0(zero)
     subu t8, t8, v1
     addiu t8, t8, 7
@@ -2283,9 +2327,9 @@ nbqb_l:
     beq t8, zero, nbqb_n
     addiu v1, zero, 1                        ; (delay slot)
     sllv v1, v1, t9
-    lw t8, global_rspq_scratch+984(at)
+    lw t8, global_rspq_scratch+#NB_BLOCKERS(at)
     or t8, t8, v1
-    sw t8, global_rspq_scratch+984(at)
+    sw t8, global_rspq_scratch+#NB_BLOCKERS(at)
 nbqb_n:
     j nbqb_l
     addiu t3, t3, 1                          ; (delay slot)
@@ -2304,7 +2348,7 @@ nbqs_run:
     addu a0, t0, a3
     jal nbq_blk                              ; a blocker selected on this line?
     addiu a0, a0, 1                          ; (delay slot) L = y + 1 + r
-    sw v0, global_rspq_scratch+968(zero)     ; the clip flag
+    sw v0, global_rspq_scratch+#NB_S_LEFT(zero)     ; the clip flag
     bne v0, zero, nbqs_r1x                   ; yes: the line alone
     addiu a4, a3, 1                          ; (delay slot) r1
 nbqs_r1:
@@ -2333,7 +2377,7 @@ nbqs_r1x:
 nbqs_nf:
     addiu t3, zero, 8
     bne a7, t3, nbqs_16
-    lbu v1, global_rspq_scratch+97(a2)       ; (delay slot)
+    lbu v1, global_rspq_scratch+#NB_OAM+1(a2)       ; (delay slot)
     andi t3, s2, 8
     sll t3, t3, 9
     sll a0, v1, 4
@@ -2368,11 +2412,11 @@ nbqs_lohi:
     addiu t9, t9, -1
     sllv t9, t9, v1
     srl v1, a0, 4
-    lbu v1, global_rspq_scratch+352(v1)
+    lbu v1, global_rspq_scratch+#NB_ROWS(v1)
     and v1, v1, t9
     beq v1, zero, nbqs_runx                  ; empty: not drawn
     nop
-    lw v1, global_rspq_scratch+968(zero)
+    lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
     beq v1, zero, nbqs_desc
     sw a0, global_nb_sa(zero)                ; (delay slot)
     addu a0, t0, a3                          ; the line alone: the pixels the blockers leave
@@ -2386,7 +2430,7 @@ nbqs_desc:
     lw a0, global_nb_sa(zero)
     jal nbpair
     srl a0, a0, 5                            ; (delay slot)
-    lw v1, global_rspq_scratch+968(zero)
+    lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
     bne v1, zero, nbqs_pieces
     sw v0, global_nb_slot(zero)              ; (delay slot)
     jal nbq_rect                             ; the run, one rectangle
@@ -2395,9 +2439,9 @@ nbqs_runx:
     j nbqs_r
     addu a3, a4, zero                        ; (delay slot)
 nbqs_pieces:                                 ; each run of the pixels left, [x0 + c, x0 + c1)
-    sw t1, global_rspq_scratch+996(zero)     ; xs, xe kept
-    sw t2, global_rspq_scratch+964(zero)
-    lw v1, global_rspq_scratch+992(zero)
+    sw t1, global_rspq_scratch+#NB_Q_AT(zero)     ; xs, xe kept
+    sw t2, global_rspq_scratch+#NB_Q_TILE(zero)
+    lw v1, global_rspq_scratch+#NB_PIXELS(zero)
     addu a6, zero, zero                      ; c
 nbqs_pc:
     slti t3, a6, 8
@@ -2422,15 +2466,15 @@ nbqs_pr1:
 nbqs_pr2:
     lw t3, global_nb_sx0(zero)
     addu t2, t3, t9
-    sw t9, global_rspq_scratch+1004(zero)
+    sw t9, global_rspq_scratch+#NB_Q_C1(zero)
     jal nbq_rect
     addu t1, t3, a6                          ; (delay slot)
-    lw a6, global_rspq_scratch+1004(zero)    ; on from c1
+    lw a6, global_rspq_scratch+#NB_Q_C1(zero)    ; on from c1
     j nbqs_pc
-    lw v1, global_rspq_scratch+992(zero)     ; (delay slot)
+    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; (delay slot)
 nbqs_pend:
-    lw t1, global_rspq_scratch+996(zero)     ; the sprite's xs, xe again
-    lw t2, global_rspq_scratch+964(zero)
+    lw t1, global_rspq_scratch+#NB_Q_AT(zero)     ; the sprite's xs, xe again
+    lw t2, global_rspq_scratch+#NB_Q_TILE(zero)
     j nbqs_r
     addu a3, a4, zero                        ; (delay slot)
 nbqs_next:
@@ -2506,8 +2550,8 @@ nbqr_nv:
 
     ; ==== nbq_blk: v0 = 1 when a blocker (984 / 988) is selected on line a0. CLOBBERS t8, t9, at, k0, k1, v0 ====
 nbq_blk:
-    lw t8, global_rspq_scratch+984(zero)
-    lw t9, global_rspq_scratch+988(zero)
+    lw t8, global_rspq_scratch+#NB_BLOCKERS(zero)
+    lw t9, global_rspq_scratch+#NB_BLOCKERS+4(zero)
     or t8, t8, t9
     beq t8, zero, nbqk_ret
     addu v0, zero, zero                      ; (delay slot)
@@ -2515,13 +2559,13 @@ nbq_blk:
 nbqk_l:
     srl at, k0, 5
     sll at, at, 2
-    lw k1, global_rspq_scratch+984(at)
+    lw k1, global_rspq_scratch+#NB_BLOCKERS(at)
     andi at, k0, 31
     srlv k1, k1, at
     andi k1, k1, 1
     beq k1, zero, nbqk_n
     sll at, k0, 2                            ; (delay slot)
-    lbu at, global_rspq_scratch+96(at)       ; y_k
+    lbu at, global_rspq_scratch+#NB_OAM(at)       ; y_k
     subu at, a0, at
     addiu at, at, -1                         ; its row on the line
     sltiu k1, at, 16
@@ -2548,7 +2592,7 @@ nbqk_yes:
     ; with an opaque pixel (also at 992). Each such blocker's pair row by DMA (8 bytes to 1000). CLOBBERS a1, t3, t8,
     ; t9, at, k0, k1, v0, v1 ====
 nbq_am:
-    sw ra, global_rspq_scratch+960(zero)
+    sw ra, global_rspq_scratch+#NB_AM_RA(zero)
     addu a1, a0, zero                        ; L
     lw t9, global_nb_sx0(zero)
     subu t8, t2, t9
@@ -2561,18 +2605,18 @@ nbq_am:
     addiu at, at, -1
     nor at, at, zero
     and v1, v1, at                           ; ... and from xs - x0 (xe - x0 <= 8: 8 bits)
-    sw v1, global_rspq_scratch+992(zero)
+    sw v1, global_rspq_scratch+#NB_PIXELS(zero)
     addu t3, zero, zero                      ; k
 nbqa_l:
     srl at, t3, 5
     sll at, at, 2
-    lw t8, global_rspq_scratch+984(at)
+    lw t8, global_rspq_scratch+#NB_BLOCKERS(at)
     andi t9, t3, 31
     srlv t8, t8, t9
     andi t8, t8, 1
     beq t8, zero, nbqa_n
     sll at, t3, 2                            ; (delay slot)
-    lbu t8, global_rspq_scratch+96(at)
+    lbu t8, global_rspq_scratch+#NB_OAM(at)
     subu t8, a1, t8
     addiu t8, t8, -1                         ; rk
     sltiu t9, t8, 16
@@ -2583,16 +2627,16 @@ nbqa_l:
     andi t9, t9, 1
     beq t9, zero, nbqa_n
     nop
-    lbu v0, global_rspq_scratch+98(at)       ; its attributes
+    lbu v0, global_rspq_scratch+#NB_OAM+2(at)       ; its attributes
     andi t9, v0, 128
     beq t9, zero, nbqa_nf
-    sw v0, global_rspq_scratch+996(zero)     ; (delay slot)
+    sw v0, global_rspq_scratch+#NB_Q_AT(zero)     ; (delay slot)
     subu t8, a7, t8
     addiu t8, t8, -1                         ; flipped: h - 1 - rk
 nbqa_nf:
     addiu v0, zero, 8
     bne a7, v0, nbqa_16
-    lbu t9, global_rspq_scratch+97(at)       ; (delay slot) its tile
+    lbu t9, global_rspq_scratch+#NB_OAM+1(at)       ; (delay slot) its tile
     andi v0, s2, 8                           ; 8 x 8: a = (PPUCTRL & 8) << 9 | tile << 4
     sll v0, v0, 9
     sll k0, t9, 4
@@ -2607,10 +2651,10 @@ nbqa_16:
     sll k0, t9, 4
     or k0, k0, v0
 nbqa_ta:
-    sw t9, global_rspq_scratch+964(zero)     ; ta
+    sw t9, global_rspq_scratch+#NB_Q_TILE(zero)     ; ta
     srl v0, k0, 9                            ; (k0 >> 10) x 2: the slot's halfword
     andi v0, v0, 14
-    lhu v0, global_rspq_scratch+48(v0)       ; its bank number (a halfword, as the record's +48 holds them)
+    lhu v0, global_rspq_scratch+#NB_REC_BANKS(v0)       ; its bank number (a halfword, as the record's +48 holds them)
     sll v0, v0, 10
     andi k0, k0, 0x3E0
     or k0, k0, v0                            ; the key
@@ -2620,17 +2664,17 @@ nbqa_ta:
     andi t8, t8, 7
     sll t8, t8, 3
     addu k1, k1, t8                          ; the pair's row
-    addiu k0, zero, global_rspq_scratch+1000
+    addiu k0, zero, global_rspq_scratch+#NB_Q_ROW
     jal nbdi
     addiu v0, zero, 7                        ; (delay slot)
-    lw t8, global_rspq_scratch+964(zero)
+    lw t8, global_rspq_scratch+#NB_Q_TILE(zero)
     andi t8, t8, 1
     sll t8, t8, 2
-    lw t8, global_rspq_scratch+1000(t8)      ; the tile's 8 texels, the first in the top nibble
+    lw t8, global_rspq_scratch+#NB_Q_ROW(t8)      ; the tile's 8 texels, the first in the top nibble
     addu t9, zero, zero                      ; om
     addu v0, zero, zero                      ; c
 nbqo_c:
-    lw at, global_rspq_scratch+996(zero)
+    lw at, global_rspq_scratch+#NB_Q_AT(zero)
     andi at, at, 64
     beq at, zero, nbqo_u
     addu k0, v0, zero                        ; (delay slot) texel c ...
@@ -2644,7 +2688,7 @@ nbqo_u:
     andi k1, k1, 15
     beq k1, zero, nbqo_n
     sll at, t3, 2                            ; (delay slot)
-    lbu at, global_rspq_scratch+99(at)
+    lbu at, global_rspq_scratch+#NB_OAM+3(at)
     addu at, at, v0                          ; its x
     sltiu k1, at, 256
     beq k1, zero, nbqo_n
@@ -2663,7 +2707,7 @@ nbqo_n:
     bne at, zero, nbqo_c
     nop
     sll at, t3, 2                            ; into i's columns: dx = x_k - x_i
-    lbu at, global_rspq_scratch+99(at)
+    lbu at, global_rspq_scratch+#NB_OAM+3(at)
     lw k0, global_nb_sx0(zero)
     subu at, at, k0
     bltz at, nbqo_neg
@@ -2675,18 +2719,18 @@ nbqo_neg:
     srlv t9, t9, at
 nbqo_sh:
     nor t9, t9, zero                         ; (bits past 7 meet none of the 8 bits left)
-    lw k0, global_rspq_scratch+992(zero)
+    lw k0, global_rspq_scratch+#NB_PIXELS(zero)
     and k0, k0, t9
-    sw k0, global_rspq_scratch+992(zero)
+    sw k0, global_rspq_scratch+#NB_PIXELS(zero)
 nbqa_n:
     addiu t3, t3, 1
     srl at, a2, 2
     slt at, t3, at
     bne at, zero, nbqa_l
     nop
-    lw ra, global_rspq_scratch+960(zero)
+    lw ra, global_rspq_scratch+#NB_AM_RA(zero)
     jr ra
-    lw v1, global_rspq_scratch+992(zero)     ; (delay slot)
+    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; (delay slot)
 
     ; ==== nbq_room: nbroom (segment 2) here too ====
 nbq_room:
@@ -2710,7 +2754,7 @@ nbq_room1:
     sw t9, global_nb_qtiles(zero)
     sll v0, v0, 4
     jr ra
-    addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
+    addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
   EndASM
 EndProcedure
 
@@ -2761,10 +2805,10 @@ nbsd1:
     addiu v0, v0, -1
     mtc0 v0, $3                              ; SP_WR_LEN: out it goes, not waited for
 nbsd2:
-    addiu t9, zero, global_rspq_scratch+2304
+    addiu t9, zero, global_rspq_scratch+#NB_STAGE_END
     bne s7, t9, nbsd3
-    addiu s6, zero, global_rspq_scratch+2176 ; (delay slot) the first went: the second next ...
-    addiu s6, zero, global_rspq_scratch+2048 ; ... the second went: the first
+    addiu s6, zero, global_rspq_scratch+#NB_STAGE2 ; (delay slot) the first went: the second next ...
+    addiu s6, zero, global_rspq_scratch+#NB_STAGE ; ... the second went: the first
 nbsd3:
     jr ra
     addiu s7, s6, 128                        ; (delay slot)
@@ -2810,7 +2854,7 @@ nbtab:
     andi t8, t8, 255
     srl t9, a0, 5
     andi t9, t9, 31                          ; the pair
-    addiu t9, t9, global_rspq_scratch+2304   ; bank slot 0's entry
+    addiu t9, t9, global_rspq_scratch+#NB_TAB   ; bank slot 0's entry
 nbtb_l:
     beq t8, zero, nbret
     andi at, t8, 1                           ; (delay slot)
@@ -2829,8 +2873,8 @@ nbflush:
     beq t3, zero, nbfl_pins
     sll t3, t3, 4                            ; (delay slot)
     sw ra, global_nb_rafl(zero)
-    addiu t3, t3, global_rspq_scratch+1024   ; the queue's end
-    addiu v1, zero, global_rspq_scratch+1024
+    addiu t3, t3, global_rspq_scratch+#NB_Q   ; the queue's end
+    addiu v1, zero, global_rspq_scratch+#NB_Q
 nbfl_r:
     subu t8, s7, s6
     slti t8, t8, 16
@@ -2873,7 +2917,7 @@ nbfl_w:
     ; ==== nbpair: a0 = the pair index (bank slot x 32 + pair): v0 = the slot holding it (NesTwinPair), pinned;
     ; nbload when absent ====
 nbpair:
-    lbu v0, global_rspq_scratch+2304(a0)
+    lbu v0, global_rspq_scratch+#NB_TAB(a0)
     beq v0, zero, nbload
     addiu v0, v0, -1                         ; (delay slot)
     lw t8, global_nb_pinm(zero)
@@ -2892,7 +2936,7 @@ nbpair:
 nbload:
     srl t8, a0, 5
     sll t8, t8, 1
-    lhu t8, global_rspq_scratch+48(t8)       ; the slot's bank number (a halfword)
+    lhu t8, global_rspq_scratch+#NB_REC_BANKS(t8)       ; the slot's bank number (a halfword)
     sll t8, t8, 10
     andi a0, a0, 31
     sll a0, a0, 5
@@ -3039,15 +3083,15 @@ Procedure RspqCommand(id.l)
       ; P, S, Q, E (8n: P the sprites, segment 8). Resident, in this one loop.
       ASM
         addiu t0, zero, nesrspbanda          ; NesRspBandA first ...
-        sw t0, global_rspq_scratch+1016(zero)
+        sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
         addiu a0, zero, 1                    ; ... in #NES_RSP_SEG_A
 nbr_step:
         jal rspqsegment                      ; the step's segment into IMEM (it uses t0: the procedure read after)
-        sw zero, global_rspq_scratch+1012(zero)   ; (delay slot) taken: a step that names none ends the job
-        lw t0, global_rspq_scratch+1016(zero)
+        sw zero, global_rspq_scratch+#NB_NEXT_SEG(zero)   ; (delay slot) taken: a step that names none ends the job
+        lw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
         jalr ra, t0
         nop
-        lw a0, global_rspq_scratch+1012(zero)
+        lw a0, global_rspq_scratch+#NB_NEXT_SEG(zero)
         bne a0, zero, nbr_step
         nop
       EndASM
