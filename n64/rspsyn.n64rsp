@@ -93,7 +93,7 @@
 ; Registers: s0 the record being written, s1 records written, s2 the sample's cycle, s3 the main log's tail, s4 its
 ; head, s5 / s6 the first entry and the count of the main chunk in the scratch, s7 the entry, fp the sample, gp the
 ; job's last sample + 1, a5 the cadence's fraction.
-Procedure NesRspSynEvents()
+ProcedureNaked NesRspSynEvents()
   ASM
     sw s0, global_rspq_scratch+2512(zero)
     sw s1, global_rspq_scratch+2516(zero)
@@ -561,6 +561,8 @@ nsa_s_adv:
     nop
 
 nsa_return:
+    jr ra                                    ; the body's own return (ProcedureNaked: no epilogue)
+    nop
   EndASM
 EndProcedure
 
@@ -571,7 +573,7 @@ EndProcedure
 ; depend only on the rate and the DMC log, so running them later at the same rate gives the same levels.
 ; Registers: s0 the next record, s2 the sample's cycle, fp the sample, gp the job's last sample + 1, a5 the cadence's
 ; fraction, a6 the replica's due cycle, a7 the next level byte.
-Procedure NesRspSynDmc()
+ProcedureNaked NesRspSynDmc()
   ASM
     sw s0, global_rspq_scratch+2512(zero)
     sw s1, global_rspq_scratch+2516(zero)
@@ -910,6 +912,8 @@ nsc_div_ret:
     jr ra
     nop
 nsc_return:
+    jr ra                                    ; the body's own return (ProcedureNaked: no epilogue)
+    nop
   EndASM
 EndProcedure
 
@@ -918,7 +922,7 @@ EndProcedure
 ; next record's start, s5 the job's last sample + 1 (pass A's), s6 the next DMC level byte, s7 the record in force,
 ; fp the next record, gp the first sample of the output half not yet sent, a5 / a6 / a7 the cadence (ApuFracStep,
 ; ApuFracDen, ApuSampleBase).
-Procedure NesRspSynSamples()
+ProcedureNaked NesRspSynSamples()
   ASM
     sw s0, global_rspq_scratch+2512(zero)
     sw s1, global_rspq_scratch+2516(zero)
@@ -1371,6 +1375,8 @@ nsb_o_ndone:
     jr ra
     nop
 nsb_return:
+    jr ra                                    ; the body's own return (ProcedureNaked: no epilogue)
+    nop
   EndASM
 EndProcedure
 
