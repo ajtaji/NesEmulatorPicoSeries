@@ -2229,7 +2229,7 @@ EndProcedure
 ; segment 2's nbspr draws it (the same code). The twin's NesTwinBand, phase 2.
 ; SCRATCH used here: 960 ra of nbq_am, 964 a blocker's tile, 984 / 988 the blockers, 992 the pixels left, 996 a
 ; blocker's attributes, 1000 its pair row (8 bytes), 968 the clip flag of the run being drawn.
-Procedure NesRspBandQ()
+ProcedureNaked NesRspBandQ()
   ASM
     sw ra, global_nb_ra(zero)
     jal nb_enter
@@ -2245,11 +2245,10 @@ nbq_end:
     addiu t0, zero, 6                        ; next: the band's end (segment 6, NesRspBandE: this segment is full)
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+1016(zero)
     jal nb_leave
-    nop
+    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
     lw ra, global_nb_ra(zero)
-    j nbq_return
+    jr ra                                    ; (ProcedureNaked: the body's own return)
     nop
 
     ; ==== nbqspr: phase 2, highest index first (nbspr with the rule) ====
@@ -2269,11 +2268,10 @@ nbqs_i:
     sw t3, global_nb_sat(zero)
     lbu t0, global_rspq_scratch+96(a2)       ; y
     lbu t1, global_rspq_scratch+99(a2)       ; x0
-    sw t1, global_nb_sx0(zero)
     addiu t2, t1, 8
     slti v1, t2, 257
     bne v1, zero, nbqs_xe
-    nop
+    sw t1, global_nb_sx0(zero)               ; (delay slot)
     addiu t2, zero, 256
 nbqs_xe:
     andi v1, s3, 4
@@ -2358,10 +2356,9 @@ nbqs_r1x:
     subu gp, a7, a3
     addiu gp, gp, -1
 nbqs_nf:
-    lbu v1, global_rspq_scratch+97(a2)
     addiu t3, zero, 8
     bne a7, t3, nbqs_16
-    nop
+    lbu v1, global_rspq_scratch+97(a2)       ; (delay slot)
     andi t3, s2, 8
     sll t3, t3, 9
     sll a0, v1, 4
@@ -2400,10 +2397,9 @@ nbqs_lohi:
     and v1, v1, t9
     beq v1, zero, nbqs_runx                  ; empty: not drawn
     nop
-    sw a0, global_nb_sa(zero)
     lw v1, global_rspq_scratch+968(zero)
     beq v1, zero, nbqs_desc
-    nop
+    sw a0, global_nb_sa(zero)                ; (delay slot)
     addu a0, t0, a3                          ; the line alone: the pixels the blockers leave
     jal nbq_am
     addiu a0, a0, 1                          ; (delay slot)
@@ -2415,10 +2411,9 @@ nbqs_desc:
     lw a0, global_nb_sa(zero)
     jal nbpair
     srl a0, a0, 5                            ; (delay slot)
-    sw v0, global_nb_slot(zero)
     lw v1, global_rspq_scratch+968(zero)
     bne v1, zero, nbqs_pieces
-    nop
+    sw v0, global_nb_slot(zero)              ; (delay slot)
     jal nbq_rect                             ; the run, one rectangle
     nop
 nbqs_runx:
@@ -2451,11 +2446,10 @@ nbqs_pr1:
     addiu t9, t9, 1                          ; (delay slot)
 nbqs_pr2:
     lw t3, global_nb_sx0(zero)
-    addu t1, t3, a6
     addu t2, t3, t9
     sw t9, global_rspq_scratch+1004(zero)
     jal nbq_rect
-    nop
+    addu t1, t3, a6                          ; (delay slot)
     lw a6, global_rspq_scratch+1004(zero)    ; on from c1
     j nbqs_pc
     lw v1, global_rspq_scratch+992(zero)     ; (delay slot)
@@ -2615,17 +2609,15 @@ nbqa_l:
     beq t9, zero, nbqa_n
     nop
     lbu v0, global_rspq_scratch+98(at)       ; its attributes
-    sw v0, global_rspq_scratch+996(zero)
     andi t9, v0, 128
     beq t9, zero, nbqa_nf
-    nop
+    sw v0, global_rspq_scratch+996(zero)     ; (delay slot)
     subu t8, a7, t8
     addiu t8, t8, -1                         ; flipped: h - 1 - rk
 nbqa_nf:
-    lbu t9, global_rspq_scratch+97(at)       ; its tile
     addiu v0, zero, 8
     bne a7, v0, nbqa_16
-    nop
+    lbu t9, global_rspq_scratch+97(at)       ; (delay slot) its tile
     andi v0, s2, 8                           ; 8 x 8: a = (PPUCTRL & 8) << 9 | tile << 4
     sll v0, v0, 9
     sll k0, t9, 4
@@ -2717,10 +2709,9 @@ nbqa_n:
     slt at, t3, at
     bne at, zero, nbqa_l
     nop
-    lw v1, global_rspq_scratch+992(zero)
     lw ra, global_rspq_scratch+960(zero)
     jr ra
-    nop
+    lw v1, global_rspq_scratch+992(zero)     ; (delay slot)
 
     ; ==== nbq_room: nbroom (segment 2) here too ====
 nbq_room:
@@ -2729,9 +2720,8 @@ nbq_room:
     bne v1, zero, nbq_room1
     nop
     sw ra, global_nb_raroom(zero)
-    sw a1, global_nb_rtile(zero)
     jal nbflush
-    nop
+    sw a1, global_nb_rtile(zero)             ; (delay slot)
     lw a1, global_nb_rtile(zero)
     lw ra, global_nb_raroom(zero)
     addu v0, zero, zero
@@ -2746,7 +2736,6 @@ nbq_room1:
     sll v0, v0, 4
     jr ra
     addiu v0, v0, global_rspq_scratch+1024   ; (delay slot)
-nbq_return:
   EndASM
 EndProcedure
 
