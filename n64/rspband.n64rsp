@@ -135,7 +135,6 @@ Procedure NesRspSetup()
   nb_nt = RspqArg(0) : nb_mask = RspqArg(1) : nb_rgb = RspqArg(2) : nb_pair = RspqArg(3)
   nb_tlut = RspqArg(4) : nb_tlutw = RspqArg(5) : nb_out = RspqArg(6)
   nb_lim = nb_out + $8000                ; the end of the 4,096 doublewords
-  NesRspCommon()
 EndProcedure
 
 ; NesRspBandA (code segment 1) - a band's first part: its inputs in, the modes, the backdrop, the pair table, the
@@ -2738,12 +2737,18 @@ nbq_room1:
   EndASM
 EndProcedure
 
-; NesRspCommon (resident) - the subroutines both segments call. Never run as a procedure: NesRspSetup calls it once
-; so that the compiler keeps it, and its first instruction jumps over the subroutines.
-Procedure NesRspCommon()
+; NesRspCommon (resident) - THE SUBROUTINES EVERY SEGMENT CALLS, by their labels (jal nbdi, jal nbw ...). It is a
+; ProcedureNaked so that the compiler emits its body as written in the resident code with no frame around it; nothing
+; calls it by name and its first instruction is nb_enter's: the language has no other form for a block of resident
+; subroutines (a block at the top level would run at the program's start). The contract of each subroutine is in the
+; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
+; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
+; a load of ra with nothing else in its block.
+; STILL WRITTEN TWICE (owed): nbdi / nbdo are the kernel's rspqk_dma_in / rspqk_dma_out (rspq_kernel.n64rsp) with the
+; same k0 / k1 / v0 contract; the kernel's use gp as scratch, and the band code holds a value in gp (nbbg, nbx_bg,
+; nbs: the empty-row base) - once that is gone, the callers go to the kernel's and these two leave.
+ProcedureNaked NesRspCommon()
   ASM
-    j nbc_return
-    nop
     ; ==== nb_enter / nb_leave: the caller's s0-s7 to nb_sv and the band's from nb_bs; the other way ====
 nb_enter:
     sw s0, global_nb_sv+0(zero)
@@ -2761,9 +2766,8 @@ nb_enter:
     lw s4, global_nb_bs+16(zero)
     lw s5, global_nb_bs+20(zero)
     lw s6, global_nb_bs+24(zero)
-    lw s7, global_nb_bs+28(zero)
     jr ra
-    nop
+    lw s7, global_nb_bs+28(zero)             ; (delay slot) the last of the band's: the return reads ra alone
 nb_leave:
     sw s0, global_nb_bs+0(zero)
     sw s1, global_nb_bs+4(zero)
@@ -2780,9 +2784,8 @@ nb_leave:
     lw s4, global_nb_sv+16(zero)
     lw s5, global_nb_sv+20(zero)
     lw s6, global_nb_sv+24(zero)
-    lw s7, global_nb_sv+28(zero)
     jr ra
-    nop
+    lw s7, global_nb_sv+28(zero)             ; (delay slot) the last of the caller's: the return reads ra alone
 
     ; ==== nbw: one doubleword (a0, a1) to the frame's words (the twin's NesTwinCmdW) ====
 nbw:
@@ -2790,7 +2793,7 @@ nbw:
     sw a1, 4(s6)
     addiu s6, s6, 8
     bne s6, s7, nbret
-    nop
+    nop                                      ; (the branch tests the write pointer the line before it moved)
     ; ==== nbsend: the half being filled, [s7 - 128, s6), out by an unwaited DMA once every DMA before it has
     ; landed - only what fits below the area's end, the rest counted (4,096 doublewords) - then the other half ====
 nbsend:
@@ -2957,13 +2960,12 @@ nbload:
     or a0, a0, t8                            ; the key: bank number << 10 | pair << 5
 nbloadk:
     sw ra, global_nb_rapair(zero)
-    sw a0, global_nb_key(zero)
     lw t8, global_nb_pinm(zero)
     addiu t9, zero, -1
     bne t8, t9, nbld_f
-    nop
-    jal nbflush
-    nop
+    sw a0, global_nb_key(zero)               ; (delay slot) the key kept, on both ways (nothing before the branch reads it)
+    jal nbflush                              ; every slot pinned: the rectangles first
+    nop                                      ; (the call is alone in its block)
 nbld_f:
     lw t3, global_nb_next(zero)
     lw t8, global_nb_pinm(zero)
@@ -3019,10 +3021,9 @@ nbld_free:
     sllv t9, t9, t3
     or t8, t8, t9
     sw t8, global_nb_pinm(zero)
-    addu v0, t3, zero
     lw ra, global_nb_rapair(zero)
     jr ra
-    nop
+    addu v0, t3, zero                        ; (delay slot) the slot, the result: the return reads ra alone
 
     ; ==== nbdesc: tiles 0-3 to the palettes from a0 (0 the background's, 4 the sprites') (NesTwinDescriptors) ====
 nbdesc:
@@ -3080,10 +3081,9 @@ nbdw:
     mfc0 at, $4
     andi at, at, 12                          ; DMA busy or full
     bne at, zero, nbdw
-    nop
+    nop                                      ; (a poll: the branch tests the status read before it)
     jr ra
-    nop
-nbc_return:
+    nop                                      ; (the return is alone in its block)
   EndASM
 EndProcedure
 
