@@ -2166,46 +2166,47 @@ EndProcedure
 ; (its frame's attach has been queued before this, behind the CPU's gate: the SYNC_FULL before it is through), every
 ; word of it written and not yet handed is handed (RspqRdpHand), and with 256 the set is no longer attached after. With a START pending it tries again, reading SP signal 1 meanwhile: set,
 ; it gives up its turn (rspqk_again: nothing it did is undone by running it again) and the priority ring runs first.
-Procedure NesRspHand()
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd,
+; and the RDP's DPC_START / DPC_END through RspqRdpHand. KEEPS the caller's s0-s7 and sp; ra goes on the stack across
+; the one call (RspqRdpHand is compiled: it uses a0, a1, t0, t1 and its own frame, so t2 holds across it). USES a0, a1,
+; t0-t3, t8, at. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
+; (rspq_kernel.n64rsp, rspqk_again) and runs this step again from its start.
+ProcedureNaked NesRspHand()
   ASM
-    sw ra, global_nb_ra(zero)
-    lw t2, global_rspqarg+8(zero)
-    andi t2, t2, 1
+    lw t2, global_rspqarg+8(zero)            ; the set (bit 0) | 256 for the frame's last
+    addiu sp, sp, -8                         ; ra kept on the stack across the call below
+    sw ra, 4(sp)
+    andi t2, t2, 1                           ; the set
     addiu t3, zero, 1
-    sllv t3, t3, t2
+    sllv t3, t3, t2                          ; its attached bit
     lw t8, global_nb_att(zero)
     or t8, t8, t3
     sw t8, global_nb_att(zero)               ; attached
+    sll t2, t2, 2                            ; the set's word in nb_wr / nb_hnd, held for the whole step
+    lw a0, global_nb_hnd(t2)                 ; handed so far (bytes from the area's start)
 nbh_try:
-    lw t2, global_rspqarg+8(zero)
-    andi t2, t2, 1
-    sll t2, t2, 2
-    lw a0, global_nb_hnd(t2)
-    lw a1, global_nb_wr(t2)
+    lw a1, global_nb_wr(t2)                  ; written so far
     beq a0, a1, nbh_done                     ; everything handed
-    lw t1, global_rspqarg+4(zero)            ; (delay slot) the area
-    addu a1, t1, a1
-    jal rspqrdphand
-    addu a0, t1, a0                          ; (delay slot)
+    lw t1, global_rspqarg+4(zero)            ; (delay slot) the area, read on both ways: the handed way reads it no more
+    addu a1, t1, a1                          ; the list's end
+    jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
+    addu a0, t1, a0                          ; (delay slot) its start
     bne a0, zero, nbh_handed
-    nop
-    mfc0 at, $4                              ; a START pending: SP signal 1?
-    andi at, at, 0x100
-    beq at, zero, nbh_try                    ; no: try again
-    nop
-    j rspqk_again                            ; yes: this step again after the priority ring
-    nop
+    mfc0 at, $4                              ; (delay slot) SP_STATUS, read on both ways: only the pending way looks at it
+    andi at, at, 0x100                       ; SP signal 1: the priority ring asks for its turn
+    beq at, zero, nbh_try                    ; not set: try again
+    lw a0, global_nb_hnd(t2)                 ; (delay slot) handed so far again for the retry; dead on the other way
+    j rspqk_again                            ; set: this step again after the priority ring (nothing it did is undone
+    nop                                      ;   by running it again); nothing of this step may follow the jump
 nbh_handed:
-    lw t2, global_rspqarg+8(zero)
-    andi t2, t2, 1
-    sll t2, t2, 2
     lw t0, global_nb_wr(t2)
-    sw t0, global_nb_hnd(t2)
+    sw t0, global_nb_hnd(t2)                 ; handed
 nbh_done:
     lw t2, global_rspqarg+8(zero)
     andi t3, t2, 256
     beq t3, zero, nbh_out                    ; not the frame's last: it stays attached
-    andi t2, t2, 1                           ; (delay slot)
+    lw ra, 4(sp)                             ; (delay slot) ra back, on both ways
+    andi t2, t2, 1
     addiu t3, zero, 1
     sllv t3, t3, t2
     nor t3, t3, zero
@@ -2213,10 +2214,8 @@ nbh_done:
     and t8, t8, t3
     sw t8, global_nb_att(zero)               ; its frame detached: the set's next frame attaches it again
 nbh_out:
-    lw ra, global_nb_ra(zero)
-    j nbh_return
-    nop
-nbh_return:
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
   EndASM
 EndProcedure
 
