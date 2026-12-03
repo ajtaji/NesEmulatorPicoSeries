@@ -73,10 +73,13 @@
 ;  MMC5's ExRAM mode 1, record +43 bit 0) in B's place: A, P, X, P, E (A, P, X, Q, E behind a blocker; A, B, X, E with
 ;  the sprites off - B's head names X).
 ;
-;  REGISTERS in both: s0 first line, s1 end line, s2 PPUCTRL, s3 PPUMASK, s4 fine X, s5 t, s6 / s7 the staging's
-;  write pointer and its half's end - carried from A to B in nb_bs (nb_enter / nb_leave), the caller's s0-s7 kept
-;  in nb_sv, as lpm_mixer.n64rsp keeps them; sp is never touched; ra kept in nb_ra. The background layer uses
-;  s0 and s2-s5 for its own (nb_bs holds the band's; they are loaded again after it). VECTOR REGISTERS: VCO is
+;  REGISTERS in every step: s0 first line, s1 end line, s2 PPUCTRL, s3 PPUMASK, s4 fine X, s5 t, s6 / s7 the staging's
+;  write pointer and its half's end. THEY ARE THE BAND'S FROM STEP A TO STEP E IN THE REGISTERS THEMSELVES: between
+;  two steps only RspqCommand's loop and RspqSegment run, and neither they, the kernel nor RspqRdpHand hold anything
+;  in s0-s7 (read in the listing: no s register is named in the resident code outside NesRspCommon), so no step
+;  saves a caller's s0-s7 and none reloads the band's. Step A writes s0-s5 once to nb_bs, the band's copy for the
+;  strip code, which uses s0 and s2-s5 for its own and loads the band's back from nb_bs when it is done (and nb_bs+20,
+;  t, is read where the walk needs it). sp is never touched; ra kept in nb_ra. VECTOR REGISTERS: VCO is
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, at, v0.
@@ -113,8 +116,7 @@ Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nb_key.l, nb_rtile.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
 Global nb_ra.l, nb_rabg.l, nb_raspr.l, nb_rapair.l, nb_rafl.l, nb_raroom.l, nb_radesc.l
-Global Dim nb_sv.l[8]
-Global Dim nb_bs.l[8]                   ; the band's s0-s7 from NesRspBandA to NesRspBandB
+Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
 Global Dim nb_sbk.l[4]                  ; THE SPRITES' CHR SET (mapper modules 8n): the record's +96, eight halfwords, in force
@@ -150,8 +152,6 @@ ProcedureNaked NesRspBandA()
     jr ra                                    ; (ProcedureNaked: the body's own return; ra the caller's)
     sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
 nba_band:
-    jal nb_enter                             ; the caller's s0-s7 kept
-    nop
     mfc0 t0, $12                             ; DPC_CLOCK at the start (the RSP time, an emulator figure)
     sw t0, global_nb_clk0(zero)
     ; ---- the record, the snapshot, the eight banks' empty-row bytes ----
@@ -362,6 +362,12 @@ nb_nf:
     andi s5, s5, 0x7FFF                      ; t
     addiu s6, zero, global_rspq_scratch+2048 ; the staging's first half
     addiu s7, zero, global_rspq_scratch+2176
+    sw s0, global_nb_bs+0(zero)              ; the band's copy of s0-s5 for the strip code (the header: REGISTERS)
+    sw s1, global_nb_bs+4(zero)
+    sw s2, global_nb_bs+8(zero)
+    sw s3, global_nb_bs+12(zero)
+    sw s4, global_nb_bs+16(zero)
+    sw s5, global_nb_bs+20(zero)
     ; ---- the vector constants: VCO 0, $v16 the bank numbers, $v20 lane 0 = 8 / lane 1 = 1, $v21 = 0 ----
     ctc2 zero, $0
     addiu t0, zero, global_rspq_scratch+48
@@ -413,9 +419,8 @@ nb_tk:
     lui a1, 0xFFFD
     jal nbw
     ori a1, a1, 0xF6FB                       ; SET_COMBINE: PRIM
-    lbu a0, global_rspq_scratch+64(zero)     ; palette byte 0
     jal nbcol
-    nop
+    lbu a0, global_rspq_scratch+64(zero)     ; (delay slot) palette byte 0, the call's argument
     srl t0, v0, 11                           ; SET_PRIM_COLOR: the 5-bit fields widened to 8
     andi t0, t0, 31
     sll t1, t0, 3
@@ -457,9 +462,8 @@ nb_tl0:
     addiu t0, t0, 16
     bne t0, t1, nb_tl0
     nop
-    lbu a0, global_rspq_scratch+64(zero)
     jal nbcol
-    nop
+    lbu a0, global_rspq_scratch+64(zero)     ; (delay slot) palette byte 0, the call's argument
     andi t3, v0, 0xFFFE                      ; byte 0's colour, alpha 0: transparent
     addu t0, zero, zero                      ; 4p
 nb_tl:
@@ -468,9 +472,8 @@ nb_tl:
     addiu t2, zero, 1                        ; c
 nb_tlc:
     addu a0, t0, t2
-    lbu a0, global_rspq_scratch+64(a0)       ; palette byte 4p + c
     jal nbcol
-    nop
+    lbu a0, global_rspq_scratch+64(a0)       ; (delay slot) palette byte 4p + c, the call's argument
     sll t8, t2, 1
     addu t8, t8, t1
     sh v0, global_rspq_scratch+1152(t8)
@@ -641,8 +644,6 @@ nba_b:
     addiu t0, zero, nesrspbandb
     sw t0, global_rspq_scratch+1016(zero)
 nba_go:
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     jr ra                                    ; (ProcedureNaked: the body's own return)
     nop
@@ -673,8 +674,6 @@ EndProcedure
 Procedure NesRspBandB()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter                             ; s0-s7 the band's, from NesRspBandA / P
-    nop
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
     lbu t0, global_rspq_scratch+41(zero)     ; a split line's record (N.60, +41 its segment count): its segments draw
     bne t0, zero, nb_split                   ; the background (segment 6), then the front sprites and the end (7, 6);
@@ -736,8 +735,6 @@ nb_ph2:
     addiu t0, zero, nesrspbande
     sw t0, global_rspq_scratch+1016(zero)
 nbb_out:
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     j nbb_return
     nop
@@ -1065,8 +1062,6 @@ EndProcedure
 Procedure NesRspBandP()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter                             ; s0-s7 the band's
-    nop
     ctc2 zero, $0                            ; the vector state again (VCO 0, the bank numbers)
     addiu t0, zero, global_rspq_scratch+48
     lqv $v16[0], 0(t0)
@@ -1099,8 +1094,6 @@ nbp_end:
     addiu t0, zero, nesrspbande
     sw t0, global_rspq_scratch+1016(zero)
 nbp_out:
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     j nbp_return
     nop
@@ -1346,8 +1339,6 @@ EndProcedure
 Procedure NesRspBandX()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter                             ; s0-s7 the band's
-    nop
     ctc2 zero, $0                            ; the vector state again (VCO 0)
     ; ---- the cache's tags all none, and $v16 the same: nbtab inert ----
     addiu t0, zero, -1
@@ -1429,8 +1420,6 @@ nbx_ph2:
     addiu t0, zero, nesrspbande
     sw t0, global_rspq_scratch+1016(zero)
 nbx_out:
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     j nbx_return
     nop
@@ -1807,8 +1796,6 @@ EndProcedure
 Procedure NesRspBandS()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter
-    nop
     ctc2 zero, $0
     vxor $v21, $v21, $v21
     addiu t0, zero, global_rspq_scratch+48
@@ -2012,8 +1999,6 @@ nbs_end:
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbandq
     sw t0, global_rspq_scratch+1016(zero)
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     j nbs_return
     nop
@@ -2094,8 +2079,6 @@ EndProcedure
 Procedure NesRspBandE()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter
-    nop
     jal nbsend                               ; the band's end, as segment 2's
     nop
 nbe_e1:
@@ -2150,8 +2133,6 @@ nbe_e1:
     lw t0, global_nb_wr(t2)
     sw t0, global_nb_hnd(t2)                 ; handed
 nbe_out:
-    jal nb_leave
-    nop
     lw ra, global_nb_ra(zero)
     j nbe_return
     nop
@@ -2230,8 +2211,6 @@ EndProcedure
 ProcedureNaked NesRspBandQ()
   ASM
     sw ra, global_nb_ra(zero)
-    jal nb_enter
-    nop
     addiu t0, zero, global_rspq_scratch+48   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
     lqv $v16[0], 0(t0)
     andi t0, s3, 16
@@ -2243,8 +2222,7 @@ nbq_end:
     addiu t0, zero, 6                        ; next: the band's end (segment 6, NesRspBandE: this segment is full)
     sw t0, global_rspq_scratch+1012(zero)
     addiu t0, zero, nesrspbande
-    jal nb_leave
-    sw t0, global_rspq_scratch+1016(zero)    ; (delay slot)
+    sw t0, global_rspq_scratch+1016(zero)
     lw ra, global_nb_ra(zero)
     jr ra                                    ; (ProcedureNaked: the body's own return)
     nop
@@ -2739,7 +2717,7 @@ EndProcedure
 
 ; NesRspCommon (resident) - THE SUBROUTINES EVERY SEGMENT CALLS, by their labels (jal nbdi, jal nbw ...). It is a
 ; ProcedureNaked so that the compiler emits its body as written in the resident code with no frame around it; nothing
-; calls it by name and its first instruction is nb_enter's: the language has no other form for a block of resident
+; calls it by name and its first instruction is nbw's: the language has no other form for a block of resident
 ; subroutines (a block at the top level would run at the program's start). The contract of each subroutine is in the
 ; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
@@ -2749,44 +2727,6 @@ EndProcedure
 ; nbs: the empty-row base) - once that is gone, the callers go to the kernel's and these two leave.
 ProcedureNaked NesRspCommon()
   ASM
-    ; ==== nb_enter / nb_leave: the caller's s0-s7 to nb_sv and the band's from nb_bs; the other way ====
-nb_enter:
-    sw s0, global_nb_sv+0(zero)
-    sw s1, global_nb_sv+4(zero)
-    sw s2, global_nb_sv+8(zero)
-    sw s3, global_nb_sv+12(zero)
-    sw s4, global_nb_sv+16(zero)
-    sw s5, global_nb_sv+20(zero)
-    sw s6, global_nb_sv+24(zero)
-    sw s7, global_nb_sv+28(zero)
-    lw s0, global_nb_bs+0(zero)
-    lw s1, global_nb_bs+4(zero)
-    lw s2, global_nb_bs+8(zero)
-    lw s3, global_nb_bs+12(zero)
-    lw s4, global_nb_bs+16(zero)
-    lw s5, global_nb_bs+20(zero)
-    lw s6, global_nb_bs+24(zero)
-    jr ra
-    lw s7, global_nb_bs+28(zero)             ; (delay slot) the last of the band's: the return reads ra alone
-nb_leave:
-    sw s0, global_nb_bs+0(zero)
-    sw s1, global_nb_bs+4(zero)
-    sw s2, global_nb_bs+8(zero)
-    sw s3, global_nb_bs+12(zero)
-    sw s4, global_nb_bs+16(zero)
-    sw s5, global_nb_bs+20(zero)
-    sw s6, global_nb_bs+24(zero)
-    sw s7, global_nb_bs+28(zero)
-    lw s0, global_nb_sv+0(zero)
-    lw s1, global_nb_sv+4(zero)
-    lw s2, global_nb_sv+8(zero)
-    lw s3, global_nb_sv+12(zero)
-    lw s4, global_nb_sv+16(zero)
-    lw s5, global_nb_sv+20(zero)
-    lw s6, global_nb_sv+24(zero)
-    jr ra
-    lw s7, global_nb_sv+28(zero)             ; (delay slot) the last of the caller's: the return reads ra alone
-
     ; ==== nbw: one doubleword (a0, a1) to the frame's words (the twin's NesTwinCmdW) ====
 nbw:
     sw a0, 0(s6)
