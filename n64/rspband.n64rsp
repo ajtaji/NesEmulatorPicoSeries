@@ -1065,7 +1065,8 @@ EndProcedure
 ; nb_phase, the record and the OAM snapshot in the scratch, nb_srows, nb_h, the banks in force at #NB_REC_BANKS.
 ; OUT: the sprites' rectangles into the frame's words (through nbflush), the next step at #NB_NEXT_SEG / #NB_NEXT_PROC.
 ; KEEPS s0-s7 and sp; ra goes on the stack across the one call (nbspr keeps its own the same way, and the resident
-; nbroom its ra and the tile across a flush). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp (nbspr: rr), $v8 (nbflush).
+; nbroom its ra and the tile across a flush). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, $v8 (nbflush); nothing is
+; held in gp (a sprite's flipped row is made where it is read).
 ProcedureNaked NesRspBandP()
   ASM
     addiu sp, sp, -8
@@ -1167,14 +1168,14 @@ nbsp_r1x:
     lw t3, global_nb_sat(zero)
     andi v1, t3, 128
     beq v1, zero, nbsp_nf
-    addu gp, a3, zero                        ; (delay slot) rr = r
-    subu gp, a7, a3
-    addiu gp, gp, -1                         ; flipped: rr = h - 1 - r
+    addu t8, a3, zero                        ; (delay slot) rr = r ...
+    subu t8, a7, a3
+    addiu t8, t8, -1                         ; ... or h - 1 - r, flipped (t8 to nbsp_16 only; the rectangle makes it again)
 nbsp_nf:
     lbu v1, global_rspq_scratch+#NB_OAM+1(a2)       ; tile
     addiu t3, zero, 8
     bne a7, t3, nbsp_16
-    nop
+    nop                                      ; (the branch tests the line before it)
     andi t3, s2, 8                           ; 8 x 8: ta = tile, a = (ctrl & 8) << 9 | ta << 4
     sll t3, t3, 9
     sll a0, v1, 4
@@ -1182,7 +1183,7 @@ nbsp_nf:
     j nbsp_ta
     addu a1, v1, zero                        ; (delay slot)
 nbsp_16:
-    srl t3, gp, 3                            ; 8 x 16: half = rr >> 3, ta = (tile & 254) + half
+    srl t3, t8, 3                            ; 8 x 16: half = rr >> 3, ta = (tile & 254) + half
     andi a1, v1, 254
     addu a1, a1, t3
     andi t3, v1, 1
@@ -1260,9 +1261,15 @@ nbsp_nh:
     addu a0, a1, a0
 nbsp_s:
     sll a0, a0, 21
+    andi v1, t3, 128
+    beq v1, zero, nbsp_rr                    ; not flipped: rr = r ...
+    andi v1, a3, 7                           ; (delay slot) its low 3 bits (both ways; made again below when flipped)
+    subu v1, a7, a3
+    addiu v1, v1, -1                         ; ... flipped: rr = h - 1 - r
+    andi v1, v1, 7
+nbsp_rr:
     lw a1, global_nb_slot(zero)
     sll a1, a1, 3
-    andi v1, gp, 7
     addu a1, a1, v1
     sll a1, a1, 5                            ; t = slot x 8 + (rr & 7)
     or a0, a0, a1
