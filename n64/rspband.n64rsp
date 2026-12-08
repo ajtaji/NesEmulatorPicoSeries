@@ -160,8 +160,8 @@ Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
-Global nb_ra.l, nb_rapair.l, nb_rafl.l, nb_radesc.l   ; return addresses still kept in words: step A's, and the resident
-                                        ; nbloadk's, nbflush's and nbdesc's (owed: the stack, as the steps keep theirs)
+Global nb_rapair.l, nb_rafl.l, nb_radesc.l   ; return addresses still kept in words: the resident nbloadk's, nbflush's
+                                        ; and nbdesc's (owed: the stack, as the steps keep theirs)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
@@ -186,29 +186,41 @@ Procedure NesRspSetup()
 EndProcedure
 
 ; NesRspBandA (code segment 1) - a band's first part: its inputs in, the modes, the backdrop, the pair table, the
-; TLUT, and the sprite selection (NesTwinBand up to "the three layers"). Its registers s0-s7 go to nb_bs.
+; TLUT, and the sprite selection (NesTwinBand up to "the three layers"). It sets the band's s0-s7 (the header:
+; REGISTERS) and writes s0-s5 to nb_bs.
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 0-2 (the record, its OAM snapshot, the
+; band's index | set << 8), the bases from NesRspSetup, nb_keys and the frame's state in the globals. OUT: the band's
+; s0-s7, nb_bs, the record and snapshot in the scratch, the empty-row bytes, the pair table, $v16 / $v20 / $v21, the
+; frame's words so far (the modes, the backdrop, the TLUT), nb_srows, nb_h, the behind-sprite bitmap, nb_sbk / nb_bbk,
+; the next step at #NB_NEXT_SEG / #NB_NEXT_PROC. With record 0 it names the HAND step and returns at once, nothing
+; else touched. KEEPS sp; ra goes on the stack across the calls (the band's way: not on the HAND way, which calls
+; nothing). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp, $v9, $v10, $v20-$v24 - its DMAs are the kernel's
+; rspqk_dma_in / rspqk_dma_out (gp and at scratch: nothing here is held in them). The bank-table loops (the empty-row
+; bytes, the pair table) are written here once as the band's own; segments 2, 6 and 9 carry copies (nbb_banks,
+; nbs_banks, nbx_sprset) because a segment cannot call another's code and the resident code has no room for one.
 ProcedureNaked NesRspBandA()
   ASM
-    sw ra, global_nb_ra(zero)
-    lw t0, global_rspqarg(zero)              ; record 0: the HAND step (N.62), in segment 6
+    lw t0, global_rspqarg(zero)              ; record 0: the HAND step (N.62), in S's segment
     bne t0, zero, nba_band
-    addiu t0, zero, 6                        ; (delay slot)
+    addiu t0, zero, #NES_RSP_SEG_S           ; (delay slot)
     sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrsphand
-    jr ra                                    ; (ProcedureNaked: the body's own return; ra the caller's)
+    jr ra                                    ; the body's own return; ra the caller's (nothing was called)
     sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)    ; (delay slot)
 nba_band:
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls below
     mfc0 t0, $12                             ; DPC_CLOCK at the start (the RSP time, an emulator figure)
     sw t0, global_nb_clk0(zero)
     ; ---- the record, the snapshot, the eight banks' empty-row bytes ----
     addiu k0, zero, global_rspq_scratch
     lw k1, global_rspqarg(zero)
-    jal nbdi
-    addiu v0, zero, 95
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 95                       ; (delay slot) 96 bytes
     addiu k0, zero, global_rspq_scratch+#NB_OAM
     lw k1, global_rspqarg+4(zero)
-    jal nbdi
-    addiu v0, zero, 255
+    jal rspqk_dma_in
+    addiu v0, zero, 255                      ; (delay slot) 256 bytes
     ; ---- THE SPRITES' CHR SET (mapper modules, design note 8n): the record's +96, eight 1 KB bank numbers as
     ; halfwords (the background's unless the mapper's sprites draw from another set - the MMC5 in 8 x 16 mode), in by
     ; a DMA through the output staging (free until the band's first word) and kept in nb_sbk; when the record's +42
@@ -219,8 +231,8 @@ nba_band:
     lw k1, global_rspqarg(zero)
     addiu k1, k1, 96
     addiu k0, zero, global_rspq_scratch+#NB_STAGE
-    jal nbdi
-    addiu v0, zero, 15
+    jal rspqk_dma_in
+    addiu v0, zero, 15                       ; (delay slot) 16 bytes
     lw t0, global_rspq_scratch+#NB_STAGE(zero)
     sw t0, global_nb_sbk+0(zero)
     lw t0, global_rspq_scratch+#NB_STAGE+4(zero)
@@ -258,12 +270,12 @@ nb_mk:
     addu k1, k1, t1
     sll k0, t0, 6
     addiu k0, k0, global_rspq_scratch+#NB_ROWS
-    jal nbdi
-    addiu v0, zero, 63
+    jal rspqk_dma_in
+    addiu v0, zero, 63                       ; (delay slot) 64 bytes
     addiu t0, t0, 1
     sltiu t1, t0, 8
     bne t1, zero, nb_mk
-    nop
+    nop                                      ; (the branch tests the line before it)
     ; ---- THE NAME-TABLE LOG (design note N.66): this module's image of the name tables (nb_nt, 4 KB: the four
     ; logical tables as Nt lays them out) brought up to the band's close before its background reads it. The CPU's
     ; CIRAM writes are entries in a 4 KB ring at nb_nt + 8192 (rspband.n64, NesNtLog): CIRAM offset << 8 | value,
@@ -277,7 +289,7 @@ nb_mk:
     ; comes in by ONE strided DMA (4 rows of 8 bytes, 1,016 apart) to scratch 864 (free until the strips) unless it
     ; is the block held; the value is stored at row t, byte off & 7, for each t whose slot is the entry's; the held
     ; block goes back out (the same strided DMA) when another block is needed and after the last entry. Every DMA is
-    ; waited (nbdi / nbdo), so a block written out has landed before the next is read, and the strips' reads later
+    ; waited (the kernel's), so a block written out has landed before the next is read, and the strips' reads later
     ; see every value. REGISTERS (free here; the record's fields are loaded after): a1 the position of the last
     ; entry applied, a2 to, a3 the map, a4 the block held (its offset in a table, -1 none), a5 the run's end, a6 its
     ; DMA start, a7 / t9 the entry in DMEM / the run's end in DMEM, t0-t3, t8, v1, a0 per entry.
@@ -308,7 +320,7 @@ nbl_len:
     lw k1, global_nb_nt(zero)
     addiu k1, k1, 8192                       ; the ring
     addu k1, k1, a6
-    jal nbdi
+    jal rspqk_dma_in
     addiu k0, zero, global_rspq_scratch+#NB_Q ; (delay slot)
     subu a7, a1, a6
     addiu a7, a7, global_rspq_scratch+#NB_Q   ; the first entry in DMEM
@@ -326,7 +338,7 @@ nbl_entry:
     addu k1, k1, a4
     addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80                           ; skip 1016, 4 rows, 8 bytes
-    jal nbdo                                 ; the held block back
+    jal rspqk_dma_out                        ; the held block back (the kernel's waited DMA out)
     ori v0, v0, 0x3007                       ; (delay slot)
 nbl_in:
     addu a4, t2, zero
@@ -334,7 +346,7 @@ nbl_in:
     addu k1, k1, a4
     addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80
-    jal nbdi                                 ; the entry's block of all four tables
+    jal rspqk_dma_in                         ; the entry's block of all four tables
     ori v0, v0, 0x3007                       ; (delay slot)
 nbl_put:
     srl t1, t1, 10
@@ -361,7 +373,7 @@ nbl_tn:
     addu k1, k1, a4
     addiu k0, zero, global_rspq_scratch+#NB_NT
     lui v0, 0x3F80
-    jal nbdo
+    jal rspqk_dma_out
     ori v0, v0, 0x3007                       ; (delay slot)
 nbl_done:
     ; ---- a frame's first band: the RDP's state unknown (the twin's idx = 0) ----
@@ -448,8 +460,8 @@ nb_tk:
     lw k1, global_nb_rgb(zero)
     addu k1, k1, t0
     addiu k0, zero, global_rspq_scratch+#NB_Q
-    jal nbdi
-    addiu v0, zero, 127
+    jal rspqk_dma_in
+    addiu v0, zero, 127                      ; (delay slot) 128 bytes
     ; ---- the modes, the backdrop ----
     jal nbsp
     nop
@@ -536,8 +548,8 @@ nb_tlc:
     lw k1, global_nb_tlutw(zero)
     addu k1, k1, t0
     addiu k0, zero, global_rspq_scratch+#NB_TLUT
-    jal nbdo                                 ; the band's TLUT block out
-    addiu v0, zero, 255
+    jal rspqk_dma_out                        ; the band's TLUT block out, waited
+    addiu v0, zero, 255                      ; (delay slot) 256 bytes
     jal nbsp
     nop
     lw a1, global_nb_tlut(zero)
@@ -573,9 +585,8 @@ nb_tlc:
     andi t0, s3, 16
     beq t0, zero, nba_done                   ; no sprites: the layers do not read the rows
     andi t0, s2, 32                          ; (delay slot)
-    addiu t9, zero, 8
     beq t0, zero, nb_h8
-    nop
+    addiu t9, zero, 8                        ; (delay slot) h = 8 on both ways; 16 overrides it below for 8 x 16
     addiu t9, zero, 16
 nb_h8:
     sw t9, global_nb_h(zero)                 ; h
@@ -637,10 +648,9 @@ nb_si:
     vmrg $v23, $v24, $v23                    ; ... in those lanes only
     sqv $v23[0], 0(t0)
     srv $v23[0], 16(t0)
-    andi a1, a1, 255                         ; rows 0-7
-    addiu at, zero, 8
-    beq t9, at, nb_sn
-    nop
+    addiu v0, zero, 8
+    beq t9, v0, nb_sn                        ; 8 x 8: the one half
+    andi a1, a1, 255                         ; (delay slot) rows 0-7, on both ways
     lqv $v23[0], 16(t0)                      ; 8 x 16: lines y + 9 .. y + 16
     lrv $v23[0], 32(t0)
     vlt $v24, $v23, $v20[0]
@@ -661,12 +671,12 @@ nb_sn:
     beq t0, zero, nb_sn2                     ; ... behind the background: a possible blocker
     srl t0, t2, 2                            ; (delay slot) i
     andi t1, t0, 31
-    addiu at, zero, 1
-    sllv at, at, t1
+    addiu v0, zero, 1
+    sllv v0, v0, t1                          ; its bit
     srl t0, t0, 5
     sll t0, t0, 2                            ; the bitmap's word
     lw t1, global_rspq_scratch+#NB_BEHIND(t0)
-    or t1, t1, at
+    or t1, t1, v0
     sw t1, global_rspq_scratch+#NB_BEHIND(t0)
 nb_sn2:
     addiu t2, t2, 4
@@ -678,9 +688,9 @@ nba_done:
     ; else the background (step B, segment 2)
     andi t0, s3, 16
     beq t0, zero, nba_b
-    addiu t0, zero, 2                        ; (delay slot) segment 2
+    addiu t0, zero, #NES_RSP_SEG_B           ; (delay slot) the background's segment, on both ways
     sw zero, global_nb_phase(zero)           ; phase 0
-    addiu t0, zero, 8                        ; (#NES_RSP_SEG_P)
+    addiu t0, zero, #NES_RSP_SEG_P
     sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
     addiu t0, zero, nesrspbandp
     j nba_go
@@ -690,9 +700,9 @@ nba_b:
     addiu t0, zero, nesrspbandb
     sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
 nba_go:
-    lw ra, global_nb_ra(zero)
-    jr ra                                    ; (ProcedureNaked: the body's own return)
-    nop
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nbcol: v0 = the RGBA5551 colour of palette byte a0 under the band's mask (the twin's NesTwinColour),
     ; from the colour row in the scratch. Leaf: CLOBBERS t9, a0 ====
