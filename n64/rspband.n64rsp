@@ -2083,7 +2083,7 @@ EndProcedure
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd,
 ; and the RDP's DPC_START / DPC_END through RspqRdpHand. KEEPS the caller's s0-s7 and sp; ra goes on the stack across
 ; the one call (RspqRdpHand is compiled: it uses a0, a1, t0, t1 and its own frame, so t2 holds across it). USES a0, a1,
-; t0-t3, t8, at. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
+; t0-t3, t8. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
 ; (rspq_kernel.n64rsp, rspqk_again) and runs this step again from its start.
 ProcedureNaked NesRspHand()
   ASM
@@ -2106,9 +2106,9 @@ nbh_try:
     jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
     addu a0, t1, a0                          ; (delay slot) its start
     bne a0, zero, nbh_handed
-    mfc0 at, $4                              ; (delay slot) SP_STATUS, read on both ways: only the pending way looks at it
-    andi at, at, 0x100                       ; SP signal 1: the priority ring asks for its turn
-    beq at, zero, nbh_try                    ; not set: try again
+    mfc0 t0, $4                              ; (delay slot) SP_STATUS, read on both ways: only the pending way looks at it
+    andi t0, t0, 0x100                       ; SP signal 1: the priority ring asks for its turn
+    beq t0, zero, nbh_try                    ; not set: try again
     lw a0, global_nb_hnd(t2)                 ; (delay slot) handed so far again for the retry; dead on the other way
     j rspqk_again                            ; set: this step again after the priority ring (nothing it did is undone
     nop                                      ;   by running it again); nothing of this step may follow the jump
