@@ -3055,26 +3055,28 @@ nbr_step:
       ; WHY ASSEMBLY - the three compiled "If RspqSegment(n) : Pass() : EndIf" lines filled the resident code to its last
       ; 16 bytes, and the fourth pass's needs more; written so, the four take less room than the three did. The
       ; compiled If tested RspqSegment's result, which is always true for a segment of this program: no test is lost.
+      ; CONTRACT: runs inside RspqCommand's compiled frame (sp valid; the passes are ProcedureNaked and keep nothing
+      ; of the caller's but fp and sp - the header of rspsyn.n64rsp). USES a0, t0, ra and what RspqSegment uses.
       ASM
         jal rspqsegment
-        addiu a0, zero, 3                    ; (delay slot) #NES_RSP_SEG_SYNA
+        addiu a0, zero, #NES_RSP_SEG_SYNA    ; (delay slot)
         jal nesrspsynevents
-        nop
+        nop                                  ; (the call is alone in its block)
         jal rspqsegment
-        addiu a0, zero, 5                    ; (delay slot) #NES_RSP_SEG_SYNC
+        addiu a0, zero, #NES_RSP_SEG_SYNC    ; (delay slot)
         jal nesrspsyndmc
-        nop
+        nop                                  ; (the call is alone in its block)
         jal rspqsegment
-        addiu a0, zero, 4                    ; (delay slot) #NES_RSP_SEG_SYNB
+        addiu a0, zero, #NES_RSP_SEG_SYNB    ; (delay slot)
         jal nesrspsynsamples
-        nop
-        lw t0, global_rspq_scratch+252(zero) ; the MMC5's sound state (mapper modules 8p), 0: none
+        nop                                  ; (the call is alone in its block)
+        lw t0, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)   ; the MMC5's sound state (mapper modules 8p), 0: none
         beq t0, zero, nbr_syn_done
-        nop
+        nop                                  ; (the branch tests the line before it)
         jal rspqsegment
-        addiu a0, zero, 10                   ; (delay slot) #NES_RSP_SEG_SYNM5
+        addiu a0, zero, #NES_RSP_SEG_SYNM5   ; (delay slot)
         jal nesrspsynm5
-        nop
+        nop                                  ; (the call is alone in its block)
 nbr_syn_done:
       EndASM
   EndSelect
