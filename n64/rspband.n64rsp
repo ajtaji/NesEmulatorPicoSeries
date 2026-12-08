@@ -83,7 +83,8 @@
 ;  it). sp comes back as it was; ra goes on the stack across calls. VECTOR REGISTERS: VCO is
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
-;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, v0.
+;    nbw     (a0, a1) one doubleword out; a half it fills goes out through nbsend, which returns for it. CLOBBERS
+;            k0, k1, t8, t9, v0.
 ;    nbsend  the half being filled out (what fits under the area's end), the other half next. CLOBBERS nbw's.
 ;    nbsp / nbst (t9 = 1 << tile) / nbsl  the syncs owed (SYNC_PIPE / SYNC_TILE / SYNC_LOAD), as the twin's
 ;            NesTwinSync*: tail calls of nbw. CLOBBER nbw's, a0, a1.
@@ -806,8 +807,9 @@ nbb_out:
 
     ; ==== nbb_bgset / nbb_sprset: when the record's +42 says the sets differ, the background's (nb_bbk) / the sprites'
     ; (nb_sbk) eight bank halfwords put at scratch 48 and the per-slot tables rebuilt (nbb_banks); else nothing. The
-    ; steps' boundaries are flushes (nothing queued names a slot by position), so the pair table may be rebuilt.
-    ; CLOBBERS nbb_banks' and t2 ====
+    ; steps' boundaries are flushes (nothing queued names a slot by position), so the pair table may be rebuilt. Two
+    ; entries of one routine: bgset jumps to the shared tail nbb_setfrom, which ends in "j nbb_banks" (a routine entry
+    ; that returns to the caller); the "sets are one" way returns from nbb_set_none. CLOBBERS nbb_banks' and t2 ====
 nbb_bgset:
     lbu t2, global_rspq_scratch+#NB_REC_SETS(zero)
     beq t2, zero, nbb_set_none
@@ -2666,6 +2668,12 @@ EndProcedure
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
 ; a load of ra with nothing else in its block. Every waited DMA of the program is the kernel's rspqk_dma_in /
 ; rspqk_dma_out; nbsend's unwaited one is written here because the language has no form for it yet.
+; HOW THE ROUTINES END: each in its own jr ra, or in a named jump to another routine's ENTRY that returns for it -
+; nbsp / nbst / nbsl end in "j nbw" (the sync's word out), nbw's full half ends in "beq .. nbsend", nbpair's miss in
+; "beq .. nbload", nbload in "j nbloadk" (the key made, then as a key) - and nbret is the shared bare return the
+; early-outs of nbsp / nbst / nbsl / nbtab / nbdesc branch to. No routine falls into the next one. (In the segments:
+; nbb_bgset / nbb_sprset are two entries of one routine whose tail ends in "j nbb_banks"; in rspsyn.n64rsp nsc_dmc
+; ends in "j nsc_due", nsc_due's waiting byte in "bne .. nsc_dget", nsa_pvol's gate in "bne .. nsa_vol".)
 ProcedureNaked NesRspCommon()
   ASM
     ; ==== nbw: one doubleword (a0, a1) to the frame's words (the twin's NesTwinCmdW) ====
@@ -2673,10 +2681,13 @@ nbw:
     sw a0, 0(s6)
     sw a1, 4(s6)
     addiu s6, s6, 8
-    bne s6, s7, nbret
+    beq s6, s7, nbsend                       ; the half is full: out through nbsend, which returns to nbw's caller
     nop                                      ; (the branch tests the write pointer the line before it moved)
+    jr ra
+    nop                                      ; (the return is alone in its block)
     ; ==== nbsend: the half being filled, [s7 - 128, s6), out by an unwaited DMA once every DMA before it has
-    ; landed - only what fits below the area's end, the rest counted (4,096 doublewords) - then the other half ====
+    ; landed - only what fits below the area's end, the rest counted (4,096 doublewords) - then the other half.
+    ; Entered by jal (nbflush, segment 6's E) and by nbw's branch above when its word filled the half ====
 nbsend:
     mfc0 t9, $4
     andi t9, t9, 12                          ; DMA busy or full
@@ -2840,7 +2851,8 @@ nbload:
     sll t8, t8, 10
     andi a0, a0, 31
     sll a0, a0, 5
-    or a0, a0, t8                            ; the key: bank number << 10 | pair << 5
+    j nbloadk                                ; then as a key
+    or a0, a0, t8                            ; (delay slot) the key: bank number << 10 | pair << 5
 nbloadk:
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the calls
