@@ -140,7 +140,6 @@
 #NS_MAIN_CHUNK = 384                    ; pass A: a chunk of up to 16 main-log entries (16 bytes each)
 #NS_DMC_CHUNK = 640                     ; the DMC pass: a chunk of up to 32 DMC-log entries (8 bytes each)
 #NS_TRIMEAN = 664                       ; pass B: the triangle's mean TND levels (158 halfwords)
-#NS_RA_DMC = 984                        ; nsc_dmc's return address
 #NS_RA_OSC = 988                        ; nsb_osc's return address
 #NS_LAST_CYCLE = 992                    ; the last sample's cycle (the job's check against X)
 #NS_JOB_END = 1000                      ; the job's last sample + 1 (pass A's limit)
@@ -635,25 +634,22 @@ EndProcedure
 ; value in byte 31): at each such record's start the replica's edges to the write's cycle, then the rate or the level
 ; (the twin's syn_apply: syn_dmc_to before syn_write). Other writes need no catch-up: the replica is lazy, its edges
 ; depend only on the rate and the DMC log, so running them later at the same rate gives the same levels.
-; Registers: s0 the next record, s2 the sample's cycle, fp the sample, gp the job's last sample + 1, a5 the cadence's
+; Registers: s0 the next record, s2 the sample's cycle, s1 the sample, s3 the job's last sample + 1, a5 the cadence's
 ; fraction, a6 the replica's due cycle, a7 the next level byte.
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 3 (the DMC log's head), the state block
+; and pass A's records / #NS_JOB_END in the scratch, the tables. OUT: the DMC replica's words of the state block
+; (#NS_DMC_EDGE .. #NS_DMC_LEVEL, #NS_DMC_TAIL, #NS_DMC_RATE), the levels at #NS_LEVELS, #NS_ERROR. The caller
+; (RspqCommand, compiled) holds nothing in s0-s7, so this pass uses them as its own and keeps none; it never writes
+; fp and holds nothing in gp; ra goes on the stack across its calls, and nsc_dmc / nsc_dget keep theirs the same way.
+; KEEPS fp, sp. USES s0-s3, a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp. Its DMA is the kernel's rspqk_dma_in.
 ProcedureNaked NesRspSynDmc()
   ASM
-    sw s0, global_rspq_scratch+#NS_SAVE(zero)
-    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
-    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
-    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
-    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
-    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
-    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
-    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
-    sw fp, global_rspq_scratch+#NS_SAVE+32(zero)
-    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
-    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls below
     lw s2, global_rspq_scratch+#NS_NEXT_CYCLE(zero)      ; the job's first sample's cycle
     lw a5, global_rspq_scratch+#NS_FRAC(zero)      ; the cadence's fraction
-    lw fp, global_rspq_scratch+#NS_DONE(zero)      ; samples done
-    lw gp, global_rspq_scratch+#NS_JOB_END(zero)    ; the job's last sample + 1
+    lw s1, global_rspq_scratch+#NS_DONE(zero)      ; samples done
+    lw s3, global_rspq_scratch+#NS_JOB_END(zero)    ; the job's last sample + 1
     addiu a7, zero, global_rspq_scratch+#NS_LEVELS
     sw zero, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)  ; no DMC-log entry in the scratch yet
     addiu s0, zero, global_rspq_scratch+#NS_RECORDS+32 ; record 1: the job's first event
@@ -661,7 +657,7 @@ ProcedureNaked NesRspSynDmc()
     nop
     addu a6, v0, zero
 nsc_sample:
-    beq fp, gp, nsc_tail                     ; the job's samples done: the records left, then the end
+    beq s1, s3, nsc_tail                     ; the job's samples done: the records left, then the end
     nop
 nsc_ev:
     lbu t1, 30(s0)
@@ -715,7 +711,7 @@ nsc_level:
     addiu s2, s2, 1                          ; ... plus one when the fraction carries
 nsc_cad:
     j nsc_sample
-    addiu fp, fp, 1                          ; (delay slot)
+    addiu s1, s1, 1                          ; (delay slot)
 
     ; ---- nsc_tail: THE RECORDS PASS A LEFT BEHIND THE JOB'S LAST SAMPLE (design note N.65) ----
     ; WHAT: pass A ends a job BEFORE a sample when an event due at that sample finds no room for its record (the
@@ -755,19 +751,9 @@ nsc_tail_next:
     j nsc_tail
     addiu s0, s0, 32                         ; (delay slot) the next record
 nsc_end:
-    lw s0, global_rspq_scratch+#NS_SAVE(zero)
-    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
-    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
-    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
-    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
-    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
-    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
-    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
-    lw fp, global_rspq_scratch+#NS_SAVE+32(zero)
-    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
-    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
-    j nsc_return
-    nop
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nsc_due: v0 = the cycle from which the DMC replica must next run (the twin's syn_dmc_due) - its next edge
     ; while it sounds; while silent the edge of the DMC log's next byte, or "never" (this sample + 2^30) with none in
@@ -790,7 +776,7 @@ nsc_due_s:
 
     ; ==== nsc_dget: DMC-log entry a1 (an index; the caller knows it is below the head): v0 its edge's cycle (32 bits:
     ; the entry is (cycle << 8) | byte, 64 bits), v1 the byte. A chunk of up to 32 entries comes into the scratch when
-    ; the entry is not there (one DMA, waited). CLOBBERS t0-t3, k0, k1, v0, v1, at. ====
+    ; the entry is not there (one DMA, waited; ra on the stack across it). CLOBBERS t0-t3, k0, k1, v0, v1, at, gp. ====
 nsc_dget:
     lw t0, global_rspq_scratch+#NS_DMC_CHUNK_FIRST(zero)    ; the chunk's first entry
     lw t1, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)    ; and its count
@@ -798,7 +784,8 @@ nsc_dget:
     sltu t3, t2, t1
     bne t3, zero, nsc_dg_have
     sll t2, t2, 3                            ; (delay slot) its place in the chunk
-    addu t3, ra, zero
+    addiu sp, sp, -8                         ; not in the scratch: a chunk comes in (ra kept across the DMA)
+    sw ra, 4(sp)
     lw t1, global_rspqarg+12(zero)
     subu t1, t1, a1                          ; head - entry
     sltiu t2, t1, 32
@@ -821,10 +808,11 @@ nsc_dg2:
     addu k1, k1, t2
     addiu k0, zero, global_rspq_scratch+#NS_DMC_CHUNK
     sll v0, t1, 3
-    jal nbdi
-    addiu v0, v0, -1                         ; (delay slot)
-    addu ra, t3, zero
-    addu t2, zero, zero
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, v0, -1                         ; (delay slot) the entries' bytes - 1
+    lw ra, 4(sp)
+    addiu sp, sp, 8
+    addu t2, zero, zero                      ; the entry is the chunk's first
 nsc_dg_have:
     lw t0, global_rspq_scratch+#NS_DMC_CHUNK(t2)       ; the entry's high word: cycle >> 24
     lw t1, global_rspq_scratch+#NS_DMC_CHUNK+4(t2)       ; its low word: (cycle << 8) | byte
@@ -840,13 +828,15 @@ nsc_dg_have:
     ; The next edge is a period later - the period of the rate in force (state +92): a $4010 write is applied only after this ran
     ; to its cycle. While silent the edges up to min(a0, the next byte's edge - 1) are done at once (the twin's closed form).
     ; Out: v0 = the due cycle (nsc_due, a tail call). Replica in a1 tail, a2 shift, a3 silent, a4 level, k1 bits, t8
-    ; the next edge, t9 the period. CLOBBERS t0-t3, a1-a4, k0, k1, t8, t9, v0, v1, at. ====
+    ; the next edge, t9 the period. ra on the stack across its calls. CLOBBERS t0-t3, a1-a4, k0, k1, t8, t9, v0, v1,
+    ; at, gp. ====
 nsc_dmc:
     lw t8, global_rspq_scratch+#NS_DMC_EDGE(zero)      ; the next edge
     subu t0, a0, t8
     bltz t0, nsc_due                         ; no edge up to a0: the due cycle only
-    nop
-    sw ra, global_rspq_scratch+#NS_RA_DMC(zero)
+    nop                                      ; (the branch tests the line before it)
+    addiu sp, sp, -8
+    sw ra, 4(sp)
     lw t9, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010 as the DMC pass has applied it
     andi t9, t9, 15
     sll t9, t9, 1
@@ -944,28 +934,28 @@ nsc_d_store:
     sw a3, global_rspq_scratch+#NS_DMC_SILENT(zero)
     sw a4, global_rspq_scratch+#NS_DMC_LEVEL(zero)
     sw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)
-    lw ra, global_rspq_scratch+#NS_RA_DMC(zero)
+    lw ra, 4(sp)
     j nsc_due                                ; v0 = the due cycle (it returns to the caller)
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nsc_div: t2 = t0 / t1, t0 = the remainder (t0 >= 0 below 2^31, t1 >= 1): shift and subtract - the divisor is
     ; doubled while it is not above the dividend, then halved back step by step, a quotient bit each (~20 iterations
-    ; for a silent DMC stretch of seconds). CLOBBERS t3, at, v1. (nsb_div is the same for pass B's segment.) ====
+    ; for a silent DMC stretch of seconds). CLOBBERS t3, k0, v1. (nsb_div is the same for pass B's segment.) ====
 nsc_div:
     addu t3, t1, zero                        ; the divisor, shifted
-    addu at, zero, zero                      ; the shifts
+    addu k0, zero, zero                      ; the shifts (k0: a DMA argument, dead here)
 nsc_div_up:
     sltu v1, t0, t3
     bne v1, zero, nsc_div_dn                 ; above the dividend
     addu t2, zero, zero                      ; (delay slot) the quotient from 0
     sll t3, t3, 1
     j nsc_div_up
-    addiu at, at, 1                          ; (delay slot)
+    addiu k0, k0, 1                          ; (delay slot)
 nsc_div_dn:
-    beq at, zero, nsc_div_ret
-    nop
+    beq k0, zero, nsc_div_ret
+    nop                                      ; (the branch tests the shift count the loop left)
     srl t3, t3, 1
-    addiu at, at, -1
+    addiu k0, k0, -1
     sltu v1, t0, t3
     bne v1, zero, nsc_div_dn                 ; this bit 0
     sll t2, t2, 1                            ; (delay slot)
@@ -974,10 +964,7 @@ nsc_div_dn:
     ori t2, t2, 1                            ; (delay slot)
 nsc_div_ret:
     jr ra
-    nop
-nsc_return:
-    jr ra                                    ; the body's own return (ProcedureNaked: no epilogue)
-    nop
+    nop                                      ; (the return is alone in its block)
   EndASM
 EndProcedure
 
