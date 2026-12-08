@@ -90,8 +90,8 @@
 ;            t8, t9, k0, $v9, $v10.
 ;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1, t3, v1.
 ;    nbdesc  (a0 = 0 / 4) tiles 0-3 to that palette set. CLOBBERS nbflush's.
-;    nbdi / nbdo  (k0 DMEM, k1 RDRAM, v0 the DMA's length word) a DMA in / out, waited until every DMA has
-;            landed. CLOBBER at.
+;    the DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (k0 DMEM, k1 RDRAM, v0 the length word; waited until
+;            every DMA has landed; gp and at scratch) and, for the staging, nbsend's own unwaited one.
 ;    (segment B) nbroom (a1 = the rectangle's tile) v0 = its 16 bytes in the queue; nbpair / nbload (a0 = the
 ;            pair index) v0 = its slot, pinned; nbstep. CLOBBER nbflush's (nbload also t3).
 ;  So a caller keeps a2-a7, t0-t2, gp and s0-s7 across every one of them.
@@ -2649,11 +2649,8 @@ EndProcedure
 ; subroutines (a block at the top level would run at the program's start). The contract of each subroutine is in the
 ; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
-; a load of ra with nothing else in its block.
-; STILL WRITTEN TWICE (owed): nbdi / nbdo are the kernel's rspqk_dma_in / rspqk_dma_out (rspq_kernel.n64rsp) with the
-; same k0 / k1 / v0 contract; the kernel's use gp as scratch. Every band step now calls the kernel's; what still calls
-; these two is step A (which holds nothing in gp either) and the synthesis (rspsyn.n64rsp, which holds the sample in
-; fp and the job's end in gp). Once those go, these two leave.
+; a load of ra with nothing else in its block. Every waited DMA of the program is the kernel's rspqk_dma_in /
+; rspqk_dma_out; nbsend's unwaited one is written here because the language has no form for it yet.
 ProcedureNaked NesRspCommon()
   ASM
     ; ==== nbw: one doubleword (a0, a1) to the frame's words (the twin's NesTwinCmdW) ====
@@ -2989,31 +2986,6 @@ nbroom1:
     sll v0, v0, 4
     jr ra
     addiu v0, v0, global_rspq_scratch+#NB_Q   ; (delay slot)
-
-    ; ==== nbdi / nbdo: one DMA in / out, k0 DMEM, k1 RDRAM, v0 the length word (bytes - 1; rows and skip for a
-    ; strided one); back once every DMA has landed ====
-nbdi:
-    mfc0 at, $5                              ; SP_DMA_FULL
-    bne at, zero, nbdi
-    nop
-    mtc0 k0, $0
-    mtc0 k1, $1
-    j nbdw
-    mtc0 v0, $2                              ; (delay slot) SP_RD_LEN: RDRAM to DMEM
-nbdo:
-    mfc0 at, $5
-    bne at, zero, nbdo
-    nop
-    mtc0 k0, $0
-    mtc0 k1, $1
-    mtc0 v0, $3                              ; SP_WR_LEN: DMEM to RDRAM
-nbdw:
-    mfc0 at, $4
-    andi at, at, 12                          ; DMA busy or full
-    bne at, zero, nbdw
-    nop                                      ; (a poll: the branch tests the status read before it)
-    jr ra
-    nop                                      ; (the return is alone in its block)
   EndASM
 EndProcedure
 
