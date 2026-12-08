@@ -165,6 +165,8 @@ Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend, nsb_flush): the form
                                         ; takes expressions, and a naked procedure has no locals
+Global nb_sig.l                         ; SP_STATUS as the hand read it (rsp_cop0(4): the language's read, for the assembly's test)
+Global ns_clock0.l, ns_clk.l            ; the synthesis job's DPC_CLOCK at its start (pass A), its ticks (pass B): rsp_cop0(12)
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l   ; (nb_vnext: the strip's next v, kept across its tile loop,
                                         ; which has every register in use; nb_jlo / nb_jn / nb_x0: a band's constants, read once a strip)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
@@ -215,8 +217,9 @@ ProcedureNaked NesRspBandA()
 nba_band:
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the calls below
-    mfc0 t0, $12                             ; DPC_CLOCK at the start (the RSP time, an emulator figure)
-    sw t0, global_nb_clk0(zero)
+  EndASM
+  nb_clk0 = rsp_cop0(12)                   ; DPC_CLOCK at the start (the RSP time, an emulator figure)
+  ASM
     ; ---- the record, the snapshot, the eight banks' empty-row bytes ----
     addiu k0, zero, global_rspq_scratch
     lw k1, global_rspqarg(zero)
@@ -2030,7 +2033,7 @@ EndProcedure
 ; OUT: the status's 16 bytes at the area's end (+0 the frame's words, +4 the words that did not fit, +8 the frame's
 ; RDP clock ticks, +12 the bands done), nb_clk, nb_wr, nb_hnd and the RDP's DPC through RspqRdpHand; it names no next
 ; step (+1012 stays 0: the job ends). KEEPS s0-s7 and sp; ra goes on the stack across the calls. USES a0, a1, t0-t3,
-; t8, t9, k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as scratch,
+; t8, t9, v1 (the clock statement's), k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as scratch,
 ; and this step holds nothing in either. RspqRdpHand is compiled (a0, a1, t0, t1 and its frame): t1, t3 and t9 hold
 ; across it. The DMA out is waited, so the status lands after every word before it.
 ProcedureNaked NesRspBandE()
@@ -2041,6 +2044,10 @@ ProcedureNaked NesRspBandE()
     nop                                      ; (the call's block holds only the stack entry, which no call's slot may take)
     jal rspqk_dma_idle                       ; every DMA landed before the status goes out behind them
     nop                                      ; (the call is alone in its block)
+  EndASM
+  nb_clk = nb_clk + ((rsp_cop0(12) - nb_clk0) & $FFFFFF)   ; DPC_CLOCK now less the band's start (24 bits): this band's ticks, onto
+                                           ; the frame's (the statement's temporaries are t2, t3, t8, t9, v1: the hand's values are read after it)
+  ASM
     lw t0, global_nb_odram(zero)
     lw t1, global_nb_out(zero)               ; the area (kept to the hand)
     subu t3, t0, t1                          ; the set's bytes written from the area's start (kept to the hand)
@@ -2048,15 +2055,7 @@ ProcedureNaked NesRspBandE()
     sw t0, global_rspq_scratch+#NB_STATUS(zero)     ; +0 the frame's words
     lw t0, global_nb_over(zero)
     sw t0, global_rspq_scratch+#NB_STATUS+4(zero)     ; +4 the words that did not fit
-    mfc0 t8, $12                             ; DPC_CLOCK now ...
-    lw t2, global_nb_clk0(zero)
-    subu t8, t8, t2                          ; ... less the band's start: this band's ticks
-    lui t2, 0x00FF
-    ori t2, t2, 0xFFFF
-    and t8, t8, t2                           ; (24 bits)
     lw t2, global_nb_clk(zero)
-    addu t2, t2, t8
-    sw t2, global_nb_clk(zero)
     sw t2, global_rspq_scratch+#NB_STATUS+8(zero)     ; +8 the frame's ticks so far
     lw t0, global_nb_idx(zero)
     addiu t0, t0, 1
@@ -2120,7 +2119,11 @@ nbh_try:
     jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
     addu a0, t1, a0                          ; (delay slot) its start
     bne a0, zero, nbh_handed
-    mfc0 t0, $4                              ; (delay slot) SP_STATUS, read on both ways: only the pending way looks at it
+    nop                                      ; (the branch tests the call's result; the status read below is the language's)
+  EndASM
+  nb_sig = rsp_cop0(4)                     ; SP_STATUS (a START is pending)
+  ASM
+    lw t0, global_nb_sig(zero)
     andi t0, t0, 0x100                       ; SP signal 1: the priority ring asks for its turn
     beq t0, zero, nbh_try                    ; not set: try again
     lw a0, global_nb_hnd(t2)                 ; (delay slot) handed so far again for the retry; dead on the other way

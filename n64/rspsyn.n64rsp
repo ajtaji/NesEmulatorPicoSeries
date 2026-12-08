@@ -147,7 +147,6 @@
 #NS_LEVELS = 1728                       ; the samples' DMC levels, a byte each (512)
 #NS_OUT = 2240                          ; the output halves, 2 x 32 x 4
 #NS_STATUS_OUT = 2496                   ; the status out: done, +4 jobs done
-#NS_CLOCK0 = 2504                       ; the job's DPC_CLOCK at its start
 #NS_DMC_CHUNK_FIRST = 2508              ; the DMC chunk's first entry
 #NS_DMC_CHUNK_COUNT = 2556              ;   and its count
 ; PASS C (the MMC5's sound, mapper modules 8p), which runs after pass B:
@@ -167,7 +166,7 @@
 ; job's last sample + 1, a5 the cadence's fraction.
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 0, 2 and 4 (n, the main log's head, the
 ; state block), the state and tables in RDRAM. OUT: the state block's words in the scratch (the length counters, the
-; event state, the main log's tail), the records at #NS_RECORDS, #NS_JOB_END, #NS_CLOCK0. The caller (RspqCommand,
+; event state, the main log's tail), the records at #NS_RECORDS, #NS_JOB_END, the global ns_clock0. The caller (RspqCommand,
 ; compiled) holds nothing in s0-s7 (read in the resident code's listing), so this pass uses them as its own and keeps
 ; none; it never writes fp (the caller's frame base) and holds nothing in gp (the kernel's scratch); ra goes on the
 ; stack across its calls, and nsa_params keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7, t0-t3, t8, t9,
@@ -176,8 +175,9 @@ ProcedureNaked NesRspSynEvents()
   ASM
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the calls below
-    mfc0 t0, $12                             ; DPC_CLOCK at the job's start (pass B adds up the job's RSP time)
-    sw t0, global_rspq_scratch+#NS_CLOCK0(zero)
+  EndASM
+  ns_clock0 = rsp_cop0(12)                 ; DPC_CLOCK at the job's start (pass B adds up the job's RSP time)
+  ASM
     addiu k0, zero, global_rspq_scratch      ; the state in
     lw k1, global_rspqarg+16(zero)
     jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
@@ -1177,12 +1177,10 @@ nsb_d_state:
     sw s1, global_rspq_scratch+#NS_FRAC(zero)
     sw s2, global_rspq_scratch+#NS_TICK(zero)
     sw s3, global_rspq_scratch+#NS_DONE(zero)
-    mfc0 t0, $12                             ; the job's RSP time: DPC_CLOCK (24 bits) since its start
-    lw t1, global_rspq_scratch+#NS_CLOCK0(zero)
-    subu t0, t0, t1
-    lui t1, 0x00FF
-    ori t1, t1, 0xFFFF
-    and t0, t0, t1
+  EndASM
+  ns_clk = (rsp_cop0(12) - ns_clock0) & $FFFFFF   ; the job's RSP time: DPC_CLOCK (24 bits) since its start
+  ASM
+    lw t0, global_ns_clk(zero)
     lw t1, global_rspq_scratch+#NS_CLOCKS(zero)
     addu t1, t1, t0
     sw t1, global_rspq_scratch+#NS_CLOCKS(zero)
