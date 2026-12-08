@@ -2149,7 +2149,6 @@ EndProcedure
 ; and nbq_am the same way. USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp ($v8-$v10, $v16: nbflush, nbpair). Its one
 ; DMA (a blocker's pair row) is the kernel's rspqk_dma_in (gp and at scratch: nothing here is held in them). In nbqspr
 ; a0, a1, t3, t8, t9, v0, v1 are scratch; a2 the sprite x 4, a3 r, a4 r1, a5 its rows, a6 c, a7 h, t0 y, t1 xs, t2 xe.
-; nbq_blk and nbq_am still use at as a working register (owed).
 ProcedureNaked NesRspBandQ()
   ASM
     addiu sp, sp, -8
@@ -2210,11 +2209,11 @@ nbqs_xs:
     addu t3, zero, zero                      ; k
 nbqb_l:
     srl v1, a2, 2
-    slt at, t3, v1
-    beq at, zero, nbqb_done
-    srl at, t3, 5                            ; (delay slot)
-    sll at, at, 2
-    lw t8, global_rspq_scratch+#NB_BEHIND(at)
+    slt a0, t3, v1                           ; k < i (a0: scratch here, as in the whole sprite loop)
+    beq a0, zero, nbqb_done
+    srl a0, t3, 5                            ; (delay slot) the bitmaps' word of k
+    sll a0, a0, 2
+    lw t8, global_rspq_scratch+#NB_BEHIND(a0)
     andi t9, t3, 31
     srlv t8, t8, t9
     andi t8, t8, 1
@@ -2228,9 +2227,9 @@ nbqb_l:
     beq t8, zero, nbqb_n
     addiu v1, zero, 1                        ; (delay slot)
     sllv v1, v1, t9
-    lw t8, global_rspq_scratch+#NB_BLOCKERS(at)
+    lw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
     or t8, t8, v1
-    sw t8, global_rspq_scratch+#NB_BLOCKERS(at)
+    sw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
 nbqb_n:
     j nbqb_l
     addiu t3, t3, 1                          ; (delay slot)
@@ -2456,7 +2455,7 @@ nbqr_nv:
     jr ra
     addiu sp, sp, 8                          ; (delay slot) the stack back
 
-    ; ==== nbq_blk: v0 = 1 when a blocker (984 / 988) is selected on line a0. CLOBBERS t8, t9, at, k0, k1, v0 ====
+    ; ==== nbq_blk: v0 = 1 when a blocker (#NB_BLOCKERS) is selected on line a0. CLOBBERS a1, t8, t9, k0, k1, v0 ====
 nbq_blk:
     lw t8, global_rspq_scratch+#NB_BLOCKERS(zero)
     lw t9, global_rspq_scratch+#NB_BLOCKERS+4(zero)
@@ -2465,29 +2464,29 @@ nbq_blk:
     addu v0, zero, zero                      ; (delay slot)
     addu k0, zero, zero
 nbqk_l:
-    srl at, k0, 5
-    sll at, at, 2
-    lw k1, global_rspq_scratch+#NB_BLOCKERS(at)
-    andi at, k0, 31
-    srlv k1, k1, at
+    srl a1, k0, 5
+    sll a1, a1, 2
+    lw k1, global_rspq_scratch+#NB_BLOCKERS(a1)
+    andi a1, k0, 31
+    srlv k1, k1, a1
     andi k1, k1, 1
     beq k1, zero, nbqk_n
-    sll at, k0, 2                            ; (delay slot)
-    lbu at, global_rspq_scratch+#NB_OAM(at)       ; y_k
-    subu at, a0, at
-    addiu at, at, -1                         ; its row on the line
-    sltiu k1, at, 16
+    sll a1, k0, 2                            ; (delay slot)
+    lbu a1, global_rspq_scratch+#NB_OAM(a1)       ; y_k
+    subu a1, a0, a1
+    addiu a1, a1, -1                         ; its row on the line
+    sltiu k1, a1, 16
     beq k1, zero, nbqk_n
     sll k1, k0, 1                            ; (delay slot)
     lhu k1, global_nb_srows(k1)
-    srlv k1, k1, at
+    srlv k1, k1, a1
     andi k1, k1, 1
     bne k1, zero, nbqk_yes
     nop
 nbqk_n:
     addiu k0, k0, 1
-    slti at, k0, 64
-    bne at, zero, nbqk_l
+    slti a1, k0, 64
+    bne a1, zero, nbqk_l
     nop
 nbqk_ret:
     jr ra
@@ -2498,7 +2497,7 @@ nbqk_yes:
 
     ; ==== nbq_am: v1 = the pixels of [xs, xe) (bit c: x0 + c; t1 xs, t2 xe) no blocker selected on line a0 covers
     ; with an opaque pixel (also at #NB_PIXELS). Each such blocker's pair row by DMA (8 bytes to #NB_Q_ROW). CLOBBERS
-    ; a1, t3, t8, t9, at, k0, k1, v0, v1, gp ====
+    ; a0 (once L is in a1), a1, t3, t8, t9, k0, k1, v0, v1, gp ====
 nbq_am:
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the DMA calls
@@ -2509,23 +2508,23 @@ nbq_am:
     sllv v1, v1, t8
     addiu v1, v1, -1                         ; columns below xe - x0 ...
     subu t8, t1, t9
-    addiu at, zero, 1
-    sllv at, at, t8
-    addiu at, at, -1
-    nor at, at, zero
-    and v1, v1, at                           ; ... and from xs - x0 (xe - x0 <= 8: 8 bits)
+    addiu a0, zero, 1
+    sllv a0, a0, t8
+    addiu a0, a0, -1
+    nor a0, a0, zero
+    and v1, v1, a0                           ; ... and from xs - x0 (xe - x0 <= 8: 8 bits)
     sw v1, global_rspq_scratch+#NB_PIXELS(zero)
     addu t3, zero, zero                      ; k
 nbqa_l:
-    srl at, t3, 5
-    sll at, at, 2
-    lw t8, global_rspq_scratch+#NB_BLOCKERS(at)
+    srl a0, t3, 5
+    sll a0, a0, 2
+    lw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
     andi t9, t3, 31
     srlv t8, t8, t9
     andi t8, t8, 1
     beq t8, zero, nbqa_n
-    sll at, t3, 2                            ; (delay slot)
-    lbu t8, global_rspq_scratch+#NB_OAM(at)
+    sll a0, t3, 2                            ; (delay slot)
+    lbu t8, global_rspq_scratch+#NB_OAM(a0)
     subu t8, a1, t8
     addiu t8, t8, -1                         ; rk
     sltiu t9, t8, 16
@@ -2536,7 +2535,7 @@ nbqa_l:
     andi t9, t9, 1
     beq t9, zero, nbqa_n
     nop
-    lbu v0, global_rspq_scratch+#NB_OAM+2(at)       ; its attributes
+    lbu v0, global_rspq_scratch+#NB_OAM+2(a0)       ; its attributes
     andi t9, v0, 128
     beq t9, zero, nbqa_nf
     sw v0, global_rspq_scratch+#NB_Q_AT(zero)     ; (delay slot)
@@ -2545,7 +2544,7 @@ nbqa_l:
 nbqa_nf:
     addiu v0, zero, 8
     bne a7, v0, nbqa_16
-    lbu t9, global_rspq_scratch+#NB_OAM+1(at)       ; (delay slot) its tile
+    lbu t9, global_rspq_scratch+#NB_OAM+1(a0)       ; (delay slot) its tile
     andi v0, s2, 8                           ; 8 x 8: a = (PPUCTRL & 8) << 9 | tile << 4
     sll v0, v0, 9
     sll k0, t9, 4
@@ -2583,9 +2582,9 @@ nbqa_ta:
     addu t9, zero, zero                      ; om
     addu v0, zero, zero                      ; c
 nbqo_c:
-    lw at, global_rspq_scratch+#NB_Q_AT(zero)
-    andi at, at, 64
-    beq at, zero, nbqo_u
+    lw a0, global_rspq_scratch+#NB_Q_AT(zero)
+    andi a0, a0, 64
+    beq a0, zero, nbqo_u
     addu k0, v0, zero                        ; (delay slot) texel c ...
     addiu k0, zero, 7
     subu k0, k0, v0                          ; ... or 7 - c, mirrored
@@ -2596,12 +2595,12 @@ nbqo_u:
     srlv k1, t8, k0
     andi k1, k1, 15
     beq k1, zero, nbqo_n
-    sll at, t3, 2                            ; (delay slot)
-    lbu at, global_rspq_scratch+#NB_OAM+3(at)
-    addu at, at, v0                          ; its x
-    sltiu k1, at, 256
+    sll a0, t3, 2                            ; (delay slot)
+    lbu a0, global_rspq_scratch+#NB_OAM+3(a0)
+    addu a0, a0, v0                          ; its x
+    sltiu k1, a0, 256
     beq k1, zero, nbqo_n
-    sltiu k1, at, 8                          ; (delay slot)
+    sltiu k1, a0, 8                          ; (delay slot)
     beq k1, zero, nbqo_set
     andi k1, s3, 4                           ; (delay slot)
     beq k1, zero, nbqo_n                     ; left of x 8, hidden
@@ -2612,20 +2611,20 @@ nbqo_set:
     or t9, t9, k1
 nbqo_n:
     addiu v0, v0, 1
-    slti at, v0, 8
-    bne at, zero, nbqo_c
+    slti a0, v0, 8
+    bne a0, zero, nbqo_c
     nop
-    sll at, t3, 2                            ; into i's columns: dx = x_k - x_i
-    lbu at, global_rspq_scratch+#NB_OAM+3(at)
+    sll a0, t3, 2                            ; into i's columns: dx = x_k - x_i
+    lbu a0, global_rspq_scratch+#NB_OAM+3(a0)
     lw k0, global_nb_sx0(zero)
-    subu at, at, k0
-    bltz at, nbqo_neg
+    subu a0, a0, k0
+    bltz a0, nbqo_neg
     nop
     j nbqo_sh
-    sllv t9, t9, at                          ; (delay slot)
+    sllv t9, t9, a0                          ; (delay slot)
 nbqo_neg:
-    subu at, zero, at
-    srlv t9, t9, at
+    subu a0, zero, a0
+    srlv t9, t9, a0
 nbqo_sh:
     nor t9, t9, zero                         ; (bits past 7 meet none of the 8 bits left)
     lw k0, global_rspq_scratch+#NB_PIXELS(zero)
@@ -2633,9 +2632,9 @@ nbqo_sh:
     sw k0, global_rspq_scratch+#NB_PIXELS(zero)
 nbqa_n:
     addiu t3, t3, 1
-    srl at, a2, 2
-    slt at, t3, at
-    bne at, zero, nbqa_l
+    srl a0, a2, 2
+    slt a0, t3, a0
+    bne a0, zero, nbqa_l
     nop                                      ; (the branch tests the line before it)
     lw ra, 4(sp)
     lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; the result
