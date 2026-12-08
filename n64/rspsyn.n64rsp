@@ -83,8 +83,11 @@
 ;  the resident code's listing), so a pass uses s0-s7 as its own and keeps none; fp (the caller's frame base) is never
 ;  written and gp (the kernel's scratch) never holds a value; ra goes on the stack across calls, in the subroutines
 ;  that call the same way; sp comes back as it was. The DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (k0 DMEM,
-;  k1 RDRAM, v0 the length - 1; gp and at scratch), waited; the output halves go out by the unwaited DMA nsb_flush
-;  writes itself (the language has no form for it yet).
+;  k1 RDRAM, v0 the length - 1; gp and at scratch), waited; the output halves go out by nsb_flush's unwaited
+;  rsp_dma_out_async after rsp_dma_wait. A COMPILED STATEMENT IN A NAKED BODY uses the allocator's pool: t2, t3, t8,
+;  t9, v1 (which of them, the listing says) and the forms' at; THE ROUTINE KEEPS WHAT ITS CALLERS HOLD - every
+;  register a statement takes that the routine's contract does not name as clobbered is saved before it and loaded
+;  after it (nsb_flush: t2, t8, v1, on the stack), as in rspband.n64rsp's header.
 ;  CHECKED BY: the checking build --syn-check (every sample of every AI block against the twin's), the oracles' WAV byte
 ;  for byte (the shipped build's AI captures these words), design note N.53's proof.
 ; ======================================================================
@@ -170,7 +173,8 @@
 ; compiled) holds nothing in s0-s7 (read in the resident code's listing), so this pass uses them as its own and keeps
 ; none; it never writes fp (the caller's frame base) and holds nothing in gp (the kernel's scratch); ra goes on the
 ; stack across its calls, and nsa_params keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7, t0-t3, t8, t9,
-; k0, k1, v0, v1, at, gp. Its DMAs are the kernel's rspqk_dma_in (gp and at scratch).
+; k0, k1, v0, v1, at, gp. Its DMAs are the kernel's rspqk_dma_in (gp and at scratch). The clock statement at its start
+; takes v1 (the listing), which the contract names: nothing to keep (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD).
 ProcedureNaked NesRspSynEvents()
   ASM
     addiu sp, sp, -8
@@ -977,7 +981,9 @@ EndProcedure
 ; holds nothing in s0-s7, so this pass uses them as its own and keeps none; it never writes fp and holds nothing in
 ; gp; ra goes on the stack across its calls, and nsb_osc keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7,
 ; t0-t3, t8, t9, k0, k1, v0, v1, at, gp. Its waited DMAs are the kernel's rspqk_dma_in / rspqk_dma_out; the output
-; halves go by the unwaited DMA nsb_flush writes itself (the language has no form for it yet).
+; halves go by nsb_flush's unwaited rsp_dma_out_async. The clock statement at the job's end takes t2, t3, t8, t9, v1
+; (the listing), all named here, and the pass holds nothing in them across it: nothing to keep (THE ROUTINE KEEPS
+; WHAT ITS CALLERS HOLD, the file's header).
 ProcedureNaked NesRspSynSamples()
   ASM
     addiu sp, sp, -8
@@ -1212,12 +1218,17 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
     ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
     ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
-    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into v1, t2, t3. CLOBBERS t0-t3, k0,
-    ; k1, v0, v1 and the forms' at (its callers hold none of t2, t3, v1 across it). ====
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into t8, v1, t2 (the listing), which
+    ; the contract does not name: they are kept on the stack around the form (THE ROUTINE KEEPS WHAT ITS CALLERS
+    ; HOLD, the file's header). CLOBBERS t0, t1, k0, k1, v0 and the forms' at. ====
 nsb_flush:
   EndASM
   rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
   ASM
+    addiu sp, sp, -16
+    sw t2, 0(sp)                             ; the caller's t2, t8, v1 across the form's temporaries
+    sw t8, 4(sp)
+    sw v1, 8(sp)
     lw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; the half's first sample
     subu t0, a0, t1                          ; the samples - 1
     addiu t0, t0, 2
@@ -1245,8 +1256,11 @@ nsb_flush:
   EndASM
   rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; DMEM to RDRAM, not waited for
   ASM
+    lw t2, 0(sp)                             ; the caller's t2, t8, v1 back
+    lw t8, 4(sp)
+    lw v1, 8(sp)
     jr ra
-    nop                                      ; (the return is alone in its block)
+    addiu sp, sp, 16                         ; (delay slot) the stack back
 
     ; ==== nsb_div: pass B's copy of nsc_div (each segment needs its own): t2 = t0 / t1, t0 = the remainder; 1-6
     ; iterations for the oscillators. CLOBBERS t3, k0, v1. ====

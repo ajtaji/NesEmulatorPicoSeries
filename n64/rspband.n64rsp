@@ -82,16 +82,25 @@
 ;  sprite's values; each loads the band's back from nb_bs when it is done (and nb_bs+20, t, is read where the walk needs
 ;  it). sp comes back as it was; ra goes on the stack across calls. VECTOR REGISTERS: VCO is
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
-;  again in B. The subroutines' contracts:
+;  again in B. A COMPILED STATEMENT IN A NAKED BODY (a DMA form, rsp_cop0, an assignment between EndASM and ASM) uses
+;  the allocator's pool: t2, t3, t8, t9, v1 - which of them a statement takes is read in the listing - and the forms'
+;  at (the DMA forms keep ra in it across their jal; rsp_dma_wait polls in it). THE ROUTINE KEEPS WHAT ITS CALLERS
+;  HOLD: every register a statement takes that the routine's contract does not name as clobbered is saved before the
+;  statement and loaded after it (nbsend: t2, t3; nsb_flush: t2, t8, v1; NesRspBandE: v1; the strided DMAs' sites:
+;  what each one's comment names), and the routine's own values in the pool are read only after it. at is the
+;  kernel's scratch: no routine holds a value in it.
+;  The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out; a half it fills goes out through nbsend, which returns for it. CLOBBERS
-;            k0, k1, t8, t9, v0, v1, t3 (the last two: the compiler's temporaries of nbsend's DMA form).
+;            k0, k1, t8, t9, v0 (and at, the forms').
 ;    nbsend  the half being filled out (what fits under the area's end) by the language's unwaited DMA, the other
-;            half next. CLOBBERS nbw's (its t2 temporary is kept on the stack: a caller's register).
+;            half next. CLOBBERS nbw's: its form's t2 and t3 are kept in nb_keep2 / nb_keep3 around it (nbflush
+;            holds v1 and t3 across it, nbload and nbdesc t3, the strip code t2).
 ;    nbsp / nbst (t9 = 1 << tile) / nbsl  the syncs owed (SYNC_PIPE / SYNC_TILE / SYNC_LOAD), as the twin's
 ;            NesTwinSync*: tail calls of nbw. CLOBBER nbw's, a0, a1.
 ;    nbtab   (a0 = key, < 0 none; a1 = value) every bank slot of the key's bank: its table entry = a1. CLOBBERS
 ;            t8, t9, k0, $v9, $v10.
-;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1.
+;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1, t3, v1 (its own
+;            queue end and pointer).
 ;    nbdesc  (a0 = 0 / 4) tiles 0-3 to that palette set. CLOBBERS nbflush's.
 ;    the DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (k0 DMEM, k1 RDRAM, v0 the length word; waited until
 ;            every DMA has landed; gp and at scratch) and, for the staging, nbsend's unwaited rsp_dma_out_async
@@ -165,6 +174,8 @@ Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend, nsb_flush): the form
                                         ; takes expressions, and a naked procedure has no locals
+Global nb_keep2.l, nb_keep3.l           ; nbsend's callers' t2 / t3 across its DMA form (the resident code has no room for
+                                        ; a stack frame's two more instructions; nbsend calls nothing that calls it back)
 Global nb_sig.l                         ; SP_STATUS as the hand read it (rsp_cop0(4): the language's read, for the assembly's test)
 Global ns_clock0.l, ns_clk.l            ; the synthesis job's DPC_CLOCK at its start (pass A), its ticks (pass B): rsp_cop0(12)
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l   ; (nb_vnext: the strip's next v, kept across its tile loop,
@@ -202,7 +213,9 @@ EndProcedure
 ; the next step at #NB_NEXT_SEG / #NB_NEXT_PROC. With record 0 it names the HAND step and returns at once, nothing
 ; else touched. KEEPS sp; ra goes on the stack across the calls (the band's way: not on the HAND way, which calls
 ; nothing). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp, $v9, $v10, $v20-$v24 - its DMAs are the kernel's
-; rspqk_dma_in / rspqk_dma_out (gp and at scratch: nothing here is held in them). The bank-table loops (the empty-row
+; rspqk_dma_in / rspqk_dma_out (gp and at scratch: nothing here is held in them). The clock statement at the band's
+; start takes v1 (the listing), which the contract names: nothing to keep (the file's header: THE ROUTINE KEEPS WHAT
+; ITS CALLERS HOLD). The bank-table loops (the empty-row
 ; bytes, the pair table) are written here once as the band's own; segments 2, 6 and 9 carry copies (nbb_banks,
 ; nbs_banks, nbx_sprset) because a segment cannot call another's code and the resident code has no room for one.
 ProcedureNaked NesRspBandA()
@@ -2032,9 +2045,11 @@ EndProcedure
 ; and its half's end), nb_odram / nb_out / nb_lim / nb_over / nb_clk0 / nb_clk / nb_idx / nb_set / nb_att / nb_hnd.
 ; OUT: the status's 16 bytes at the area's end (+0 the frame's words, +4 the words that did not fit, +8 the frame's
 ; RDP clock ticks, +12 the bands done), nb_clk, nb_wr, nb_hnd and the RDP's DPC through RspqRdpHand; it names no next
-; step (+1012 stays 0: the job ends). KEEPS s0-s7 and sp; ra goes on the stack across the calls. USES a0, a1, t0-t3,
-; t8, t9, v1 (the clock statement's), k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as scratch,
-; and this step holds nothing in either. RspqRdpHand is compiled (a0, a1, t0, t1 and its frame): t1, t3 and t9 hold
+; step (+1012 stays 0: the job ends). KEEPS s0-s7, v1 and sp; ra goes on the stack across the calls. USES a0, a1,
+; t0-t3, t8, t9, k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as
+; scratch, and this step holds nothing in either. The clock statement takes t2, t3, t8, t9 and v1 (the listing): v1,
+; which the contract does not name, is kept in the frame's free word 0(sp) around it (THE ROUTINE KEEPS WHAT ITS
+; CALLERS HOLD, the file's header), and the step's own values are read after it. RspqRdpHand is compiled (a0, a1, t0, t1 and its frame): t1, t3 and t9 hold
 ; across it. The DMA out is waited, so the status lands after every word before it.
 ProcedureNaked NesRspBandE()
   ASM
@@ -2043,11 +2058,12 @@ ProcedureNaked NesRspBandE()
     jal nbsend                               ; the staging's rest out, unwaited
     nop                                      ; (the call's block holds only the stack entry, which no call's slot may take)
     jal rspqk_dma_idle                       ; every DMA landed before the status goes out behind them
-    nop                                      ; (the call is alone in its block)
+    sw v1, 0(sp)                             ; (delay slot) the caller's v1 across the clock statement
   EndASM
   nb_clk = nb_clk + ((rsp_cop0(12) - nb_clk0) & $FFFFFF)   ; DPC_CLOCK now less the band's start (24 bits): this band's ticks, onto
                                            ; the frame's (the statement's temporaries are t2, t3, t8, t9, v1: the hand's values are read after it)
   ASM
+    lw v1, 0(sp)                             ; the caller's v1 back
     lw t0, global_nb_odram(zero)
     lw t1, global_nb_out(zero)               ; the area (kept to the hand)
     subu t3, t0, t1                          ; the set's bytes written from the area's start (kept to the hand)
@@ -2096,7 +2112,8 @@ EndProcedure
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd,
 ; and the RDP's DPC_START / DPC_END through RspqRdpHand. KEEPS the caller's s0-s7 and sp; ra goes on the stack across
 ; the one call (RspqRdpHand is compiled: it uses a0, a1, t0, t1 and its own frame, so t2 holds across it). USES a0, a1,
-; t0-t3, t8. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
+; t0-t3, t8. The status statement (nb_sig = rsp_cop0(4)) takes t8 (the listing), which the contract names and the
+; step holds nothing in across it: nothing to keep (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header). LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
 ; (rspq_kernel.n64rsp, rspqk_again) and runs this step again from its start.
 ProcedureNaked NesRspHand()
   ASM
@@ -2699,15 +2716,16 @@ nbw:
     ; wait has returned, which is before any word goes into it (the other half is filled meanwhile). Entered by jal
     ; (nbflush, segment 6's E) and by nbw's branch above when its word filled the half. The transfer's three arguments
     ; go through the globals nes_dma_dmem / nes_dma_rdram / nes_dma_bytes: the form takes expressions, and a naked
-    ; procedure has no locals. The compiler reads them into its temporaries v1, t2, t3; t2 is a caller's register
-    ; (the strip code's w0 across nbroom), kept on the stack around the form. CLOBBERS k0, k1, t8, t9, v0, v1, t3
-    ; and the forms' at ====
+    ; procedure has no locals. The compiler reads them into t9, t2, t3 (the listing); t9 is nbw's to clobber, t2
+    ; and t3 are callers' registers (the strip code's w0 across nbroom; nbflush's queue end, nbload's slot, nbdesc's
+    ; tile), kept in nb_keep2 / nb_keep3 from before the form to after it (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD,
+    ; the header). CLOBBERS k0, k1, t8, t9, v0 and the forms' at ====
 nbsend:
   EndASM
   rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
   ASM
-    addiu sp, sp, -8
-    sw t2, 4(sp)                             ; the caller's t2 across the form's temporaries
+    sw t2, global_nb_keep2(zero)             ; the caller's t2 and t3 across the form's temporaries
+    sw t3, global_nb_keep3(zero)
     addiu k0, s7, -128                       ; the half's start
     subu v0, s6, k0                          ; its bytes
     lw k1, global_nb_odram(zero)
@@ -2732,8 +2750,8 @@ nbsd1:
   rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; out it goes, not waited for
   ASM
 nbsd2:
-    lw t2, 4(sp)
-    addiu sp, sp, 8                          ; the stack back
+    lw t2, global_nb_keep2(zero)             ; the caller's t2 and t3 back
+    lw t3, global_nb_keep3(zero)
     addiu t9, zero, global_rspq_scratch+#NB_STAGE_END
     bne s7, t9, nbsd3
     addiu s6, zero, global_rspq_scratch+#NB_STAGE2 ; (delay slot) the first went: the second next ...
