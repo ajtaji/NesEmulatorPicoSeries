@@ -84,16 +84,18 @@
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out; a half it fills goes out through nbsend, which returns for it. CLOBBERS
-;            k0, k1, t8, t9, v0.
-;    nbsend  the half being filled out (what fits under the area's end), the other half next. CLOBBERS nbw's.
+;            k0, k1, t8, t9, v0, v1, t3 (the last two: the compiler's temporaries of nbsend's DMA form).
+;    nbsend  the half being filled out (what fits under the area's end) by the language's unwaited DMA, the other
+;            half next. CLOBBERS nbw's (its t2 temporary is kept on the stack: a caller's register).
 ;    nbsp / nbst (t9 = 1 << tile) / nbsl  the syncs owed (SYNC_PIPE / SYNC_TILE / SYNC_LOAD), as the twin's
 ;            NesTwinSync*: tail calls of nbw. CLOBBER nbw's, a0, a1.
 ;    nbtab   (a0 = key, < 0 none; a1 = value) every bank slot of the key's bank: its table entry = a1. CLOBBERS
 ;            t8, t9, k0, $v9, $v10.
-;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1, t3, v1.
+;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1.
 ;    nbdesc  (a0 = 0 / 4) tiles 0-3 to that palette set. CLOBBERS nbflush's.
 ;    the DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (k0 DMEM, k1 RDRAM, v0 the length word; waited until
-;            every DMA has landed; gp and at scratch) and, for the staging, nbsend's own unwaited one.
+;            every DMA has landed; gp and at scratch) and, for the staging, nbsend's unwaited rsp_dma_out_async
+;            after rsp_dma_wait (THE DMEM RULE: a half sent is not written until the next nbsend's wait returns).
 ;    (segment B) nbroom (a1 = the rectangle's tile) v0 = its 16 bytes in the queue; nbpair / nbload (a0 = the
 ;            pair index) v0 = its slot, pinned; nbstep. CLOBBER nbflush's (nbload also t3).
 ;  So a caller keeps a2-a7, t0-t2, gp and s0-s7 across every one of them.
@@ -161,6 +163,8 @@ Global nb_nt.l, nb_mask.l, nb_rgb.l, nb_pair.l, nb_tlut.l, nb_tlutw.l, nb_out.l,
 Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
+Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend, nsb_flush): the form
+                                        ; takes expressions, and a naked procedure has no locals
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l   ; (nb_vnext: the strip's next v, kept across its tile loop,
                                         ; which has every register in use; nb_jlo / nb_jn / nb_x0: a band's constants, read once a strip)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
@@ -2667,7 +2671,8 @@ EndProcedure
 ; header above ("The subroutines' contracts") and at its label. Every delay slot here holds an instruction of its own
 ; where one can stand; where a nop stands, the branch tests the instruction before it, or the slot follows a call or
 ; a load of ra with nothing else in its block. Every waited DMA of the program is the kernel's rspqk_dma_in /
-; rspqk_dma_out; nbsend's unwaited one is written here because the language has no form for it yet.
+; rspqk_dma_out; nbsend's unwaited one is the language's rsp_dma_out_async after rsp_dma_wait (its two statements
+; stand between ASM blocks).
 ; HOW THE ROUTINES END: each in its own jr ra, or in a named jump to another routine's ENTRY that returns for it -
 ; nbsp / nbst / nbsl end in "j nbw" (the sync's word out), nbw's full half ends in "beq .. nbsend", nbpair's miss in
 ; "beq .. nbload", nbload in "j nbloadk" (the key made, then as a key) - and nbret is the shared bare return the
@@ -2685,14 +2690,22 @@ nbw:
     nop                                      ; (the branch tests the write pointer the line before it moved)
     jr ra
     nop                                      ; (the return is alone in its block)
-    ; ==== nbsend: the half being filled, [s7 - 128, s6), out by an unwaited DMA once every DMA before it has
-    ; landed - only what fits below the area's end, the rest counted (4,096 doublewords) - then the other half.
-    ; Entered by jal (nbflush, segment 6's E) and by nbw's branch above when its word filled the half ====
+    ; ==== nbsend: the half being filled, [s7 - 128, s6), out by the language's unwaited DMA (rsp_dma_out_async) once
+    ; every DMA before it has landed (rsp_dma_wait) - only what fits below the area's end, the rest counted (4,096
+    ; doublewords) - then the other half. THE DMEM RULE: the half sent is not written again until the next nbsend's
+    ; wait has returned, which is before any word goes into it (the other half is filled meanwhile). Entered by jal
+    ; (nbflush, segment 6's E) and by nbw's branch above when its word filled the half. The transfer's three arguments
+    ; go through the globals nes_dma_dmem / nes_dma_rdram / nes_dma_bytes: the form takes expressions, and a naked
+    ; procedure has no locals. The compiler reads them into its temporaries v1, t2, t3; t2 is a caller's register
+    ; (the strip code's w0 across nbroom), kept on the stack around the form. CLOBBERS k0, k1, t8, t9, v0, v1, t3
+    ; and the forms' at ====
 nbsend:
-    mfc0 t9, $4
-    andi t9, t9, 12                          ; DMA busy or full
-    bne t9, zero, nbsend
-    addiu k0, s7, -128                       ; (delay slot) the half's start
+  EndASM
+  rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
+  ASM
+    addiu sp, sp, -8
+    sw t2, 4(sp)                             ; the caller's t2 across the form's temporaries
+    addiu k0, s7, -128                       ; the half's start
     subu v0, s6, k0                          ; its bytes
     lw k1, global_nb_odram(zero)
     lw t8, global_nb_lim(zero)
@@ -2709,11 +2722,15 @@ nbsd1:
     beq v0, zero, nbsd2
     addu t9, k1, v0                          ; (delay slot)
     sw t9, global_nb_odram(zero)
-    mtc0 k0, $0                              ; SP_MEM_ADDR
-    mtc0 k1, $1                              ; SP_DRAM_ADDR
-    addiu v0, v0, -1
-    mtc0 v0, $3                              ; SP_WR_LEN: out it goes, not waited for
+    sw k0, global_nes_dma_dmem(zero)         ; the transfer's arguments for the form below
+    sw k1, global_nes_dma_rdram(zero)
+    sw v0, global_nes_dma_bytes(zero)
+  EndASM
+  rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; out it goes, not waited for
+  ASM
 nbsd2:
+    lw t2, 4(sp)
+    addiu sp, sp, 8                          ; the stack back
     addiu t9, zero, global_rspq_scratch+#NB_STAGE_END
     bne s7, t9, nbsd3
     addiu s6, zero, global_rspq_scratch+#NB_STAGE2 ; (delay slot) the first went: the second next ...

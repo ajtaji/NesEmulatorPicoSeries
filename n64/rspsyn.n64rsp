@@ -1211,20 +1211,26 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; ==== nsb_flush: the output half's samples #NS_HALF_FIRST .. a0 (inclusive) out, from an even sample (the first is
     ; even) and an even count (one word more when a0 is even), by an unwaited DMA once every DMA before it has landed
     ; (so the half filled next is free); then the first = a0 + 1. A half never crosses an AI block (512 is a multiple
-    ; of 32). The DMA is written here (the language has no unwaited form yet). CLOBBERS t0, t1, k0, k1, v0. ====
+    ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
+    ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
+    ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into v1, t2, t3. CLOBBERS t0-t3, k0,
+    ; k1, v0, v1 and the forms' at (its callers hold none of t2, t3, v1 across it). ====
 nsb_flush:
+  EndASM
+  rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
+  ASM
     lw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; the half's first sample
-nsb_fl_wait:
-    mfc0 t0, $4
-    andi t0, t0, 12                          ; DMA busy or full
-    bne t0, zero, nsb_fl_wait
-    subu t0, a0, t1                          ; (delay slot) the samples - 1
+    subu t0, a0, t1                          ; the samples - 1
     addiu t0, t0, 2
     srl t0, t0, 1
     sll t0, t0, 1                            ; the words, rounded up to even
+    sll t0, t0, 2                            ; as bytes
+    sw t0, global_nes_dma_bytes(zero)
     andi k0, t1, 63
     sll k0, k0, 2
     addiu k0, k0, global_rspq_scratch+#NS_OUT   ; DMEM: the first sample's slot
+    sw k0, global_nes_dma_dmem(zero)
     srl k1, t1, 9
     andi k1, k1, 7
     sll v0, k1, 11
@@ -1235,14 +1241,14 @@ nsb_fl_wait:
     addu k1, k1, v0
     lw v0, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
     addu k1, k1, v0
-    mtc0 k0, $0                              ; SP_MEM_ADDR
-    mtc0 k1, $1                              ; SP_DRAM_ADDR
-    sll v0, t0, 2
-    addiu v0, v0, -1
-    mtc0 v0, $3                              ; SP_WR_LEN: DMEM to RDRAM, not waited
+    sw k1, global_nes_dma_rdram(zero)
     addiu t1, a0, 1                          ; the next half's first sample
+    sw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)
+  EndASM
+  rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; DMEM to RDRAM, not waited for
+  ASM
     jr ra
-    sw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; (delay slot)
+    nop                                      ; (the return is alone in its block)
 
     ; ==== nsb_div: pass B's copy of nsc_div (each segment needs its own): t2 = t0 / t1, t0 = the remainder; 1-6
     ; iterations for the oscillators. CLOBBERS t3, k0, v1. ====
