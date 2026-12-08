@@ -3022,23 +3022,29 @@ Procedure RspqCommand(id.l)
   Select id
     Case #NES_RSP_SETUP : NesRspSetup()
     Case #NES_RSP_BAND
-      ; THE BAND JOB AS A CHAIN OF STEPS (N.60): each step is a procedure in a code segment, and names the next one in
-      ; the job's scratch (+1012 the segment, +1016 the procedure's IMEM address; 0: the job is done). A plain band
-      ; is A, B, E (no sprites) or A, P, B, P, E; a band with a behind sprite A, P, B, Q, E; a split line's record A,
-      ; P, S, Q, E (8n: P the sprites, segment 8). Resident, in this one loop.
+      ; THE BAND JOB AS A CHAIN OF STEPS (N.60): each step is a ProcedureNaked in a code segment, and names the next
+      ; one in the job's scratch (#NB_NEXT_SEG the segment, #NB_NEXT_PROC the procedure's IMEM address; a segment of 0
+      ; ends the job). A plain band is A, B, E (no sprites) or A, P, B, P, E; a band with a behind sprite A, P, B, Q,
+      ; E; a split line's record A, P, S, Q, E (8n: P the sprites, segment 8). Resident, in this one loop.
+      ; WHY ASSEMBLY: the step's procedure is a number in DMEM (its IMEM address, written by the step before), and the
+      ; language has no form for a call through an IMEM address read from a word (the compiler lane's list).
+      ; CONTRACT: runs inside RspqCommand's compiled frame (sp valid, fp / ra its own: the loop's calls go through ra,
+      ; which the compiled epilogue reloads from the frame). The steps keep s0-s7 as the band's across the loop (the
+      ; header: REGISTERS) and hold nothing the loop needs in any other register. USES a0, t0, ra, and what RspqSegment
+      ; uses (t0, t1, at, gp, k0, k1, v0).
       ASM
         addiu t0, zero, nesrspbanda          ; NesRspBandA first ...
         sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
-        addiu a0, zero, 1                    ; ... in #NES_RSP_SEG_A
+        addiu a0, zero, #NES_RSP_SEG_A       ; ... in its segment
 nbr_step:
         jal rspqsegment                      ; the step's segment into IMEM (it uses t0: the procedure read after)
         sw zero, global_rspq_scratch+#NB_NEXT_SEG(zero)   ; (delay slot) taken: a step that names none ends the job
         lw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
-        jalr ra, t0
-        nop
+        jalr ra, t0                          ; the step
+        nop                                  ; (the call reads the only line before it in its block)
         lw a0, global_rspq_scratch+#NB_NEXT_SEG(zero)
-        bne a0, zero, nbr_step
-        nop
+        bne a0, zero, nbr_step               ; the next step's segment, or 0: done
+        nop                                  ; (the branch tests the line before it)
       EndASM
     Case #NES_RSP_SYNJOB                   ; a synthesis job (the priority ring): its events, its DMC levels, its samples
       ; THE PASSES (rspsyn.n64rsp), in assembly since mapper modules 8p: WHAT - each pass's code segment into IMEM, then
