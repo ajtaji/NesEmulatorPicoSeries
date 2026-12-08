@@ -82,12 +82,12 @@
 ;  t, is read where the walk needs it). sp is never touched; ra kept in nb_ra. VECTOR REGISTERS: VCO is
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
-;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, at, v0.
+;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, v0.
 ;    nbsend  the half being filled out (what fits under the area's end), the other half next. CLOBBERS nbw's.
 ;    nbsp / nbst (t9 = 1 << tile) / nbsl  the syncs owed (SYNC_PIPE / SYNC_TILE / SYNC_LOAD), as the twin's
 ;            NesTwinSync*: tail calls of nbw. CLOBBER nbw's, a0, a1.
 ;    nbtab   (a0 = key, < 0 none; a1 = value) every bank slot of the key's bank: its table entry = a1. CLOBBERS
-;            t8, t9, at, $v9, $v10.
+;            t8, t9, k0, $v9, $v10.
 ;    nbflush the rectangle queue out, the tiles it names owed, every pin cleared. CLOBBERS nbw's, a0, a1, t3, v1.
 ;    nbdesc  (a0 = 0 / 4) tiles 0-3 to that palette set. CLOBBERS nbflush's.
 ;    nbdi / nbdo  (k0 DMEM, k1 RDRAM, v0 the DMA's length word) a DMA in / out, waited until every DMA has
@@ -2667,9 +2667,9 @@ nbw:
     ; ==== nbsend: the half being filled, [s7 - 128, s6), out by an unwaited DMA once every DMA before it has
     ; landed - only what fits below the area's end, the rest counted (4,096 doublewords) - then the other half ====
 nbsend:
-    mfc0 at, $4
-    andi at, at, 12                          ; DMA busy or full
-    bne at, zero, nbsend
+    mfc0 t9, $4
+    andi t9, t9, 12                          ; DMA busy or full
+    bne t9, zero, nbsend
     addiu k0, s7, -128                       ; (delay slot) the half's start
     subu v0, s6, k0                          ; its bytes
     lw k1, global_nb_odram(zero)
@@ -2678,11 +2678,11 @@ nbsend:
     slt t9, t8, v0
     beq t9, zero, nbsd1
     subu t9, v0, t8                          ; (delay slot) the bytes that do not fit
-    srl t9, t9, 3
-    lw at, global_nb_over(zero)
-    addu at, at, t9
-    sw at, global_nb_over(zero)
-    addu v0, t8, zero                        ; only what fits
+    srl t9, t9, 3                            ; as doublewords
+    addu v0, t8, zero                        ; only what fits (t8 is free from here)
+    lw t8, global_nb_over(zero)
+    addu t8, t8, t9
+    sw t8, global_nb_over(zero)              ; counted
 nbsd1:
     beq v0, zero, nbsd2
     addu t9, k1, v0                          ; (delay slot)
@@ -2744,8 +2744,8 @@ nbtab:
     addiu t9, t9, global_rspq_scratch+#NB_TAB   ; bank slot 0's entry
 nbtb_l:
     beq t8, zero, nbret
-    andi at, t8, 1                           ; (delay slot)
-    beq at, zero, nbtb_n
+    andi k0, t8, 1                           ; (delay slot) lane b's bit (k0: a DMA argument, dead here)
+    beq k0, zero, nbtb_n
     srl t8, t8, 1                            ; (delay slot)
     sb a1, 0(t9)
 nbtb_n:
