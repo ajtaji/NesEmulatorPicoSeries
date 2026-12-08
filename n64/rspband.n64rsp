@@ -78,8 +78,9 @@
 ;  two steps only RspqCommand's loop and RspqSegment run, and neither they, the kernel nor RspqRdpHand hold anything
 ;  in s0-s7 (read in the listing: no s register is named in the resident code outside NesRspCommon), so no step
 ;  saves a caller's s0-s7 and none reloads the band's. Step A writes s0-s5 once to nb_bs, the band's copy for the
-;  strip code, which uses s0 and s2-s5 for its own and loads the band's back from nb_bs when it is done (and nb_bs+20,
-;  t, is read where the walk needs it). sp is never touched; ra kept in nb_ra. VECTOR REGISTERS: VCO is
+;  strip code, which uses s0 and s2-s5 for its own, and for the sprite loops (P, Q), which use s0, s1, s4, s5 for a
+;  sprite's values; each loads the band's back from nb_bs when it is done (and nb_bs+20, t, is read where the walk needs
+;  it). sp comes back as it was; ra goes on the stack across calls. VECTOR REGISTERS: VCO is
 ;  kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of the record's +48), loaded in A and
 ;  again in B. The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out. CLOBBERS k0, k1, t8, t9, v0.
@@ -159,7 +160,8 @@ Global nb_nt.l, nb_mask.l, nb_rgb.l, nb_pair.l, nb_tlut.l, nb_tlutw.l, nb_out.l,
 Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
-Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
+Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l   ; (nb_vnext: the strip's next v, kept across its tile loop,
+                                        ; which has every register in use; nb_jlo / nb_jn / nb_x0: a band's constants, read once a strip)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
@@ -1072,8 +1074,10 @@ EndProcedure
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s0-s7 (the header: REGISTERS),
 ; nb_phase, the record and the OAM snapshot in the scratch, nb_srows, nb_h, the banks in force at #NB_REC_BANKS.
 ; OUT: the sprites' rectangles into the frame's words (through nbflush), the next step at #NB_NEXT_SEG / #NB_NEXT_PROC.
-; KEEPS s0-s7 and sp; ra goes on the stack across the one call (nbspr keeps its own the same way, and the resident
-; nbroom its ra and the tile across a flush). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, $v8 (nbflush); nothing is
+; KEEPS s2, s3, s6, s7 and sp as the band's; s0, s1, s4, s5 are the sprite loop's own (ta, a then the slot, the
+; attributes, x0 - the per-sprite values that were spilled to globals) and are loaded back from nb_bs at its end, as the
+; strip code does with its own. ra goes on the stack across the one call (nbspr keeps its own the same way, and the
+; resident nbroom its ra and the tile across a flush). USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, $v8 (nbflush); nothing is
 ; held in gp (a sprite's flipped row is made where it is read).
 ProcedureNaked NesRspBandP()
   ASM
@@ -1128,10 +1132,10 @@ nbsp_i:
     andi v1, v1, 1
     bne v1, a6, nbsp_next                    ; not this phase's
     nop
-    sw t3, global_nb_sat(zero)
+    addu s4, t3, zero                       ; the attributes kept in s4
     lbu t0, global_rspq_scratch+#NB_OAM(a2)       ; y
     lbu t1, global_rspq_scratch+#NB_OAM+3(a2)       ; x0
-    sw t1, global_nb_sx0(zero)
+    addu s5, t1, zero                       ; x0 kept in s5
     addiu t2, t1, 8
     slti v1, t2, 257
     bne v1, zero, nbsp_xe
@@ -1173,7 +1177,7 @@ nbsp_r1:
     j nbsp_r1
     addiu a4, a4, 1                          ; (delay slot)
 nbsp_r1x:
-    lw t3, global_nb_sat(zero)
+    addu t3, s4, zero                       ; the attributes from s4
     andi v1, t3, 128
     beq v1, zero, nbsp_nf
     addu t8, a3, zero                        ; (delay slot) rr = r ...
@@ -1199,9 +1203,9 @@ nbsp_16:
     sll a0, a1, 4
     or a0, a0, t3                            ; a = (tile & 1) << 12 | ta << 4
 nbsp_ta:
-    sw a1, global_nb_sta(zero)
+    addu s0, a1, zero                       ; ta kept in s0
     ; the empty test: rows lo .. hi of the tile (the run's rr & 7)
-    lw t3, global_nb_sat(zero)
+    addu t3, s4, zero                       ; the attributes from s4
     andi t3, t3, 128
     addu v1, a3, zero                        ; lo = r
     beq t3, zero, nbsp_lohi
@@ -1223,14 +1227,14 @@ nbsp_lohi:
     and v1, v1, t9
     beq v1, zero, nbsp_runx                  ; empty: not drawn
     nop
-    sw a0, global_nb_sa(zero)
+    addu s1, a0, zero                       ; a kept in s1
     jal nbdesc
     addiu a0, zero, 4                        ; (delay slot) tiles 0-3: the sprites' palettes
-    lw a0, global_nb_sa(zero)
+    addu a0, s1, zero                       ; a from s1
     jal nbpair
     srl a0, a0, 5                            ; (delay slot) the pair index: a >> 5
-    sw v0, global_nb_slot(zero)
-    lw a1, global_nb_sat(zero)
+    addu s1, v0, zero                       ; the slot kept in s1
+    addu a1, s4, zero                       ; the attributes from s4
     jal nbroom
     andi a1, a1, 3                           ; (delay slot) the rectangle's tile: its palette
     addu t3, t0, a4
@@ -1242,7 +1246,7 @@ nbsp_lohi:
     sll t3, t3, 2
     or a0, a0, t3
     sw a0, 0(v0)                             ; w0
-    lw t3, global_nb_sat(zero)
+    addu t3, s4, zero                       ; the attributes from s4
     andi a0, t3, 3
     sll a0, a0, 24
     addiu v1, t1, 32
@@ -1253,9 +1257,9 @@ nbsp_lohi:
     sll v1, v1, 2
     or a0, a0, v1
     sw a0, 4(v0)                             ; w1: palette at & 3
-    lw a0, global_nb_sx0(zero)
+    addu a0, s5, zero                       ; x0 from s5
     subu a0, t1, a0                          ; xs - x0
-    lw a1, global_nb_sta(zero)
+    addu a1, s0, zero                       ; ta from s0
     andi a1, a1, 1
     sll a1, a1, 3                            ; (ta & 1) x 8
     andi v1, t3, 64
@@ -1276,7 +1280,7 @@ nbsp_s:
     addiu v1, v1, -1                         ; ... flipped: rr = h - 1 - r
     andi v1, v1, 7
 nbsp_rr:
-    lw a1, global_nb_slot(zero)
+    addu a1, s1, zero                       ; the slot from s1
     sll a1, a1, 3
     addu a1, a1, v1
     sll a1, a1, 5                            ; t = slot x 8 + (rr & 7)
@@ -1298,6 +1302,10 @@ nbsp_next:
     nop                                      ; (the branch tests the line before it)
     jal nbflush
     nop                                      ; (the call is alone in its block)
+    lw s0, global_nb_bs+0(zero)              ; the band's s0, s1, s4, s5 again (the loop had them for its own)
+    lw s1, global_nb_bs+4(zero)
+    lw s4, global_nb_bs+16(zero)
+    lw s5, global_nb_bs+20(zero)
     lw ra, 4(sp)
     jr ra
     addiu sp, sp, 8                          ; (delay slot) the stack back
@@ -2145,10 +2153,13 @@ EndProcedure
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s0-s7 (the header: REGISTERS), the
 ; record and the OAM snapshot in the scratch, nb_srows, nb_h, the behind-sprite bitmap at #NB_BEHIND, the banks in force
 ; at #NB_REC_BANKS, nb_pair. OUT: the front sprites' rectangles into the frame's words, the next step (always E) at
-; #NB_NEXT_SEG / #NB_NEXT_PROC. KEEPS s0-s7 and sp; ra goes on the stack across the one call, and in nbqspr, nbq_rect
-; and nbq_am the same way. USES a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp ($v8-$v10, $v16: nbflush, nbpair). Its one
-; DMA (a blocker's pair row) is the kernel's rspqk_dma_in (gp and at scratch: nothing here is held in them). In nbqspr
-; a0, a1, t3, t8, t9, v0, v1 are scratch; a2 the sprite x 4, a3 r, a4 r1, a5 its rows, a6 c, a7 h, t0 y, t1 xs, t2 xe.
+; #NB_NEXT_SEG / #NB_NEXT_PROC. KEEPS s2, s3, s6, s7 and sp as the band's; s0, s1, s4, s5 are the sprite loop's own
+; (ta, a then the slot, the attributes, x0) and are loaded back from nb_bs at its end, as the strip code does with its
+; own. ra goes on the stack across the one call, and in nbqspr, nbq_rect and nbq_am the same way. USES a0-a7, t0-t3,
+; t8, t9, k0, k1, v0, v1, gp ($v8-$v10, $v16: nbflush, nbpair). Its one DMA (a blocker's pair row) is the kernel's
+; rspqk_dma_in (gp and at scratch: nothing here is held in them). In nbqspr a0, a1, t3, t8, t9, v0, v1 are scratch; a2
+; the sprite x 4, a3 r, a4 r1, a5 its rows, a6 c, a7 h, t0 y, t1 xs, t2 xe; the pieces loop keeps xs, xe and c1 in the
+; scratch words #NB_Q_AT, #NB_Q_TILE, #NB_Q_C1 across nbq_rect (no register is free there).
 ProcedureNaked NesRspBandQ()
   ASM
     addiu sp, sp, -8
@@ -2184,13 +2195,13 @@ nbqs_i:
     andi v1, t3, 32
     bne v1, zero, nbqs_next                  ; behind: phase 0's
     nop
-    sw t3, global_nb_sat(zero)
+    addu s4, t3, zero                       ; the attributes kept in s4
     lbu t0, global_rspq_scratch+#NB_OAM(a2)       ; y
     lbu t1, global_rspq_scratch+#NB_OAM+3(a2)       ; x0
     addiu t2, t1, 8
     slti v1, t2, 257
     bne v1, zero, nbqs_xe
-    sw t1, global_nb_sx0(zero)               ; (delay slot)
+    addu s5, t1, zero                        ; (delay slot)
     addiu t2, zero, 256
 nbqs_xe:
     andi v1, s3, 4
@@ -2220,7 +2231,7 @@ nbqb_l:
     beq t8, zero, nbqb_n
     sll t8, t3, 2                            ; (delay slot)
     lbu t8, global_rspq_scratch+#NB_OAM+3(t8)       ; x_k
-    lw v1, global_nb_sx0(zero)
+    addu v1, s5, zero                       ; x0 from s5
     subu t8, t8, v1
     addiu t8, t8, 7
     sltiu t8, t8, 15
@@ -2268,7 +2279,7 @@ nbqs_r1:
     j nbqs_r1
     addiu a4, a4, 1                          ; (delay slot)
 nbqs_r1x:
-    lw t3, global_nb_sat(zero)
+    addu t3, s4, zero                       ; the attributes from s4
     andi v1, t3, 128
     beq v1, zero, nbqs_nf
     addu t8, a3, zero                        ; (delay slot) rr = r ...
@@ -2293,8 +2304,8 @@ nbqs_16:
     sll a0, a1, 4
     or a0, a0, t3
 nbqs_ta:
-    sw a1, global_nb_sta(zero)
-    lw t3, global_nb_sat(zero)
+    addu s0, a1, zero                       ; ta kept in s0
+    addu t3, s4, zero                       ; the attributes from s4
     andi t3, t3, 128
     addu v1, a3, zero
     beq t3, zero, nbqs_lohi
@@ -2318,7 +2329,7 @@ nbqs_lohi:
     nop
     lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
     beq v1, zero, nbqs_desc
-    sw a0, global_nb_sa(zero)                ; (delay slot)
+    addu s1, a0, zero                        ; (delay slot)
     addu a0, t0, a3                          ; the line alone: the pixels the blockers leave
     jal nbq_am
     addiu a0, a0, 1                          ; (delay slot)
@@ -2327,12 +2338,12 @@ nbqs_lohi:
 nbqs_desc:
     jal nbdesc
     addiu a0, zero, 4                        ; (delay slot)
-    lw a0, global_nb_sa(zero)
+    addu a0, s1, zero                       ; a from s1
     jal nbpair
     srl a0, a0, 5                            ; (delay slot)
     lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
     bne v1, zero, nbqs_pieces
-    sw v0, global_nb_slot(zero)              ; (delay slot)
+    addu s1, v0, zero                        ; (delay slot)
     jal nbq_rect                             ; the run, one rectangle
     nop
 nbqs_runx:
@@ -2364,7 +2375,7 @@ nbqs_pr1:
     j nbqs_pr1
     addiu t9, t9, 1                          ; (delay slot)
 nbqs_pr2:
-    lw t3, global_nb_sx0(zero)
+    addu t3, s5, zero                       ; x0 from s5
     addu t2, t3, t9
     sw t9, global_rspq_scratch+#NB_Q_C1(zero)
     jal nbq_rect
@@ -2383,6 +2394,10 @@ nbqs_next:
     nop                                      ; (the branch tests the line before it)
     jal nbflush
     nop                                      ; (the call is alone in its block)
+    lw s0, global_nb_bs+0(zero)              ; the band's s0, s1, s4, s5 again (the loop had them for its own)
+    lw s1, global_nb_bs+4(zero)
+    lw s4, global_nb_bs+16(zero)
+    lw s5, global_nb_bs+20(zero)
     lw ra, 4(sp)
     jr ra
     addiu sp, sp, 8                          ; (delay slot) the stack back
@@ -2392,7 +2407,7 @@ nbqs_next:
 nbq_rect:
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the call
-    lw a1, global_nb_sat(zero)
+    addu a1, s4, zero                       ; the attributes from s4
     jal nbroom
     andi a1, a1, 3                           ; (delay slot)
     addu t3, t0, a4
@@ -2404,7 +2419,7 @@ nbq_rect:
     sll t3, t3, 2
     or a0, a0, t3
     sw a0, 0(v0)
-    lw t3, global_nb_sat(zero)
+    addu t3, s4, zero                       ; the attributes from s4
     andi a0, t3, 3
     sll a0, a0, 24
     addiu v1, t1, 32
@@ -2415,9 +2430,9 @@ nbq_rect:
     sll v1, v1, 2
     or a0, a0, v1
     sw a0, 4(v0)
-    lw a0, global_nb_sx0(zero)
+    addu a0, s5, zero                       ; x0 from s5
     subu a0, t1, a0
-    lw a1, global_nb_sta(zero)
+    addu a1, s0, zero                       ; ta from s0
     andi a1, a1, 1
     sll a1, a1, 3
     andi v1, t3, 64
@@ -2438,7 +2453,7 @@ nbqr_s:
     addiu v1, v1, -1                         ; ... flipped: rr = h - 1 - r
     andi v1, v1, 7
 nbqr_rr:
-    lw a1, global_nb_slot(zero)
+    addu a1, s1, zero                       ; the slot from s1
     sll a1, a1, 3
     addu a1, a1, v1
     sll a1, a1, 5                            ; t = slot x 8 + (rr & 7)
@@ -2502,7 +2517,7 @@ nbq_am:
     addiu sp, sp, -8
     sw ra, 4(sp)                             ; ra on the stack across the DMA calls
     addu a1, a0, zero                        ; L
-    lw t9, global_nb_sx0(zero)
+    addu t9, s5, zero                       ; x0 from s5
     subu t8, t2, t9
     addiu v1, zero, 1
     sllv v1, v1, t8
@@ -2616,7 +2631,7 @@ nbqo_n:
     nop
     sll a0, t3, 2                            ; into i's columns: dx = x_k - x_i
     lbu a0, global_rspq_scratch+#NB_OAM+3(a0)
-    lw k0, global_nb_sx0(zero)
+    addu k0, s5, zero                       ; x0 from s5
     subu a0, a0, k0
     bltz a0, nbqo_neg
     nop
