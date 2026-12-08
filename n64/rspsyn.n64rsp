@@ -63,7 +63,7 @@
 ;
 ;  THE SCRATCH (2,560 bytes, the command's own): 0 the state | pass A: 256 its tables (PulseMix, NoiseTable,
 ;  DmcTable), 384 a chunk of up to 16 main-log entries, 640 a chunk of up to 32 DMC-log entries; pass B: 256 TndMix,
-;  664 the triangle-mean table | 984 / 988 return addresses, 992 the last sample's cycle, 1000 the job's last sample
+;  664 the triangle-mean table | 984 the open output half's first sample, 992 the last sample's cycle, 1000 the job's last sample
 ;  (pass A's limit) | 1024 the records, 22 x 32 | 1728 the samples' DMC levels, 512 bytes | 2240 the output halves
 ;  (2 x 32 x 4) | 2496 the status out, 2504 the job's DPC_CLOCK at its start, 2508 / 2556 the DMC chunk's first
 ;  entry and count. (The assembly names them by the #NS_ constants after the segment constants below - one place to
@@ -140,7 +140,7 @@
 #NS_MAIN_CHUNK = 384                    ; pass A: a chunk of up to 16 main-log entries (16 bytes each)
 #NS_DMC_CHUNK = 640                     ; the DMC pass: a chunk of up to 32 DMC-log entries (8 bytes each)
 #NS_TRIMEAN = 664                       ; pass B: the triangle's mean TND levels (158 halfwords)
-#NS_RA_OSC = 988                        ; nsb_osc's return address
+#NS_HALF_FIRST = 984                    ; pass B: the first sample of the output half not yet sent
 #NS_LAST_CYCLE = 992                    ; the last sample's cycle (the job's check against X)
 #NS_JOB_END = 1000                      ; the job's last sample + 1 (pass A's limit)
 #NS_RECORDS = 1024                      ; the records, 22 x 32 (record 1 at +32)
@@ -150,7 +150,8 @@
 #NS_CLOCK0 = 2504                       ; the job's DPC_CLOCK at its start
 #NS_DMC_CHUNK_FIRST = 2508              ; the DMC chunk's first entry
 #NS_DMC_CHUNK_COUNT = 2556              ;   and its count
-#NS_SAVE = 2512                         ; the caller's s0-s7, fp, gp, ra (eleven words, to 2555)
+#NS_SAVE = 2512                         ; pass C's save of the caller's s0-s7, gp, ra (to 2555; passes A, B and the DMC
+                                        ;   pass keep nothing: the stack)
 ; PASS C (the MMC5's sound, mapper modules 8p), which runs after pass B:
 #NS_M5_STATE_ADDR = 252                 ; in the main state: the MMC5 sound state's address (0: no MMC5 sound)
 #NS_M5 = 256                            ; the MMC5 state while pass C runs (160 bytes, where passes A / B's tables sat):
@@ -970,27 +971,27 @@ EndProcedure
 
 ; ---- PASS B (segment 4): the oscillators, the mix, the output ----
 ; Registers: s0 the next sample's cycle, s1 the cadence's fraction, s2 the oscillators' tick, s3 samples done, s4 the
-; next record's start, s5 the job's last sample + 1 (pass A's), s6 the next DMC level byte, s7 the record in force,
-; fp the next record, gp the first sample of the output half not yet sent, a5 / a6 / a7 the cadence (ApuFracStep,
-; ApuFracDen, ApuSampleBase).
+; next record's start, s5 the job's last sample + 1 (pass A's), s6 the next DMC level byte, s7 the record in force
+; (the next record is always s7 + 32: its fields are read at 32 + k from s7), a5 / a6 / a7 the cadence (ApuFracStep,
+; ApuFracDen, ApuSampleBase); the first sample of the output half not yet sent is the scratch word #NS_HALF_FIRST
+; (read and written by nsb_flush, once a half).
+; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 0, 1 and 4 (n, X, the state block), the
+; state, pass A's records and the DMC pass's levels in the scratch, the tables. OUT: the samples' stereo words into the
+; AI ring, the state block's words (the oscillators, the DC filter, the tick, the next cycle, done, the last word, the
+; clocks, jobs), the status, #NS_ERROR; the state and the status back to RDRAM. The caller (RspqCommand, compiled)
+; holds nothing in s0-s7, so this pass uses them as its own and keeps none; it never writes fp and holds nothing in
+; gp; ra goes on the stack across its calls, and nsb_osc keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7,
+; t0-t3, t8, t9, k0, k1, v0, v1, at, gp. Its waited DMAs are the kernel's rspqk_dma_in / rspqk_dma_out; the output
+; halves go by the unwaited DMA nsb_flush writes itself (the language has no form for it yet).
 ProcedureNaked NesRspSynSamples()
   ASM
-    sw s0, global_rspq_scratch+#NS_SAVE(zero)
-    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
-    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
-    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
-    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
-    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
-    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
-    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
-    sw fp, global_rspq_scratch+#NS_SAVE+32(zero)
-    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
-    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls below
     addiu k0, zero, global_rspq_scratch+#NS_TAB  ; pass B's tables: TndMix and the triangle-mean levels (728 bytes)
     lw k1, global_rspq_scratch+#NS_TABLES(zero)
     addiu k1, k1, 128
-    jal nbdi
-    addiu v0, zero, 727                      ; (delay slot)
+    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 727                      ; (delay slot) 728 bytes
     lw s0, global_rspq_scratch+#NS_NEXT_CYCLE(zero)
     lw s1, global_rspq_scratch+#NS_FRAC(zero)
     lw s2, global_rspq_scratch+#NS_TICK(zero)
@@ -1001,16 +1002,17 @@ ProcedureNaked NesRspSynSamples()
     lw a6, global_rspq_scratch+#NS_FRAC_DEN(zero)
     lw a7, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
     addiu s7, zero, global_rspq_scratch+#NS_RECORDS ; record 0 in force
-    addiu fp, s7, 32
-    lw s4, 4(fp)                             ; the next record's start
+    lw s4, 36(s7)                            ; the next record's start (record 1's +4)
     andi t0, s3, 1
-    beq t0, zero, nsb_loop
-    addu gp, s3, zero                        ; (delay slot) the output from sample done ...
-    addiu gp, s3, -1                         ; ... or from done - 1, its word back in its slot (an odd start)
-    andi t1, gp, 63
+    beq t0, zero, nsb_even
+    addu t2, s3, zero                        ; (delay slot) the output from sample done ...
+    addiu t2, s3, -1                         ; ... or from done - 1, its word back in its slot (an odd start)
+    andi t1, t2, 63
     sll t1, t1, 2
     lw t0, global_rspq_scratch+#NS_LAST_WORD(zero)
     sw t0, global_rspq_scratch+#NS_OUT(t1)
+nsb_even:
+    sw t2, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; the open half's first sample
 nsb_loop:
     beq s3, s5, nsb_done                     ; the job's samples done
     subu t0, s0, s4                          ; (delay slot)
@@ -1116,20 +1118,19 @@ nsb_cad1:
 
     ; ---- an event: the next record ----
 nsb_event:
-    lbu t0, 30(fp)
+    lbu t0, 62(s7)                           ; the next record's flags
     andi t1, t0, 8
     bne t1, zero, nsb_d_out                  ; the end (pass A ended the job before this sample)
-    lw t0, 0(fp)                             ; (delay slot)
+    lw t0, 32(s7)                            ; (delay slot) its cycle
     subu a0, t0, s2                          ; the old flush: the cycles since the last tick ...
     beq a0, zero, nsb_ev_in                  ; ... nothing when 0
-    nop
+    nop                                      ; (the branch tests the line before it)
     jal nsb_osc                              ; (with the parameters before the event)
-    nop
-    lw s2, 0(fp)
+    nop                                      ; (the call is alone in its block)
+    lw s2, 32(s7)
 nsb_ev_in:
-    addu s7, fp, zero                        ; its parameters in force
-    addiu fp, fp, 32
-    lw s4, 4(fp)
+    addiu s7, s7, 32                         ; its parameters in force
+    lw s4, 36(s7)                            ; the next record's start
     lbu t0, 30(s7)
     andi t1, t0, 1
     beq t1, zero, nsb_ev_f2
@@ -1151,13 +1152,14 @@ nsb_ev_f2:
     ; tick point, +64): what the unsplit run does. A record's cycle is never before the tick point: it was due after
     ; the job's last sample (a write's start is its cycle + 1, a step's its cycle). At an ordinary end: the end record.
 nsb_done:
-    lbu t0, 30(fp)
+    lbu t0, 62(s7)                           ; the next record's flags
     andi t1, t0, 8
     beq t1, zero, nsb_event                  ; a record left: taken, then back here
-    nop
+    nop                                      ; (the branch tests the line before it)
 nsb_d_out:
-    beq gp, s3, nsb_d_sent                   ; the open half out, if it holds a sample
-    nop
+    lw t0, global_rspq_scratch+#NS_HALF_FIRST(zero)
+    beq t0, s3, nsb_d_sent                   ; the open half out, if it holds a sample
+    nop                                      ; (the branch tests the line before it)
     jal nsb_flush
     addiu a0, s3, -1                         ; (delay slot)
 nsb_d_sent:
@@ -1194,8 +1196,8 @@ nsb_d_state:
     sw t0, global_rspq_scratch+#NS_JOBS(zero)     ; jobs done
     addiu k0, zero, global_rspq_scratch      ; the state out, waited (with every output half before it)
     lw k1, global_rspqarg+16(zero)
-    jal nbdo
-    addiu v0, zero, 255                      ; (delay slot)
+    jal rspqk_dma_out                        ; the kernel's waited DMA out (k0, k1, v0; gp and at scratch)
+    addiu v0, zero, 255                      ; (delay slot) 256 bytes
     sw s3, global_rspq_scratch+#NS_STATUS_OUT(zero)    ; the status - done, jobs done - last
     lw t0, global_rspq_scratch+#NS_JOBS(zero)
     sw t0, global_rspq_scratch+#NS_STATUS_OUT+4(zero)
@@ -1204,73 +1206,66 @@ nsb_d_state:
     nop
     addiu k0, zero, global_rspq_scratch+#NS_STATUS_OUT
     lw k1, global_rspq_scratch+#NS_STATUS_ADDR(zero)
-    jal nbdo
-    addiu v0, zero, 7                        ; (delay slot)
-nsb_d_regs:
-    lw s0, global_rspq_scratch+#NS_SAVE(zero)
-    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
-    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
-    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
-    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
-    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
-    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
-    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
-    lw fp, global_rspq_scratch+#NS_SAVE+32(zero)
-    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
-    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
-    j nsb_return
-    nop
+    jal rspqk_dma_out
+    addiu v0, zero, 7                        ; (delay slot) 8 bytes
+nsb_d_regs:                                  ; (an MMC5 job: pass C sends the status itself, last)
+    lw ra, 4(sp)
+    jr ra
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
-    ; ==== nsb_flush: the output half's samples gp .. a0 (inclusive) out, from an even sample (gp is even) and an even
-    ; count (one word more when a0 is even), by an unwaited DMA once every DMA before it has landed (so the half filled
-    ; next is free); then gp = a0 + 1. A half never crosses an AI block (512 is a multiple of 32). CLOBBERS t0, t1,
-    ; k0, k1, v0, at. ====
+    ; ==== nsb_flush: the output half's samples #NS_HALF_FIRST .. a0 (inclusive) out, from an even sample (the first is
+    ; even) and an even count (one word more when a0 is even), by an unwaited DMA once every DMA before it has landed
+    ; (so the half filled next is free); then the first = a0 + 1. A half never crosses an AI block (512 is a multiple
+    ; of 32). The DMA is written here (the language has no unwaited form yet). CLOBBERS t0, t1, k0, k1, v0. ====
 nsb_flush:
-    mfc0 at, $4
-    andi at, at, 12                          ; DMA busy or full
-    bne at, zero, nsb_flush
-    subu t0, a0, gp                          ; (delay slot)
+    lw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; the half's first sample
+nsb_fl_wait:
+    mfc0 t0, $4
+    andi t0, t0, 12                          ; DMA busy or full
+    bne t0, zero, nsb_fl_wait
+    subu t0, a0, t1                          ; (delay slot) the samples - 1
     addiu t0, t0, 2
     srl t0, t0, 1
     sll t0, t0, 1                            ; the words, rounded up to even
-    andi k0, gp, 63
+    andi k0, t1, 63
     sll k0, k0, 2
     addiu k0, k0, global_rspq_scratch+#NS_OUT   ; DMEM: the first sample's slot
-    srl k1, gp, 9
+    srl k1, t1, 9
     andi k1, k1, 7
-    sll t1, k1, 11
+    sll v0, k1, 11
     sll k1, k1, 6
-    addu k1, k1, t1                          ; its AI block x 2,112 (2,048 + 64)
-    andi t1, gp, 511
-    sll t1, t1, 2
-    addu k1, k1, t1
-    lw t1, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
-    addu k1, k1, t1
+    addu k1, k1, v0                          ; its AI block x 2,112 (2,048 + 64)
+    andi v0, t1, 511
+    sll v0, v0, 2
+    addu k1, k1, v0
+    lw v0, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
+    addu k1, k1, v0
     mtc0 k0, $0                              ; SP_MEM_ADDR
     mtc0 k1, $1                              ; SP_DRAM_ADDR
     sll v0, t0, 2
     addiu v0, v0, -1
     mtc0 v0, $3                              ; SP_WR_LEN: DMEM to RDRAM, not waited
+    addiu t1, a0, 1                          ; the next half's first sample
     jr ra
-    addiu gp, a0, 1                          ; (delay slot)
+    sw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; (delay slot)
 
-    ; ==== nsb_div: pass B's copy of nsa_div (each segment needs its own): t2 = t0 / t1, t0 = the remainder; 1-6
-    ; iterations for the oscillators. CLOBBERS t3, at, v1. ====
+    ; ==== nsb_div: pass B's copy of nsc_div (each segment needs its own): t2 = t0 / t1, t0 = the remainder; 1-6
+    ; iterations for the oscillators. CLOBBERS t3, k0, v1. ====
 nsb_div:
     addu t3, t1, zero
-    addu at, zero, zero
+    addu k0, zero, zero                      ; the shifts (k0: a DMA argument, dead here)
 nsb_div_up:
     sltu v1, t0, t3
     bne v1, zero, nsb_div_dn
     addu t2, zero, zero                      ; (delay slot)
     sll t3, t3, 1
     j nsb_div_up
-    addiu at, at, 1                          ; (delay slot)
+    addiu k0, k0, 1                          ; (delay slot)
 nsb_div_dn:
-    beq at, zero, nsb_div_ret
-    nop
+    beq k0, zero, nsb_div_ret
+    nop                                      ; (the branch tests the shift count the loop left)
     srl t3, t3, 1
-    addiu at, at, -1
+    addiu k0, k0, -1
     sltu v1, t0, t3
     bne v1, zero, nsb_div_dn
     sll t2, t2, 1                            ; (delay slot)
@@ -1279,13 +1274,15 @@ nsb_div_dn:
     ori t2, t2, 1                            ; (delay slot)
 nsb_div_ret:
     jr ra
-    nop
+    nop                                      ; (the return is alone in its block)
 
     ; ==== nsb_osc: one oscillator tick by a0 cycles (the twin's nes_syn_osc: the pulses' and the triangle's timers
     ; with their quotient form, the triangle's step only while its gate is open, the noise register eight clocks at a
-    ; time when it can) on the state, with the record in force's periods. CLOBBERS a0-a4, t0-t3, t8, t9, v0, v1, at. ====
+    ; time when it can) on the state, with the record in force's periods. ra on the stack across its calls. CLOBBERS
+    ; a0-a4, t0-t3, t8, t9, k0, v0, v1. ====
 nsb_osc:
-    sw ra, global_rspq_scratch+#NS_RA_OSC(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)
     addu a4, zero, zero                      ; the pulse's word offset: 0, 4
 nsb_o_pulse:
     lw a1, global_rspq_scratch+#NS_TIMER(a4)         ; its timer
@@ -1422,12 +1419,9 @@ nsb_o_nsave:
     sw a3, global_rspq_scratch+#NS_NOISE_REG(zero)
 nsb_o_ndone:
     sw a1, global_rspq_scratch+#NS_TIMER+12(zero)
-    lw ra, global_rspq_scratch+#NS_RA_OSC(zero)
+    lw ra, 4(sp)
     jr ra
-    nop
-nsb_return:
-    jr ra                                    ; the body's own return (ProcedureNaked: no epilogue)
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
   EndASM
 EndProcedure
 
