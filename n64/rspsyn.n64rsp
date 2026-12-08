@@ -89,36 +89,110 @@
 #RSP_SEGMENT_NesRspSynSamples = 4       ; #NES_RSP_SEG_SYNB
 #RSP_SEGMENT_NesRspSynDmc = 5           ; #NES_RSP_SEG_SYNC
 
+; THE SCRATCH LAYOUT BY NAME (byte offsets from rspq_scratch; the header above says what each holds). The state
+; block (256 bytes at 0) is the CPU's layout (rspsyn.n64), 32-bit words:
+#NS_TIMER = 0                           ; the timers: pulse 0, +4 pulse 1, +8 the triangle, +12 the noise
+#NS_STEP = 16                           ; the steps: pulse 0, +4 pulse 1, +8 the triangle
+#NS_TRI_DAC = 28                        ; the triangle's DAC
+#NS_NOISE_REG = 32                      ; the noise register
+#NS_DMC_EDGE = 36                       ; the DMC's next edge
+#NS_DMC_BITS = 40                       ;   its bit count
+#NS_DMC_SHIFT = 44                      ;   its shift register
+#NS_DMC_SILENT = 48                     ;   silent
+#NS_DMC_LEVEL = 52                      ;   its level
+#NS_DC_IN = 56                          ; the DC filter's last input
+#NS_DC_OUT = 60                         ;   its last output
+#NS_TICK = 64                           ; the oscillators' tick
+#NS_NEXT_CYCLE = 68                     ; the next sample's cycle
+#NS_FRAC = 72                           ; the cadence's fraction
+#NS_DONE = 76                           ; samples done
+#NS_DMC_TAIL = 80                       ; the DMC log's tail
+#NS_LAST_WORD = 84                      ; the stereo word of sample done - 1
+#NS_CLOCKS = 88                         ; DPC_CLOCK ticks the jobs took
+#NS_DMC_RATE = 92                       ; $4010 as the DMC pass has applied it
+#NS_REGS = 96                           ; $4000-$4017 as applied, bytes (96-119)
+#NS_LENGTH = 120                        ; the four length counters (pulse 0, pulse 1, the triangle, the noise)
+#NS_PERIOD = 136                        ; the three periods (pulse 0, pulse 1, the triangle)
+#NS_ENV_START = 148                     ; envelope start (pulse 0, pulse 1, +8 the noise)
+#NS_ENV_DIV = 160                       ;   their dividers
+#NS_ENV_DECAY = 172                     ;   their decay levels
+#NS_SWEEP_DIV = 184                     ; the sweep dividers (pulse 0, pulse 1)
+#NS_SWEEP_RELOAD = 192                  ;   their reload flags
+#NS_LINEAR = 200                        ; the linear counter
+#NS_LINEAR_RELOAD = 204                 ;   its reload flag
+#NS_MAIN_TAIL = 208                     ; the main log's tail
+#NS_JOBS = 212                          ; jobs done
+#NS_MAIN_LOG = 216                      ; fixed: the main log (physical)
+#NS_DMC_LOG = 220                       ;   the DMC log
+#NS_AI_RING = 224                       ;   the AI ring
+#NS_TABLES = 228                        ;   the tables
+#NS_FRAC_STEP = 232                     ;   the cadence: ApuFracStep
+#NS_FRAC_DEN = 236                      ;     ApuFracDen
+#NS_SAMPLE_BASE = 240                   ;     ApuSampleBase
+#NS_STATUS_ADDR = 244                   ;   the status (physical)
+#NS_ERROR = 248                         ; an error (0 none; 25 the DMC clocks disagree, 27 a job's last sample not at X)
+#NS_TAB = 256                           ; pass A: PulseMix (31 halfwords) | pass B: TndMix (203 halfwords)
+#NS_NOISETAB = 320                      ; pass A: NoiseTable (16 halfwords)
+#NS_DMCTAB = 352                        ; pass A and the DMC pass: DmcTable (16 halfwords)
+#NS_MAIN_CHUNK = 384                    ; pass A: a chunk of up to 16 main-log entries (16 bytes each)
+#NS_DMC_CHUNK = 640                     ; the DMC pass: a chunk of up to 32 DMC-log entries (8 bytes each)
+#NS_TRIMEAN = 664                       ; pass B: the triangle's mean TND levels (158 halfwords)
+#NS_RA_DMC = 984                        ; nsc_dmc's return address
+#NS_RA_OSC = 988                        ; nsb_osc's return address
+#NS_LAST_CYCLE = 992                    ; the last sample's cycle (the job's check against X)
+#NS_JOB_END = 1000                      ; the job's last sample + 1 (pass A's limit)
+#NS_RECORDS = 1024                      ; the records, 22 x 32 (record 1 at +32)
+#NS_LEVELS = 1728                       ; the samples' DMC levels, a byte each (512)
+#NS_OUT = 2240                          ; the output halves, 2 x 32 x 4
+#NS_STATUS_OUT = 2496                   ; the status out: done, +4 jobs done
+#NS_CLOCK0 = 2504                       ; the job's DPC_CLOCK at its start
+#NS_DMC_CHUNK_FIRST = 2508              ; the DMC chunk's first entry
+#NS_DMC_CHUNK_COUNT = 2556              ;   and its count
+#NS_SAVE = 2512                         ; the caller's s0-s7, fp, gp, ra (eleven words, to 2555)
+; PASS C (the MMC5's sound, mapper modules 8p), which runs after pass B:
+#NS_M5_STATE_ADDR = 252                 ; in the main state: the MMC5 sound state's address (0: no MMC5 sound)
+#NS_M5 = 256                            ; the MMC5 state while pass C runs (160 bytes, where passes A / B's tables sat):
+                                        ;   its fields at #NS_M5+k as the pass's header lists them
+#NS_M5_ENTRY = 416                      ; the sound log's entry in (8 bytes; +6 the register, +7 the value)
+#NS_M5_AREA = 960                       ; the pulses' areas (pulse 0, +4 pulse 1)
+#NS_M5_PCM_AREA = 968                   ; the PCM's area
+#NS_M5_CYCLES = 972                     ; the sample's cycles
+#NS_M5_PAIR_ADDR = 1004                 ; the AI pair's RDRAM address
+#NS_M5_RA_CHAN = 1012                   ; nsm_chan's / nsm_out's return address
+#NS_M5_RA_LOAD = 1016                   ; nsm_load's return address
+#NS_M5_RA_ADV = 1020                    ; nsm_adv's return address
+#NS_M5_PAIR = 1280                      ; the AI pair (8 bytes)
+
 ; ---- PASS A (segment 3): the events and the DMC, sample by sample ----
 ; Registers: s0 the record being written, s1 records written, s2 the sample's cycle, s3 the main log's tail, s4 its
 ; head, s5 / s6 the first entry and the count of the main chunk in the scratch, s7 the entry, fp the sample, gp the
 ; job's last sample + 1, a5 the cadence's fraction.
 ProcedureNaked NesRspSynEvents()
   ASM
-    sw s0, global_rspq_scratch+2512(zero)
-    sw s1, global_rspq_scratch+2516(zero)
-    sw s2, global_rspq_scratch+2520(zero)
-    sw s3, global_rspq_scratch+2524(zero)
-    sw s4, global_rspq_scratch+2528(zero)
-    sw s5, global_rspq_scratch+2532(zero)
-    sw s6, global_rspq_scratch+2536(zero)
-    sw s7, global_rspq_scratch+2540(zero)
-    sw fp, global_rspq_scratch+2544(zero)
-    sw gp, global_rspq_scratch+2548(zero)
-    sw ra, global_rspq_scratch+2552(zero)
+    sw s0, global_rspq_scratch+#NS_SAVE(zero)
+    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    sw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
     mfc0 t0, $12                             ; DPC_CLOCK at the job's start (pass B adds up the job's RSP time)
-    sw t0, global_rspq_scratch+2504(zero)
+    sw t0, global_rspq_scratch+#NS_CLOCK0(zero)
     addiu k0, zero, global_rspq_scratch      ; the state in
     lw k1, global_rspqarg+16(zero)
     jal nbdi
     addiu v0, zero, 255                      ; (delay slot)
-    addiu k0, zero, global_rspq_scratch+256  ; pass A's tables: PulseMix, NoiseTable, DmcTable (the tables' first 128)
-    lw k1, global_rspq_scratch+228(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_TAB  ; pass A's tables: PulseMix, NoiseTable, DmcTable (the tables' first 128)
+    lw k1, global_rspq_scratch+#NS_TABLES(zero)
     jal nbdi
     addiu v0, zero, 127                      ; (delay slot)
-    lw s2, global_rspq_scratch+68(zero)      ; the next sample's cycle
-    lw a5, global_rspq_scratch+72(zero)      ; the cadence's fraction
-    lw fp, global_rspq_scratch+76(zero)      ; samples done
+    lw s2, global_rspq_scratch+#NS_NEXT_CYCLE(zero)      ; the next sample's cycle
+    lw a5, global_rspq_scratch+#NS_FRAC(zero)      ; the cadence's fraction
+    lw fp, global_rspq_scratch+#NS_DONE(zero)      ; samples done
     lw gp, global_rspqarg(zero)              ; n ...
     addiu t0, fp, 512
     subu t1, gp, t0
@@ -126,12 +200,12 @@ ProcedureNaked NesRspSynEvents()
     nop
     addu gp, t0, zero                        ; ... at most 512 samples a job (the levels' room)
 nsa_lim:
-    sw gp, global_rspq_scratch+1000(zero)
-    lw s3, global_rspq_scratch+208(zero)     ; the main log's tail
+    sw gp, global_rspq_scratch+#NS_JOB_END(zero)
+    lw s3, global_rspq_scratch+#NS_MAIN_TAIL(zero)     ; the main log's tail
     lw s4, global_rspqarg+8(zero)            ; its head
     addu s5, s3, zero
     addu s6, zero, zero                      ; no main-log entry in the scratch yet
-    addiu s0, zero, global_rspq_scratch+1024
+    addiu s0, zero, global_rspq_scratch+#NS_RECORDS
     jal nsa_params                           ; record 0: the parameters in force before the job's first event
     addu s1, zero, zero                      ; (delay slot)
     sb zero, 30(s0)
@@ -163,15 +237,15 @@ nsa_c2:
     addu s5, s3, zero
     addu s6, t1, zero
     sll t2, t2, 4
-    lw k1, global_rspq_scratch+216(zero)     ; the main log
+    lw k1, global_rspq_scratch+#NS_MAIN_LOG(zero)     ; the main log
     addu k1, k1, t2
-    addiu k0, zero, global_rspq_scratch+384
+    addiu k0, zero, global_rspq_scratch+#NS_MAIN_CHUNK
     sll v0, t1, 4
     jal nbdi
     addiu v0, v0, -1                         ; (delay slot)
     addu t0, zero, zero
 nsa_have:
-    addiu s7, t0, global_rspq_scratch+384    ; s7: the entry (16 bytes: +4 its cycle, +8 kind, +9 register, +10 value,
+    addiu s7, t0, global_rspq_scratch+#NS_MAIN_CHUNK    ; s7: the entry (16 bytes: +4 its cycle, +8 kind, +9 register, +10 value,
     lw t0, 4(s7)                             ;   +12 the four length counters after it)
     lbu t1, 8(s7)                            ; kind: 0 a write, 1 a quarter step, 2 a quarter and a half step
     bne t1, zero, nsa_s4                     ; a step applies before a sample at its cycle ...
@@ -186,13 +260,13 @@ nsa_s4:
     sw t0, 0(s0)                             ; the record: the event's cycle, its start
     sw t2, 4(s0)
     lbu t3, 12(s7)                           ; the length counters after the event, copied
-    sw t3, global_rspq_scratch+120(zero)
+    sw t3, global_rspq_scratch+#NS_LENGTH(zero)
     lbu t3, 13(s7)
-    sw t3, global_rspq_scratch+124(zero)
+    sw t3, global_rspq_scratch+#NS_LENGTH+4(zero)
     lbu t3, 14(s7)
-    sw t3, global_rspq_scratch+128(zero)
+    sw t3, global_rspq_scratch+#NS_LENGTH+8(zero)
     lbu t3, 15(s7)
-    sw t3, global_rspq_scratch+132(zero)
+    sw t3, global_rspq_scratch+#NS_LENGTH+12(zero)
     lbu t1, 8(s7)
     beq t1, zero, nsa_w
     addu v1, zero, zero                      ; (delay slot) v1: the record's flags
@@ -218,11 +292,11 @@ nsa_rec:
     j nsa_ev
     addiu s3, s3, 1                          ; (delay slot) the entry consumed
 nsa_ev_done:                                 ; ---- the sample: the next one's cycle (NesApuCount's cadence) ----
-    lw t0, global_rspq_scratch+232(zero)
+    lw t0, global_rspq_scratch+#NS_FRAC_STEP(zero)
     addu a5, a5, t0
-    lw t1, global_rspq_scratch+236(zero)
+    lw t1, global_rspq_scratch+#NS_FRAC_DEN(zero)
     slt t2, a5, t1
-    lw t3, global_rspq_scratch+240(zero)
+    lw t3, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
     bne t2, zero, nsa_cad
     addu s2, s2, t3                          ; (delay slot) the base interval ...
     subu a5, a5, t1
@@ -232,23 +306,23 @@ nsa_cad:
     addiu fp, fp, 1                          ; (delay slot)
 nsa_full:
     addu gp, fp, zero                        ; no room for the event's record: the job ends before this sample
-    sw gp, global_rspq_scratch+1000(zero)
+    sw gp, global_rspq_scratch+#NS_JOB_END(zero)
 nsa_end:
     sw s2, 4(s0)                             ; the end record, at the cycle after the job's last sample
     addiu t0, zero, 8
     sb t0, 30(s0)
-    sw s3, global_rspq_scratch+208(zero)     ; the entries consumed
-    lw s0, global_rspq_scratch+2512(zero)
-    lw s1, global_rspq_scratch+2516(zero)
-    lw s2, global_rspq_scratch+2520(zero)
-    lw s3, global_rspq_scratch+2524(zero)
-    lw s4, global_rspq_scratch+2528(zero)
-    lw s5, global_rspq_scratch+2532(zero)
-    lw s6, global_rspq_scratch+2536(zero)
-    lw s7, global_rspq_scratch+2540(zero)
-    lw fp, global_rspq_scratch+2544(zero)
-    lw gp, global_rspq_scratch+2548(zero)
-    lw ra, global_rspq_scratch+2552(zero)
+    sw s3, global_rspq_scratch+#NS_MAIN_TAIL(zero)     ; the entries consumed
+    lw s0, global_rspq_scratch+#NS_SAVE(zero)
+    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    lw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
     j nsa_return
     nop
 
@@ -259,16 +333,16 @@ nsa_end:
     ; t9, at. ====
 nsa_params:
     addu t9, ra, zero
-    lw t0, global_rspq_scratch+136(zero)
+    lw t0, global_rspq_scratch+#NS_PERIOD(zero)
     sh t0, 8(s0)                             ; pulse 0's period
-    lw t0, global_rspq_scratch+140(zero)
+    lw t0, global_rspq_scratch+#NS_PERIOD+4(zero)
     sh t0, 10(s0)                            ; pulse 1's
-    lw t0, global_rspq_scratch+144(zero)
+    lw t0, global_rspq_scratch+#NS_PERIOD+8(zero)
     sh t0, 12(s0)                            ; the triangle's
-    lbu t1, global_rspq_scratch+110(zero)    ; $400E
+    lbu t1, global_rspq_scratch+#NS_REGS+14(zero)    ; $400E
     andi t0, t1, 15
     sll t0, t0, 1
-    lhu t0, global_rspq_scratch+320(t0)      ; NoiseTable
+    lhu t0, global_rspq_scratch+#NS_NOISETAB(t0)      ; NoiseTable
     sh t0, 14(s0)
     andi t1, t1, 128
     beq t1, zero, nsa_p_tap
@@ -276,7 +350,7 @@ nsa_params:
     addiu t0, zero, 6                        ; ... or 6 (the short mode)
 nsa_p_tap:
     sb t0, 28(s0)
-    lw t0, global_rspq_scratch+132(zero)     ; the noise's length counter
+    lw t0, global_rspq_scratch+#NS_LENGTH+12(zero)     ; the noise's length counter
     blez t0, nsa_p_nz
     addu v0, zero, zero                      ; (delay slot)
     jal nsa_vol
@@ -288,37 +362,37 @@ nsa_p_nz:
     addu t8, v0, zero                        ; t8: pulse 0's volume
     jal nsa_pvol
     addiu a0, zero, 1                        ; (delay slot) v0: pulse 1's
-    lhu t0, global_rspq_scratch+256(zero)
+    lhu t0, global_rspq_scratch+#NS_TAB(zero)
     sh t0, 16(s0)                            ; PulseMix(0)
     sll t1, t8, 1
-    lhu t0, global_rspq_scratch+256(t1)
+    lhu t0, global_rspq_scratch+#NS_TAB(t1)
     sh t0, 18(s0)                            ; PulseMix(v0)
     sll t1, v0, 1
-    lhu t0, global_rspq_scratch+256(t1)
+    lhu t0, global_rspq_scratch+#NS_TAB(t1)
     sh t0, 20(s0)                            ; PulseMix(v1)
     addu t1, t8, v0
     sll t1, t1, 1
-    lhu t0, global_rspq_scratch+256(t1)
+    lhu t0, global_rspq_scratch+#NS_TAB(t1)
     sh t0, 22(s0)                            ; PulseMix(v0 + v1)
     lui t2, 0xF91E
     ori t2, t2, 0x0602                       ; the four duty patterns, a byte each
-    lbu t0, global_rspq_scratch+96(zero)     ; $4000
+    lbu t0, global_rspq_scratch+#NS_REGS(zero)     ; $4000
     srl t0, t0, 6
     sll t0, t0, 3
     srlv t0, t2, t0
     sb t0, 24(s0)                            ; pulse 0's duty byte
-    lbu t0, global_rspq_scratch+100(zero)    ; $4004
+    lbu t0, global_rspq_scratch+#NS_REGS+4(zero)    ; $4004
     srl t0, t0, 6
     sll t0, t0, 3
     srlv t0, t2, t0
     sb t0, 25(s0)                            ; pulse 1's
-    lw t0, global_rspq_scratch+128(zero)     ; the triangle's length counter
-    lw t1, global_rspq_scratch+200(zero)     ; its linear counter
+    lw t0, global_rspq_scratch+#NS_LENGTH+8(zero)     ; the triangle's length counter
+    lw t1, global_rspq_scratch+#NS_LINEAR(zero)     ; its linear counter
     sltu t0, zero, t0
     sltu t1, zero, t1
     and t0, t0, t1
     sb t0, 27(s0)                            ; the gate: both running (nes_syn_osc steps the triangle only then)
-    lw t1, global_rspq_scratch+144(zero)
+    lw t1, global_rspq_scratch+#NS_PERIOD+8(zero)
     slti t1, t1, 2
     and t1, t1, t0
     jr t9
@@ -328,14 +402,14 @@ nsa_p_nz:
     ; 8 or more and its sweep target is below $800; then nsa_vol (a tail call). Out: v0. CLOBBERS t0-t3. ====
 nsa_pvol:
     sll t0, a0, 2
-    lw t1, global_rspq_scratch+120(t0)       ; its length counter
+    lw t1, global_rspq_scratch+#NS_LENGTH(t0)       ; its length counter
     blez t1, nsa_pv0
     nop
-    lw t2, global_rspq_scratch+136(t0)       ; its period
+    lw t2, global_rspq_scratch+#NS_PERIOD(t0)       ; its period
     slti t1, t2, 8
     bne t1, zero, nsa_pv0
     nop
-    lbu t1, global_rspq_scratch+97(t0)       ; $4001 / $4005, the sweep
+    lbu t1, global_rspq_scratch+#NS_REGS+1(t0)       ; $4001 / $4005, the sweep
     andi t3, t1, 7
     srlv t3, t2, t3                          ; the change
     andi t1, t1, 8
@@ -361,12 +435,12 @@ nsa_vol:
     addu t1, t0, zero                        ; (delay slot) the register: $4000 + 4 ch ...
     addiu t1, zero, 12                       ; ... $400C for the noise
 nsa_v_reg:
-    lbu t1, global_rspq_scratch+96(t1)
+    lbu t1, global_rspq_scratch+#NS_REGS(t1)
     andi v0, t1, 15
     andi t1, t1, 16
     bne t1, zero, nsa_v_out                  ; constant volume
     nop
-    lw v0, global_rspq_scratch+172(t0)       ; the envelope's decay level
+    lw v0, global_rspq_scratch+#NS_ENV_DECAY(t0)       ; the envelope's decay level
 nsa_v_out:
     jr ra
     nop
@@ -378,7 +452,7 @@ nsa_v_out:
     ; are FLAGGED with the value in the record's byte 31: the DMC pass applies them at the write's cycle, after its
     ; edges to it. Out: v1 the flags. CLOBBERS t0-t3, a2. ====
 nsa_write:
-    sb a1, global_rspq_scratch+96(a0)
+    sb a1, global_rspq_scratch+#NS_REGS(a0)
     sltiu t1, a0, 12
     beq t1, zero, nsa_w_high
     andi t2, a0, 3                           ; (delay slot) which register of the channel
@@ -390,42 +464,42 @@ nsa_write:
     beq t1, zero, nsa_w_ret                  ; $4009: no sweep
     addiu t1, zero, 1                        ; (delay slot)
     jr ra
-    sw t1, global_rspq_scratch+192(t0)       ; (delay slot) the sweep's reload
+    sw t1, global_rspq_scratch+#NS_SWEEP_RELOAD(t0)       ; (delay slot) the sweep's reload
 nsa_w_lo:
     addiu t1, zero, 2
     bne t2, t1, nsa_w_hi
     nop
-    lw t1, global_rspq_scratch+136(t0)
+    lw t1, global_rspq_scratch+#NS_PERIOD(t0)
     andi t1, t1, 0x700
     or t1, t1, a1
     jr ra
-    sw t1, global_rspq_scratch+136(t0)       ; (delay slot) the period's low byte
+    sw t1, global_rspq_scratch+#NS_PERIOD(t0)       ; (delay slot) the period's low byte
 nsa_w_hi:
     addiu t1, zero, 3
     bne t2, t1, nsa_w_ret
     nop
-    lw t1, global_rspq_scratch+136(t0)
+    lw t1, global_rspq_scratch+#NS_PERIOD(t0)
     andi t1, t1, 255
     andi a2, a1, 7
     sll a2, a2, 8
     or t1, t1, a2
-    sw t1, global_rspq_scratch+136(t0)       ; the period's high bits
+    sw t1, global_rspq_scratch+#NS_PERIOD(t0)       ; the period's high bits
     sltiu t1, t3, 2
     beq t1, zero, nsa_w_lin
     addiu t1, zero, 1                        ; (delay slot)
-    sw t1, global_rspq_scratch+148(t0)       ; the envelope restarts
+    sw t1, global_rspq_scratch+#NS_ENV_START(t0)       ; the envelope restarts
     addiu v1, zero, 1
     jr ra
     sllv v1, v1, t3                          ; (delay slot) FLAG 1 << channel: its step to 0
 nsa_w_lin:
     jr ra
-    sw t1, global_rspq_scratch+204(zero)     ; (delay slot) the linear counter's reload
+    sw t1, global_rspq_scratch+#NS_LINEAR_RELOAD(zero)     ; (delay slot) the linear counter's reload
 nsa_w_high:
     addiu t1, zero, 15
     bne a0, t1, nsa_w_dmc
     addiu t1, zero, 1                        ; (delay slot)
     jr ra
-    sw t1, global_rspq_scratch+156(zero)     ; (delay slot) $400F: the noise envelope restarts
+    sw t1, global_rspq_scratch+#NS_ENV_START+8(zero)     ; (delay slot) $400F: the noise envelope restarts
 nsa_w_dmc:
     addiu t1, zero, 16
     bne a0, t1, nsa_w_lvl
@@ -456,15 +530,15 @@ nsa_q_next:
     addu t1, t0, zero                        ; (delay slot) $4000 + 4 ch ...
     addiu t1, zero, 12                       ; ... $400C for the noise
 nsa_q_reg:
-    lbu t1, global_rspq_scratch+96(t1)       ; t1: its register
-    lw t2, global_rspq_scratch+148(t0)       ; the start flag
+    lbu t1, global_rspq_scratch+#NS_REGS(t1)       ; t1: its register
+    lw t2, global_rspq_scratch+#NS_ENV_START(t0)       ; the start flag
     bne t2, zero, nsa_q_start
     andi t3, t1, 15                          ; (delay slot) the divider's period
-    lw t2, global_rspq_scratch+160(t0)       ; the divider
+    lw t2, global_rspq_scratch+#NS_ENV_DIV(t0)       ; the divider
     bgtz t2, nsa_q_div
     addiu t2, t2, -1                         ; (delay slot)
-    sw t3, global_rspq_scratch+160(t0)       ; at 0: reloaded ...
-    lw t2, global_rspq_scratch+172(t0)       ; ... and the decay level moves
+    sw t3, global_rspq_scratch+#NS_ENV_DIV(t0)       ; at 0: reloaded ...
+    lw t2, global_rspq_scratch+#NS_ENV_DECAY(t0)       ; ... and the decay level moves
     bgtz t2, nsa_q_decay
     addiu t2, t2, -1                         ; (delay slot) down by one
     andi t1, t1, 32
@@ -473,35 +547,35 @@ nsa_q_reg:
     j nsa_q_decay
     addiu t2, zero, 15                       ; (delay slot) looping: back to 15
 nsa_q_start:
-    sw zero, global_rspq_scratch+148(t0)
-    sw t3, global_rspq_scratch+160(t0)
+    sw zero, global_rspq_scratch+#NS_ENV_START(t0)
+    sw t3, global_rspq_scratch+#NS_ENV_DIV(t0)
     j nsa_q_decay
     addiu t2, zero, 15                       ; (delay slot)
 nsa_q_div:
     j nsa_q_adv
-    sw t2, global_rspq_scratch+160(t0)       ; (delay slot) the divider counts down
+    sw t2, global_rspq_scratch+#NS_ENV_DIV(t0)       ; (delay slot) the divider counts down
 nsa_q_decay:
-    sw t2, global_rspq_scratch+172(t0)
+    sw t2, global_rspq_scratch+#NS_ENV_DECAY(t0)
 nsa_q_adv:
     addiu a0, a0, 1
     sltiu t1, a0, 3
     bne t1, zero, nsa_q_next
     nop
-    lw t1, global_rspq_scratch+204(zero)     ; the linear counter: its reload flag
-    lbu t2, global_rspq_scratch+104(zero)    ; $4008
+    lw t1, global_rspq_scratch+#NS_LINEAR_RELOAD(zero)     ; the linear counter: its reload flag
+    lbu t2, global_rspq_scratch+#NS_REGS+8(zero)    ; $4008
     bne t1, zero, nsa_q_lr
     andi t1, t2, 127                         ; (delay slot) the reload value
-    lw t1, global_rspq_scratch+200(zero)
+    lw t1, global_rspq_scratch+#NS_LINEAR(zero)
     blez t1, nsa_q_lh
     nop
     addiu t1, t1, -1
 nsa_q_lr:
-    sw t1, global_rspq_scratch+200(zero)
+    sw t1, global_rspq_scratch+#NS_LINEAR(zero)
 nsa_q_lh:
     andi t2, t2, 128
     bne t2, zero, nsa_q_ret
     nop
-    sw zero, global_rspq_scratch+204(zero)   ; the reload flag clears unless $4008 bit 7
+    sw zero, global_rspq_scratch+#NS_LINEAR_RELOAD(zero)   ; the reload flag clears unless $4008 bit 7
 nsa_q_ret:
     jr ra
     nop
@@ -514,8 +588,8 @@ nsa_sweep:
     addu a3, zero, zero                      ; the pulse
 nsa_s_next:
     sll t1, a3, 2
-    lw t0, global_rspq_scratch+136(t1)       ; its period
-    lbu a1, global_rspq_scratch+97(t1)       ; its sweep register
+    lw t0, global_rspq_scratch+#NS_PERIOD(t1)       ; its period
+    lbu a1, global_rspq_scratch+#NS_REGS+1(t1)       ; its sweep register
     andi t2, a1, 7
     srlv t2, t0, t2                          ; the change
     andi a2, a1, 8
@@ -528,7 +602,7 @@ nsa_s_down:
     sltiu a2, a3, 1
     subu a0, a0, a2                          ; down (pulse 0: one more)
 nsa_s_target:
-    lw t2, global_rspq_scratch+184(t1)       ; the divider
+    lw t2, global_rspq_scratch+#NS_SWEEP_DIV(t1)       ; the divider
     bne t2, zero, nsa_s_upd
     andi a2, a1, 128                         ; (delay slot)
     beq a2, zero, nsa_s_upd                  ; not enabled
@@ -539,19 +613,19 @@ nsa_s_target:
     slti a2, t0, 8                           ; (delay slot)
     bne a2, zero, nsa_s_upd                  ; the period too low
     nop
-    sw a0, global_rspq_scratch+136(t1)       ; the period takes the target
+    sw a0, global_rspq_scratch+#NS_PERIOD(t1)       ; the period takes the target
 nsa_s_upd:
     beq t2, zero, nsa_s_rl
-    lw a2, global_rspq_scratch+192(t1)       ; (delay slot) the reload flag
+    lw a2, global_rspq_scratch+#NS_SWEEP_RELOAD(t1)       ; (delay slot) the reload flag
     bne a2, zero, nsa_s_rl
     addiu t2, t2, -1                         ; (delay slot)
     j nsa_s_adv
-    sw t2, global_rspq_scratch+184(t1)       ; (delay slot) the divider counts down
+    sw t2, global_rspq_scratch+#NS_SWEEP_DIV(t1)       ; (delay slot) the divider counts down
 nsa_s_rl:
     srl a1, a1, 4
     andi a1, a1, 7
-    sw a1, global_rspq_scratch+184(t1)       ; reloaded
-    sw zero, global_rspq_scratch+192(t1)
+    sw a1, global_rspq_scratch+#NS_SWEEP_DIV(t1)       ; reloaded
+    sw zero, global_rspq_scratch+#NS_SWEEP_RELOAD(t1)
 nsa_s_adv:
     addiu a3, a3, 1
     sltiu t0, a3, 2
@@ -575,24 +649,24 @@ EndProcedure
 ; fraction, a6 the replica's due cycle, a7 the next level byte.
 ProcedureNaked NesRspSynDmc()
   ASM
-    sw s0, global_rspq_scratch+2512(zero)
-    sw s1, global_rspq_scratch+2516(zero)
-    sw s2, global_rspq_scratch+2520(zero)
-    sw s3, global_rspq_scratch+2524(zero)
-    sw s4, global_rspq_scratch+2528(zero)
-    sw s5, global_rspq_scratch+2532(zero)
-    sw s6, global_rspq_scratch+2536(zero)
-    sw s7, global_rspq_scratch+2540(zero)
-    sw fp, global_rspq_scratch+2544(zero)
-    sw gp, global_rspq_scratch+2548(zero)
-    sw ra, global_rspq_scratch+2552(zero)
-    lw s2, global_rspq_scratch+68(zero)      ; the job's first sample's cycle
-    lw a5, global_rspq_scratch+72(zero)      ; the cadence's fraction
-    lw fp, global_rspq_scratch+76(zero)      ; samples done
-    lw gp, global_rspq_scratch+1000(zero)    ; the job's last sample + 1
-    addiu a7, zero, global_rspq_scratch+1728
-    sw zero, global_rspq_scratch+2556(zero)  ; no DMC-log entry in the scratch yet
-    addiu s0, zero, global_rspq_scratch+1056 ; record 1: the job's first event
+    sw s0, global_rspq_scratch+#NS_SAVE(zero)
+    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    sw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
+    lw s2, global_rspq_scratch+#NS_NEXT_CYCLE(zero)      ; the job's first sample's cycle
+    lw a5, global_rspq_scratch+#NS_FRAC(zero)      ; the cadence's fraction
+    lw fp, global_rspq_scratch+#NS_DONE(zero)      ; samples done
+    lw gp, global_rspq_scratch+#NS_JOB_END(zero)    ; the job's last sample + 1
+    addiu a7, zero, global_rspq_scratch+#NS_LEVELS
+    sw zero, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)  ; no DMC-log entry in the scratch yet
+    addiu s0, zero, global_rspq_scratch+#NS_RECORDS+32 ; record 1: the job's first event
     jal nsc_due
     nop
     addu a6, v0, zero
@@ -616,12 +690,12 @@ nsc_ev:
     andi t0, t1, 16
     beq t0, zero, nsc_ev_lvl
     nop
-    sw t2, global_rspq_scratch+92(zero)      ; $4010: the rate
+    sw t2, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010: the rate
 nsc_ev_lvl:
     andi t0, t1, 4
     beq t0, zero, nsc_ev_due
     nop
-    sw t2, global_rspq_scratch+52(zero)      ; $4011: the level
+    sw t2, global_rspq_scratch+#NS_DMC_LEVEL(zero)      ; $4011: the level
 nsc_ev_due:
     jal nsc_due                              ; the due cycle again
     nop
@@ -637,14 +711,14 @@ nsc_ev_done:
     addu a0, s2, zero                        ; (delay slot)
     addu a6, v0, zero
 nsc_level:
-    lw t0, global_rspq_scratch+52(zero)
+    lw t0, global_rspq_scratch+#NS_DMC_LEVEL(zero)
     sb t0, 0(a7)                             ; the DMC's level at this sample
     addiu a7, a7, 1
-    lw t0, global_rspq_scratch+232(zero)     ; the next sample's cycle (NesApuCount's cadence)
+    lw t0, global_rspq_scratch+#NS_FRAC_STEP(zero)     ; the next sample's cycle (NesApuCount's cadence)
     addu a5, a5, t0
-    lw t1, global_rspq_scratch+236(zero)
+    lw t1, global_rspq_scratch+#NS_FRAC_DEN(zero)
     slt t2, a5, t1
-    lw t3, global_rspq_scratch+240(zero)
+    lw t3, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
     bne t2, zero, nsc_cad
     addu s2, s2, t3                          ; (delay slot) the base interval ...
     subu a5, a5, t1
@@ -681,27 +755,27 @@ nsc_tail:
     andi t0, t1, 16
     beq t0, zero, nsc_tail_lvl
     nop
-    sw t2, global_rspq_scratch+92(zero)      ; $4010: the rate
+    sw t2, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010: the rate
 nsc_tail_lvl:
     andi t0, t1, 4
     beq t0, zero, nsc_tail_next
     nop
-    sw t2, global_rspq_scratch+52(zero)      ; $4011: the level
+    sw t2, global_rspq_scratch+#NS_DMC_LEVEL(zero)      ; $4011: the level
 nsc_tail_next:
     j nsc_tail
     addiu s0, s0, 32                         ; (delay slot) the next record
 nsc_end:
-    lw s0, global_rspq_scratch+2512(zero)
-    lw s1, global_rspq_scratch+2516(zero)
-    lw s2, global_rspq_scratch+2520(zero)
-    lw s3, global_rspq_scratch+2524(zero)
-    lw s4, global_rspq_scratch+2528(zero)
-    lw s5, global_rspq_scratch+2532(zero)
-    lw s6, global_rspq_scratch+2536(zero)
-    lw s7, global_rspq_scratch+2540(zero)
-    lw fp, global_rspq_scratch+2544(zero)
-    lw gp, global_rspq_scratch+2548(zero)
-    lw ra, global_rspq_scratch+2552(zero)
+    lw s0, global_rspq_scratch+#NS_SAVE(zero)
+    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    lw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
     j nsc_return
     nop
 
@@ -710,13 +784,13 @@ nsc_end:
     ; this job's log (the job sees the log to its head; a later byte is past its last sample). CLOBBERS t0-t3, k0, k1,
     ; v0, v1, at, a1 (nsc_dget). ====
 nsc_due:
-    lw t0, global_rspq_scratch+48(zero)      ; silent?
+    lw t0, global_rspq_scratch+#NS_DMC_SILENT(zero)      ; silent?
     bne t0, zero, nsc_due_s
     nop
     jr ra
-    lw v0, global_rspq_scratch+36(zero)      ; (delay slot) sounding: the next edge
+    lw v0, global_rspq_scratch+#NS_DMC_EDGE(zero)      ; (delay slot) sounding: the next edge
 nsc_due_s:
-    lw a1, global_rspq_scratch+80(zero)      ; the tail
+    lw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)      ; the tail
     lw t0, global_rspqarg+12(zero)           ; the head
     bne a1, t0, nsc_dget                     ; a byte waiting: its edge (a tail call, v0)
     nop
@@ -728,8 +802,8 @@ nsc_due_s:
     ; the entry is (cycle << 8) | byte, 64 bits), v1 the byte. A chunk of up to 32 entries comes into the scratch when
     ; the entry is not there (one DMA, waited). CLOBBERS t0-t3, k0, k1, v0, v1, at. ====
 nsc_dget:
-    lw t0, global_rspq_scratch+2508(zero)    ; the chunk's first entry
-    lw t1, global_rspq_scratch+2556(zero)    ; and its count
+    lw t0, global_rspq_scratch+#NS_DMC_CHUNK_FIRST(zero)    ; the chunk's first entry
+    lw t1, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)    ; and its count
     subu t2, a1, t0
     sltu t3, t2, t1
     bne t3, zero, nsc_dg_have
@@ -750,20 +824,20 @@ nsc_dg1:
     nop
     addu t1, t0, zero
 nsc_dg2:
-    sw a1, global_rspq_scratch+2508(zero)
-    sw t1, global_rspq_scratch+2556(zero)
+    sw a1, global_rspq_scratch+#NS_DMC_CHUNK_FIRST(zero)
+    sw t1, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)
     sll t2, t2, 3
-    lw k1, global_rspq_scratch+220(zero)     ; the DMC log
+    lw k1, global_rspq_scratch+#NS_DMC_LOG(zero)     ; the DMC log
     addu k1, k1, t2
-    addiu k0, zero, global_rspq_scratch+640
+    addiu k0, zero, global_rspq_scratch+#NS_DMC_CHUNK
     sll v0, t1, 3
     jal nbdi
     addiu v0, v0, -1                         ; (delay slot)
     addu ra, t3, zero
     addu t2, zero, zero
 nsc_dg_have:
-    lw t0, global_rspq_scratch+640(t2)       ; the entry's high word: cycle >> 24
-    lw t1, global_rspq_scratch+644(t2)       ; its low word: (cycle << 8) | byte
+    lw t0, global_rspq_scratch+#NS_DMC_CHUNK(t2)       ; the entry's high word: cycle >> 24
+    lw t1, global_rspq_scratch+#NS_DMC_CHUNK+4(t2)       ; its low word: (cycle << 8) | byte
     sll t0, t0, 24
     srl v0, t1, 8
     or v0, v0, t0
@@ -778,19 +852,19 @@ nsc_dg_have:
     ; Out: v0 = the due cycle (nsc_due, a tail call). Replica in a1 tail, a2 shift, a3 silent, a4 level, k1 bits, t8
     ; the next edge, t9 the period. CLOBBERS t0-t3, a1-a4, k0, k1, t8, t9, v0, v1, at. ====
 nsc_dmc:
-    lw t8, global_rspq_scratch+36(zero)      ; the next edge
+    lw t8, global_rspq_scratch+#NS_DMC_EDGE(zero)      ; the next edge
     subu t0, a0, t8
     bltz t0, nsc_due                         ; no edge up to a0: the due cycle only
     nop
-    sw ra, global_rspq_scratch+984(zero)
-    lw t9, global_rspq_scratch+92(zero)      ; $4010 as the DMC pass has applied it
+    sw ra, global_rspq_scratch+#NS_RA_DMC(zero)
+    lw t9, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010 as the DMC pass has applied it
     andi t9, t9, 15
     sll t9, t9, 1
-    lhu t9, global_rspq_scratch+352(t9)      ; its period (DmcTable)
-    lw a1, global_rspq_scratch+80(zero)
-    lw a2, global_rspq_scratch+44(zero)
-    lw a3, global_rspq_scratch+48(zero)
-    lw a4, global_rspq_scratch+52(zero)
+    lhu t9, global_rspq_scratch+#NS_DMCTAB(t9)      ; its period (DmcTable)
+    lw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)
+    lw a2, global_rspq_scratch+#NS_DMC_SHIFT(zero)
+    lw a3, global_rspq_scratch+#NS_DMC_SILENT(zero)
+    lw a4, global_rspq_scratch+#NS_DMC_LEVEL(zero)
     beq a3, zero, nsc_d_sound                ; sounding: edge by edge
     nop
     lw t0, global_rspqarg+12(zero)           ; silent: lim = a0, or the next byte's edge - 1 if that is earlier
@@ -805,7 +879,7 @@ nsc_dmc:
 nsc_d_lim0:
     addu v0, a0, zero                        ; lim = a0
 nsc_d_lim:
-    lw k1, global_rspq_scratch+40(zero)      ; the bit count
+    lw k1, global_rspq_scratch+#NS_DMC_BITS(zero)      ; the bit count
     subu t0, v0, t8                          ; lim - next
     bltz t0, nsc_d_skipped                   ; no edge up to lim
     nop
@@ -829,7 +903,7 @@ nsc_d_skipped:
     j nsc_d_edge
     nop
 nsc_d_sound:
-    lw k1, global_rspq_scratch+40(zero)
+    lw k1, global_rspq_scratch+#NS_DMC_BITS(zero)
 nsc_d_edge:
     bne a3, zero, nsc_d_shift                ; silent: the level holds
     andi t0, a2, 1                           ; (delay slot)
@@ -861,7 +935,7 @@ nsc_d_shift:
     nop
     addiu t0, zero, 25                       ; an older byte: the two clocks disagree - a loud stop
     j nsc_d_b8
-    sw t0, global_rspq_scratch+248(zero)     ; (delay slot)
+    sw t0, global_rspq_scratch+#NS_ERROR(zero)     ; (delay slot)
 nsc_d_load:
     addu a2, v1, zero                        ; the byte enters the shift register
     addu a3, zero, zero
@@ -874,13 +948,13 @@ nsc_d_step:
     bgez t0, nsc_d_edge
     nop
 nsc_d_store:
-    sw t8, global_rspq_scratch+36(zero)
-    sw k1, global_rspq_scratch+40(zero)
-    sw a2, global_rspq_scratch+44(zero)
-    sw a3, global_rspq_scratch+48(zero)
-    sw a4, global_rspq_scratch+52(zero)
-    sw a1, global_rspq_scratch+80(zero)
-    lw ra, global_rspq_scratch+984(zero)
+    sw t8, global_rspq_scratch+#NS_DMC_EDGE(zero)
+    sw k1, global_rspq_scratch+#NS_DMC_BITS(zero)
+    sw a2, global_rspq_scratch+#NS_DMC_SHIFT(zero)
+    sw a3, global_rspq_scratch+#NS_DMC_SILENT(zero)
+    sw a4, global_rspq_scratch+#NS_DMC_LEVEL(zero)
+    sw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)
+    lw ra, global_rspq_scratch+#NS_RA_DMC(zero)
     j nsc_due                                ; v0 = the due cycle (it returns to the caller)
     nop
 
@@ -924,32 +998,32 @@ EndProcedure
 ; ApuFracDen, ApuSampleBase).
 ProcedureNaked NesRspSynSamples()
   ASM
-    sw s0, global_rspq_scratch+2512(zero)
-    sw s1, global_rspq_scratch+2516(zero)
-    sw s2, global_rspq_scratch+2520(zero)
-    sw s3, global_rspq_scratch+2524(zero)
-    sw s4, global_rspq_scratch+2528(zero)
-    sw s5, global_rspq_scratch+2532(zero)
-    sw s6, global_rspq_scratch+2536(zero)
-    sw s7, global_rspq_scratch+2540(zero)
-    sw fp, global_rspq_scratch+2544(zero)
-    sw gp, global_rspq_scratch+2548(zero)
-    sw ra, global_rspq_scratch+2552(zero)
-    addiu k0, zero, global_rspq_scratch+256  ; pass B's tables: TndMix and the triangle-mean levels (728 bytes)
-    lw k1, global_rspq_scratch+228(zero)
+    sw s0, global_rspq_scratch+#NS_SAVE(zero)
+    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    sw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_TAB  ; pass B's tables: TndMix and the triangle-mean levels (728 bytes)
+    lw k1, global_rspq_scratch+#NS_TABLES(zero)
     addiu k1, k1, 128
     jal nbdi
     addiu v0, zero, 727                      ; (delay slot)
-    lw s0, global_rspq_scratch+68(zero)
-    lw s1, global_rspq_scratch+72(zero)
-    lw s2, global_rspq_scratch+64(zero)
-    lw s3, global_rspq_scratch+76(zero)
-    lw s5, global_rspq_scratch+1000(zero)    ; the job's last sample + 1 (pass A's)
-    addiu s6, zero, global_rspq_scratch+1728 ; the samples' DMC levels
-    lw a5, global_rspq_scratch+232(zero)
-    lw a6, global_rspq_scratch+236(zero)
-    lw a7, global_rspq_scratch+240(zero)
-    addiu s7, zero, global_rspq_scratch+1024 ; record 0 in force
+    lw s0, global_rspq_scratch+#NS_NEXT_CYCLE(zero)
+    lw s1, global_rspq_scratch+#NS_FRAC(zero)
+    lw s2, global_rspq_scratch+#NS_TICK(zero)
+    lw s3, global_rspq_scratch+#NS_DONE(zero)
+    lw s5, global_rspq_scratch+#NS_JOB_END(zero)    ; the job's last sample + 1 (pass A's)
+    addiu s6, zero, global_rspq_scratch+#NS_LEVELS ; the samples' DMC levels
+    lw a5, global_rspq_scratch+#NS_FRAC_STEP(zero)
+    lw a6, global_rspq_scratch+#NS_FRAC_DEN(zero)
+    lw a7, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
+    addiu s7, zero, global_rspq_scratch+#NS_RECORDS ; record 0 in force
     addiu fp, s7, 32
     lw s4, 4(fp)                             ; the next record's start
     andi t0, s3, 1
@@ -958,8 +1032,8 @@ ProcedureNaked NesRspSynSamples()
     addiu gp, s3, -1                         ; ... or from done - 1, its word back in its slot (an odd start)
     andi t1, gp, 63
     sll t1, t1, 2
-    lw t0, global_rspq_scratch+84(zero)
-    sw t0, global_rspq_scratch+2240(t1)
+    lw t0, global_rspq_scratch+#NS_LAST_WORD(zero)
+    sw t0, global_rspq_scratch+#NS_OUT(t1)
 nsb_loop:
     beq s3, s5, nsb_done                     ; the job's samples done
     subu t0, s0, s4                          ; (delay slot)
@@ -969,11 +1043,11 @@ nsb_loop:
     jal nsb_osc
     addu s2, s0, zero                        ; (delay slot) the tick point moves to this sample
     ; ---- the mix (the twin's syn_mix, per sample) ----
-    lw t0, global_rspq_scratch+16(zero)
+    lw t0, global_rspq_scratch+#NS_STEP(zero)
     lbu t1, 24(s7)
     srlv t1, t1, t0
     andi t1, t1, 1                           ; pulse 0's output bit: its duty byte at its step
-    lw t0, global_rspq_scratch+20(zero)
+    lw t0, global_rspq_scratch+#NS_STEP+4(zero)
     lbu t2, 25(s7)
     srlv t2, t2, t0
     andi t2, t2, 1
@@ -982,7 +1056,7 @@ nsb_loop:
     sll t1, t1, 1
     addu t1, t1, s7
     lhu v0, 16(t1)                           ; v0: the pulse pair's level (the record's four-way cache)
-    lw t0, global_rspq_scratch+32(zero)
+    lw t0, global_rspq_scratch+#NS_NOISE_REG(zero)
     andi t0, t0, 1
     addiu t0, t0, -1                         ; all ones when the noise register's bit 0 is 0
     lbu t1, 29(s7)
@@ -993,20 +1067,20 @@ nsb_loop:
     lbu t1, 26(s7)
     bne t1, zero, nsb_ultra                  ; the ultrasonic triangle: its mean
     sll t0, t0, 1                            ; (delay slot) a halfword's offset
-    lw t1, global_rspq_scratch+28(zero)      ; the triangle's DAC
+    lw t1, global_rspq_scratch+#NS_TRI_DAC(zero)      ; the triangle's DAC
     sll t2, t1, 1
     addu t1, t1, t2
     sll t1, t1, 1
     addu t0, t0, t1                          ; + 3 x DAC
-    lhu t1, global_rspq_scratch+256(t0)      ; TndMix
+    lhu t1, global_rspq_scratch+#NS_TAB(t0)      ; TndMix
     j nsb_mixed
     addu v0, v0, t1                          ; (delay slot)
 nsb_ultra:
-    lhu t1, global_rspq_scratch+664(t0)      ; the triangle-mean table
+    lhu t1, global_rspq_scratch+#NS_TRIMEAN(t0)      ; the triangle-mean table
     addu v0, v0, t1
 nsb_mixed:
     ; ---- the DC filter: out = (x - last x) + (last y x 65,210) / 65,536 rounded toward 0, clamped to 16 bits ----
-    lw t0, global_rspq_scratch+60(zero)      ; the last output y
+    lw t0, global_rspq_scratch+#NS_DC_OUT(zero)      ; the last output y
     sll t1, t0, 16
     sll t2, t0, 8
     subu t1, t1, t2
@@ -1022,10 +1096,10 @@ nsb_mixed:
     addu t1, t1, t2                          ; negative: toward 0 (the twin's mult / mflo / +65,535 / dsra)
 nsb_dcp:
     sra t1, t1, 16
-    lw t0, global_rspq_scratch+56(zero)      ; the last input
+    lw t0, global_rspq_scratch+#NS_DC_IN(zero)      ; the last input
     subu t0, v0, t0
     addu t0, t0, t1
-    sw v0, global_rspq_scratch+56(zero)
+    sw v0, global_rspq_scratch+#NS_DC_IN(zero)
     addiu t1, zero, 32767
     slt t2, t1, t0
     beq t2, zero, nsb_cmin
@@ -1038,14 +1112,14 @@ nsb_cmin:
     nop
     addu t0, t1, zero
 nsb_cout:
-    sw t0, global_rspq_scratch+60(zero)
+    sw t0, global_rspq_scratch+#NS_DC_OUT(zero)
     andi t1, t0, 0xFFFF
     sll t2, t1, 16
     or t1, t1, t2                            ; the AI's stereo word: the sample in both halves
     andi t2, s3, 63
     sll t2, t2, 2
-    sw t1, global_rspq_scratch+2240(t2)      ; into its half
-    sw s0, global_rspq_scratch+992(zero)     ; the last sample's cycle (the job's check against X)
+    sw t1, global_rspq_scratch+#NS_OUT(t2)      ; into its half
+    sw s0, global_rspq_scratch+#NS_LAST_CYCLE(zero)     ; the last sample's cycle (the job's check against X)
     andi t2, s3, 31
     addiu t3, zero, 31
     bne t2, t3, nsb_cad
@@ -1083,13 +1157,13 @@ nsb_ev_in:
     andi t1, t0, 1
     beq t1, zero, nsb_ev_f2
     nop
-    sw zero, global_rspq_scratch+16(zero)    ; $4003: pulse 0's step to 0
+    sw zero, global_rspq_scratch+#NS_STEP(zero)    ; $4003: pulse 0's step to 0
 nsb_ev_f2:
     andi t1, t0, 2
     beq t1, zero, nsb_loop
     nop
     j nsb_loop
-    sw zero, global_rspq_scratch+20(zero)    ; (delay slot) $4007: pulse 1's
+    sw zero, global_rspq_scratch+#NS_STEP+4(zero)    ; (delay slot) $4007: pulse 1's
 
     ; ---- the job's end ----
     ; FIRST THE RECORDS PASS A LEFT BEHIND THE JOB'S LAST SAMPLE (design note N.65; the DMC pass's nsc_tail says
@@ -1113,60 +1187,60 @@ nsb_d_sent:
     addiu t1, s3, -1                         ; sample done - 1's word, for the next job's odd start
     andi t1, t1, 63
     sll t1, t1, 2
-    lw t0, global_rspq_scratch+2240(t1)
-    sw t0, global_rspq_scratch+84(zero)
+    lw t0, global_rspq_scratch+#NS_OUT(t1)
+    sw t0, global_rspq_scratch+#NS_LAST_WORD(zero)
     lw t0, global_rspqarg(zero)
     bne s3, t0, nsb_d_state                  ; not the whole job (512 at most, or 20 events): no check
-    lw t0, global_rspq_scratch+992(zero)     ; (delay slot)
+    lw t0, global_rspq_scratch+#NS_LAST_CYCLE(zero)     ; (delay slot)
     lw t1, global_rspqarg+4(zero)
     beq t0, t1, nsb_d_state                  ; the job's last sample was at X, as the CPU counted it
-    lw t0, global_rspq_scratch+76(zero)      ; (delay slot)
+    lw t0, global_rspq_scratch+#NS_DONE(zero)      ; (delay slot)
     beq t0, s3, nsb_d_state                  ; (no sample in this job: nothing to check)
     addiu t0, zero, 27                       ; (delay slot)
-    sw t0, global_rspq_scratch+248(zero)     ; else a loud stop: the CPU's X and the RSP's cadence disagree
+    sw t0, global_rspq_scratch+#NS_ERROR(zero)     ; else a loud stop: the CPU's X and the RSP's cadence disagree
 nsb_d_state:
-    sw s0, global_rspq_scratch+68(zero)
-    sw s1, global_rspq_scratch+72(zero)
-    sw s2, global_rspq_scratch+64(zero)
-    sw s3, global_rspq_scratch+76(zero)
+    sw s0, global_rspq_scratch+#NS_NEXT_CYCLE(zero)
+    sw s1, global_rspq_scratch+#NS_FRAC(zero)
+    sw s2, global_rspq_scratch+#NS_TICK(zero)
+    sw s3, global_rspq_scratch+#NS_DONE(zero)
     mfc0 t0, $12                             ; the job's RSP time: DPC_CLOCK (24 bits) since its start
-    lw t1, global_rspq_scratch+2504(zero)
+    lw t1, global_rspq_scratch+#NS_CLOCK0(zero)
     subu t0, t0, t1
     lui t1, 0x00FF
     ori t1, t1, 0xFFFF
     and t0, t0, t1
-    lw t1, global_rspq_scratch+88(zero)
+    lw t1, global_rspq_scratch+#NS_CLOCKS(zero)
     addu t1, t1, t0
-    sw t1, global_rspq_scratch+88(zero)
-    lw t0, global_rspq_scratch+212(zero)
+    sw t1, global_rspq_scratch+#NS_CLOCKS(zero)
+    lw t0, global_rspq_scratch+#NS_JOBS(zero)
     addiu t0, t0, 1
-    sw t0, global_rspq_scratch+212(zero)     ; jobs done
+    sw t0, global_rspq_scratch+#NS_JOBS(zero)     ; jobs done
     addiu k0, zero, global_rspq_scratch      ; the state out, waited (with every output half before it)
     lw k1, global_rspqarg+16(zero)
     jal nbdo
     addiu v0, zero, 255                      ; (delay slot)
-    sw s3, global_rspq_scratch+2496(zero)    ; the status - done, jobs done - last
-    lw t0, global_rspq_scratch+212(zero)
-    sw t0, global_rspq_scratch+2500(zero)
-    lw t1, global_rspq_scratch+252(zero)     ; the MMC5's sound on (mapper modules 8p): pass C adds it to these words and
+    sw s3, global_rspq_scratch+#NS_STATUS_OUT(zero)    ; the status - done, jobs done - last
+    lw t0, global_rspq_scratch+#NS_JOBS(zero)
+    sw t0, global_rspq_scratch+#NS_STATUS_OUT+4(zero)
+    lw t1, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)     ; the MMC5's sound on (mapper modules 8p): pass C adds it to these words and
     bne t1, zero, nsb_d_regs                 ; sends this status itself, last - the CPU must not queue a block before
     nop
-    addiu k0, zero, global_rspq_scratch+2496
-    lw k1, global_rspq_scratch+244(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_STATUS_OUT
+    lw k1, global_rspq_scratch+#NS_STATUS_ADDR(zero)
     jal nbdo
     addiu v0, zero, 7                        ; (delay slot)
 nsb_d_regs:
-    lw s0, global_rspq_scratch+2512(zero)
-    lw s1, global_rspq_scratch+2516(zero)
-    lw s2, global_rspq_scratch+2520(zero)
-    lw s3, global_rspq_scratch+2524(zero)
-    lw s4, global_rspq_scratch+2528(zero)
-    lw s5, global_rspq_scratch+2532(zero)
-    lw s6, global_rspq_scratch+2536(zero)
-    lw s7, global_rspq_scratch+2540(zero)
-    lw fp, global_rspq_scratch+2544(zero)
-    lw gp, global_rspq_scratch+2548(zero)
-    lw ra, global_rspq_scratch+2552(zero)
+    lw s0, global_rspq_scratch+#NS_SAVE(zero)
+    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    lw fp, global_rspq_scratch+#NS_SAVE+32(zero)
+    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
     j nsb_return
     nop
 
@@ -1184,7 +1258,7 @@ nsb_flush:
     sll t0, t0, 1                            ; the words, rounded up to even
     andi k0, gp, 63
     sll k0, k0, 2
-    addiu k0, k0, global_rspq_scratch+2240   ; DMEM: the first sample's slot
+    addiu k0, k0, global_rspq_scratch+#NS_OUT   ; DMEM: the first sample's slot
     srl k1, gp, 9
     andi k1, k1, 7
     sll t1, k1, 11
@@ -1193,7 +1267,7 @@ nsb_flush:
     andi t1, gp, 511
     sll t1, t1, 2
     addu k1, k1, t1
-    lw t1, global_rspq_scratch+224(zero)     ; the AI ring
+    lw t1, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
     addu k1, k1, t1
     mtc0 k0, $0                              ; SP_MEM_ADDR
     mtc0 k1, $1                              ; SP_DRAM_ADDR
@@ -1234,10 +1308,10 @@ nsb_div_ret:
     ; with their quotient form, the triangle's step only while its gate is open, the noise register eight clocks at a
     ; time when it can) on the state, with the record in force's periods. CLOBBERS a0-a4, t0-t3, t8, t9, v0, v1, at. ====
 nsb_osc:
-    sw ra, global_rspq_scratch+988(zero)
+    sw ra, global_rspq_scratch+#NS_RA_OSC(zero)
     addu a4, zero, zero                      ; the pulse's word offset: 0, 4
 nsb_o_pulse:
-    lw a1, global_rspq_scratch+0(a4)         ; its timer
+    lw a1, global_rspq_scratch+#NS_TIMER(a4)         ; its timer
     subu a1, a1, a0
     bgtz a1, nsb_o_pdone                     ; no edge
     srl t0, a4, 1                            ; (delay slot)
@@ -1265,17 +1339,17 @@ nsb_o_pdiv:
     addiu a3, t2, 2
     subu a1, a2, t0
 nsb_o_pphase:
-    lw t0, global_rspq_scratch+16(a4)
+    lw t0, global_rspq_scratch+#NS_STEP(a4)
     addu t0, t0, a3
     andi t0, t0, 7
-    sw t0, global_rspq_scratch+16(a4)        ; its step
+    sw t0, global_rspq_scratch+#NS_STEP(a4)        ; its step
 nsb_o_pdone:
-    sw a1, global_rspq_scratch+0(a4)
+    sw a1, global_rspq_scratch+#NS_TIMER(a4)
     addiu a4, a4, 4
     sltiu t0, a4, 8
     bne t0, zero, nsb_o_pulse
     nop
-    lw a1, global_rspq_scratch+8(zero)       ; the triangle
+    lw a1, global_rspq_scratch+#NS_TIMER+8(zero)       ; the triangle
     subu a1, a1, a0
     bgtz a1, nsb_o_tdone
     nop
@@ -1299,23 +1373,23 @@ nsb_o_tphase:
     lbu t0, 27(s7)
     beq t0, zero, nsb_o_tdone                ; the gate shut: no step
     nop
-    lw t0, global_rspq_scratch+24(zero)
+    lw t0, global_rspq_scratch+#NS_STEP+8(zero)
     addu t0, t0, a3
     andi t0, t0, 31
-    sw t0, global_rspq_scratch+24(zero)
+    sw t0, global_rspq_scratch+#NS_STEP+8(zero)
     srl t1, t0, 4                            ; the 32-step phase folded into the 16-level triangle
     addiu t1, t1, -1
     xor t0, t0, t1
     andi t0, t0, 15
-    sw t0, global_rspq_scratch+28(zero)
+    sw t0, global_rspq_scratch+#NS_TRI_DAC(zero)
 nsb_o_tdone:
-    sw a1, global_rspq_scratch+8(zero)
-    lw a1, global_rspq_scratch+12(zero)      ; the noise
+    sw a1, global_rspq_scratch+#NS_TIMER+8(zero)
+    lw a1, global_rspq_scratch+#NS_TIMER+12(zero)      ; the noise
     subu a1, a1, a0
     bgtz a1, nsb_o_ndone
     nop
     lhu a2, 14(s7)                           ; its period
-    lw a3, global_rspq_scratch+32(zero)      ; its register
+    lw a3, global_rspq_scratch+#NS_NOISE_REG(zero)      ; its register
     lbu v0, 28(s7)                           ; its tap
     sll t8, a2, 3                            ; eight periods
     subu t9, t8, a2                          ; seven
@@ -1368,10 +1442,10 @@ nsb_o_nclock:
     blez a1, nsb_o_nclock
     or a3, a3, t1                            ; (delay slot)
 nsb_o_nsave:
-    sw a3, global_rspq_scratch+32(zero)
+    sw a3, global_rspq_scratch+#NS_NOISE_REG(zero)
 nsb_o_ndone:
-    sw a1, global_rspq_scratch+12(zero)
-    lw ra, global_rspq_scratch+988(zero)
+    sw a1, global_rspq_scratch+#NS_TIMER+12(zero)
+    lw ra, global_rspq_scratch+#NS_RA_OSC(zero)
     jr ra
     nop
 nsb_return:
@@ -1426,43 +1500,43 @@ EndProcedure
 #RSP_SEGMENT_NesRspSynM5 = 10           ; #NES_RSP_SEG_SYNM5
 Procedure NesRspSynM5()
   ASM
-    sw s0, global_rspq_scratch+2512(zero)
-    sw s1, global_rspq_scratch+2516(zero)
-    sw s2, global_rspq_scratch+2520(zero)
-    sw s3, global_rspq_scratch+2524(zero)
-    sw s4, global_rspq_scratch+2528(zero)
-    sw s5, global_rspq_scratch+2532(zero)
-    sw s6, global_rspq_scratch+2536(zero)
-    sw s7, global_rspq_scratch+2540(zero)
-    sw gp, global_rspq_scratch+2548(zero)
-    sw ra, global_rspq_scratch+2552(zero)
-    addiu k0, zero, global_rspq_scratch+256  ; this state in
-    lw k1, global_rspq_scratch+252(zero)
+    sw s0, global_rspq_scratch+#NS_SAVE(zero)
+    sw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    sw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    sw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    sw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    sw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    sw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    sw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    sw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    sw ra, global_rspq_scratch+#NS_SAVE+40(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_TAB  ; this state in
+    lw k1, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)
     jal nbdi
     addiu v0, zero, 159                      ; (delay slot)
-    addiu k0, zero, global_rspq_scratch+416  ; the log's head (the word before the ring's 8-byte header end)
-    lw k1, global_rspq_scratch+256+112(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_M5_ENTRY  ; the log's head (the word before the ring's 8-byte header end)
+    lw k1, global_rspq_scratch+#NS_M5+112(zero)
     addiu k1, k1, -8
     jal nbdi
     addiu v0, zero, 7                        ; (delay slot)
-    lw s7, global_rspq_scratch+416(zero)     ; the head
-    lw s6, global_rspq_scratch+256+108(zero) ; the tail
-    lw s0, global_rspq_scratch+256+96(zero)  ; the next sample's cycle
-    lw s1, global_rspq_scratch+256+100(zero) ; the cadence's fraction
-    lw s3, global_rspq_scratch+256+104(zero) ; samples done here
-    lw s5, global_rspq_scratch+76(zero)      ; the job's: pass B's done
-    lw s2, global_rspq_scratch+256+120(zero) ; the cycle integrated to
-    sw zero, global_rspq_scratch+960(zero)   ; the areas and the sample's cycles: 0 at a sample's boundary
-    sw zero, global_rspq_scratch+964(zero)
-    sw zero, global_rspq_scratch+968(zero)
-    sw zero, global_rspq_scratch+972(zero)
+    lw s7, global_rspq_scratch+#NS_M5_ENTRY(zero)     ; the head
+    lw s6, global_rspq_scratch+#NS_M5+108(zero) ; the tail
+    lw s0, global_rspq_scratch+#NS_M5+96(zero)  ; the next sample's cycle
+    lw s1, global_rspq_scratch+#NS_M5+100(zero) ; the cadence's fraction
+    lw s3, global_rspq_scratch+#NS_M5+104(zero) ; samples done here
+    lw s5, global_rspq_scratch+#NS_DONE(zero)      ; the job's: pass B's done
+    lw s2, global_rspq_scratch+#NS_M5+120(zero) ; the cycle integrated to
+    sw zero, global_rspq_scratch+#NS_M5_AREA(zero)   ; the areas and the sample's cycles: 0 at a sample's boundary
+    sw zero, global_rspq_scratch+#NS_M5_AREA+4(zero)
+    sw zero, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
+    sw zero, global_rspq_scratch+#NS_M5_CYCLES(zero)
     jal nsm_load                             ; the first entry, if any
     nop
 nsm_sample:
     beq s3, s5, nsm_end                      ; the job's samples done
     nop
 nsm_ev:
-    lw t0, global_rspq_scratch+256+84(zero)  ; K: the frame clock's next cycle
+    lw t0, global_rspq_scratch+#NS_M5+84(zero)  ; K: the frame clock's next cycle
     subu t1, t0, s0
     bgtz t1, nsm_noclk                       ; not before this sample (a clock at S counts: before the mix)
     nop
@@ -1497,11 +1571,11 @@ nsm_mix:
     addu s2, s0, zero                        ; (delay slot)
     jal nsm_out                              ; the sample's y, added to its AI word
     nop
-    lw t0, global_rspq_scratch+232(zero)     ; the next sample's cycle (pass A's cadence)
+    lw t0, global_rspq_scratch+#NS_FRAC_STEP(zero)     ; the next sample's cycle (pass A's cadence)
     addu s1, s1, t0
-    lw t1, global_rspq_scratch+236(zero)
+    lw t1, global_rspq_scratch+#NS_FRAC_DEN(zero)
     slt t2, s1, t1
-    lw t3, global_rspq_scratch+240(zero)
+    lw t3, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
     bne t2, zero, nsm_cad
     addu s0, s0, t3                          ; (delay slot) the base interval ...
     subu s1, s1, t1
@@ -1510,37 +1584,37 @@ nsm_cad:
     j nsm_sample
     addiu s3, s3, 1                          ; (delay slot)
 nsm_end:
-    sw s0, global_rspq_scratch+256+96(zero)
-    sw s1, global_rspq_scratch+256+100(zero)
-    sw s3, global_rspq_scratch+256+104(zero)
-    sw s6, global_rspq_scratch+256+108(zero)
-    sw s2, global_rspq_scratch+256+120(zero)
-    lw t0, global_rspq_scratch+256+116(zero)
+    sw s0, global_rspq_scratch+#NS_M5+96(zero)
+    sw s1, global_rspq_scratch+#NS_M5+100(zero)
+    sw s3, global_rspq_scratch+#NS_M5+104(zero)
+    sw s6, global_rspq_scratch+#NS_M5+108(zero)
+    sw s2, global_rspq_scratch+#NS_M5+120(zero)
+    lw t0, global_rspq_scratch+#NS_M5+116(zero)
     addiu t0, t0, 1
-    sw t0, global_rspq_scratch+256+116(zero) ; jobs
-    addiu k0, zero, global_rspq_scratch+256  ; this state out
-    lw k1, global_rspq_scratch+252(zero)
+    sw t0, global_rspq_scratch+#NS_M5+116(zero) ; jobs
+    addiu k0, zero, global_rspq_scratch+#NS_TAB  ; this state out
+    lw k1, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)
     jal nbdo
     addiu v0, zero, 159                      ; (delay slot)
-    addiu k0, zero, global_rspq_scratch+80   ; the main state's +80 / +84 (sample done - 1's word, as now written)
+    addiu k0, zero, global_rspq_scratch+#NS_DMC_TAIL   ; the main state's +80 / +84 (sample done - 1's word, as now written)
     lw k1, global_rspqarg+16(zero)
     addiu k1, k1, 80
     jal nbdo
     addiu v0, zero, 7                        ; (delay slot)
-    addiu k0, zero, global_rspq_scratch+2496 ; the status, pass B's, last (every word out before it: nbdo waits)
-    lw k1, global_rspq_scratch+244(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_STATUS_OUT ; the status, pass B's, last (every word out before it: nbdo waits)
+    lw k1, global_rspq_scratch+#NS_STATUS_ADDR(zero)
     jal nbdo
     addiu v0, zero, 7                        ; (delay slot)
-    lw s0, global_rspq_scratch+2512(zero)
-    lw s1, global_rspq_scratch+2516(zero)
-    lw s2, global_rspq_scratch+2520(zero)
-    lw s3, global_rspq_scratch+2524(zero)
-    lw s4, global_rspq_scratch+2528(zero)
-    lw s5, global_rspq_scratch+2532(zero)
-    lw s6, global_rspq_scratch+2536(zero)
-    lw s7, global_rspq_scratch+2540(zero)
-    lw gp, global_rspq_scratch+2548(zero)
-    lw ra, global_rspq_scratch+2552(zero)
+    lw s0, global_rspq_scratch+#NS_SAVE(zero)
+    lw s1, global_rspq_scratch+#NS_SAVE+4(zero)
+    lw s2, global_rspq_scratch+#NS_SAVE+8(zero)
+    lw s3, global_rspq_scratch+#NS_SAVE+12(zero)
+    lw s4, global_rspq_scratch+#NS_SAVE+16(zero)
+    lw s5, global_rspq_scratch+#NS_SAVE+20(zero)
+    lw s6, global_rspq_scratch+#NS_SAVE+24(zero)
+    lw s7, global_rspq_scratch+#NS_SAVE+28(zero)
+    lw gp, global_rspq_scratch+#NS_SAVE+36(zero)
+    lw ra, global_rspq_scratch+#NS_SAVE+40(zero)
     j nsm_return
     nop
 
@@ -1549,16 +1623,16 @@ nsm_end:
 nsm_load:
     beq s6, s7, nsm_ret
     addu gp, zero, zero                      ; (delay slot) none
-    sw ra, global_rspq_scratch+1016(zero)
+    sw ra, global_rspq_scratch+#NS_M5_RA_LOAD(zero)
     andi t0, s6, 127
     sll t0, t0, 3
-    lw k1, global_rspq_scratch+256+112(zero)
+    lw k1, global_rspq_scratch+#NS_M5+112(zero)
     addu k1, k1, t0
-    addiu k0, zero, global_rspq_scratch+416
+    addiu k0, zero, global_rspq_scratch+#NS_M5_ENTRY
     jal nbdi
     addiu v0, zero, 7                        ; (delay slot)
-    lw ra, global_rspq_scratch+1016(zero)
-    lw s4, global_rspq_scratch+416(zero)     ; its cycle
+    lw ra, global_rspq_scratch+#NS_M5_RA_LOAD(zero)
+    lw s4, global_rspq_scratch+#NS_M5_ENTRY(zero)     ; its cycle
     jr ra
     addiu gp, zero, 1                        ; (delay slot)
 
@@ -1567,8 +1641,8 @@ nsm_load:
     ; length (LengthTable(value >> 3)), the step 0 and the envelope started; $5010 the PCM mode (bit 0); $5011 the PCM
     ; value (write mode, not 0); $5015 the enables (a cleared bit clears its length). CLOBBERS t0-t3, k0, k1, v0, at ====
 nsm_apply:
-    lbu t0, global_rspq_scratch+416+6(zero)  ; the register (0-21)
-    lbu t1, global_rspq_scratch+416+7(zero)  ; the value
+    lbu t0, global_rspq_scratch+#NS_M5_ENTRY+6(zero)  ; the register (0-21)
+    lbu t1, global_rspq_scratch+#NS_M5_ENTRY+7(zero)  ; the value
     sltiu t3, t0, 8
     beq t3, zero, nsm_ap_hi
     srl t2, t0, 2                            ; (delay slot) the channel
@@ -1577,65 +1651,65 @@ nsm_apply:
     bne t3, zero, nsm_ap_1
     addiu t3, t3, -2                         ; (delay slot)
     j nsm_ap_done                            ; $5000 / $5004
-    sw t1, global_rspq_scratch+256+0(t2)     ; (delay slot)
+    sw t1, global_rspq_scratch+#NS_M5+0(t2)     ; (delay slot)
 nsm_ap_1:
     bltz t3, nsm_ap_done                     ; $5001 / $5005: nothing (no sweep)
     nop
-    lw k0, global_rspq_scratch+256+8(t2)     ; the period
+    lw k0, global_rspq_scratch+#NS_M5+8(t2)     ; the period
     bne t3, zero, nsm_ap_3
     nop
     andi k0, k0, 0x700                       ; $5002 / $5006: the low byte
     or k0, k0, t1
     j nsm_ap_done
-    sw k0, global_rspq_scratch+256+8(t2)     ; (delay slot)
+    sw k0, global_rspq_scratch+#NS_M5+8(t2)     ; (delay slot)
 nsm_ap_3:
     andi k0, k0, 255                         ; $5003 / $5007: the high bits ...
     andi k1, t1, 7
     sll k1, k1, 8
     or k0, k0, k1
-    sw k0, global_rspq_scratch+256+8(t2)
-    lw k0, global_rspq_scratch+256+76(zero)  ; ... the length when enabled ...
+    sw k0, global_rspq_scratch+#NS_M5+8(t2)
+    lw k0, global_rspq_scratch+#NS_M5+76(zero)  ; ... the length when enabled ...
     srl k1, t2, 2
     srlv k0, k0, k1
     andi k0, k0, 1
     beq k0, zero, nsm_ap_3b
     srl k1, t1, 3                            ; (delay slot)
-    lbu k1, global_rspq_scratch+256+128(k1)  ; LengthTable(value >> 3)
-    sw k1, global_rspq_scratch+256+16(t2)
+    lbu k1, global_rspq_scratch+#NS_M5+128(k1)  ; LengthTable(value >> 3)
+    sw k1, global_rspq_scratch+#NS_M5+16(t2)
 nsm_ap_3b:
-    sw zero, global_rspq_scratch+256+32(t2)  ; ... the step 0, the envelope started
+    sw zero, global_rspq_scratch+#NS_M5+32(t2)  ; ... the step 0, the envelope started
     addiu k0, zero, 1
     j nsm_ap_done
-    sw k0, global_rspq_scratch+256+40(t2)    ; (delay slot)
+    sw k0, global_rspq_scratch+#NS_M5+40(t2)    ; (delay slot)
 nsm_ap_hi:
     xori t3, t0, 16
     bne t3, zero, nsm_ap_11
     xori t3, t0, 17                          ; (delay slot)
     andi t1, t1, 1                           ; $5010: the mode (1 = READ mode: refused, the CPU counted it)
     j nsm_ap_done
-    sw t1, global_rspq_scratch+256+80(zero)  ; (delay slot)
+    sw t1, global_rspq_scratch+#NS_M5+80(zero)  ; (delay slot)
 nsm_ap_11:
     bne t3, zero, nsm_ap_15
     xori t3, t0, 21                          ; (delay slot)
-    lw t3, global_rspq_scratch+256+80(zero)  ; $5011: write mode and not 0
+    lw t3, global_rspq_scratch+#NS_M5+80(zero)  ; $5011: write mode and not 0
     bne t3, zero, nsm_ap_done
     nop
     beq t1, zero, nsm_ap_done
     nop
     j nsm_ap_done
-    sw t1, global_rspq_scratch+256+72(zero)  ; (delay slot)
+    sw t1, global_rspq_scratch+#NS_M5+72(zero)  ; (delay slot)
 nsm_ap_15:
     bne t3, zero, nsm_ap_done                ; $5008-$500F, $5012-$5014: nothing
     andi t1, t1, 3                           ; (delay slot)
-    sw t1, global_rspq_scratch+256+76(zero)  ; $5015: the enables
+    sw t1, global_rspq_scratch+#NS_M5+76(zero)  ; $5015: the enables
     andi t3, t1, 1
     bne t3, zero, nsm_ap_15b
     andi t3, t1, 2                           ; (delay slot)
-    sw zero, global_rspq_scratch+256+16(zero)
+    sw zero, global_rspq_scratch+#NS_M5+16(zero)
 nsm_ap_15b:
     bne t3, zero, nsm_ap_done
     nop
-    sw zero, global_rspq_scratch+256+20(zero)
+    sw zero, global_rspq_scratch+#NS_M5+20(zero)
 nsm_ap_done:
     j nsm_load                               ; the next entry (a tail call)
     addiu s6, s6, 1                          ; (delay slot) this one consumed
@@ -1646,70 +1720,70 @@ nsm_ap_done:
 nsm_clock:
     addu t0, zero, zero
 nsm_ck_c:
-    lw t1, global_rspq_scratch+256+0(t0)     ; r
-    lw t2, global_rspq_scratch+256+16(t0)    ; the length
+    lw t1, global_rspq_scratch+#NS_M5+0(t0)     ; r
+    lw t2, global_rspq_scratch+#NS_M5+16(t0)    ; the length
     beq t2, zero, nsm_ck_env
     andi t3, t1, 32                          ; (delay slot)
     bne t3, zero, nsm_ck_env
     addiu t2, t2, -1                         ; (delay slot)
-    sw t2, global_rspq_scratch+256+16(t0)
+    sw t2, global_rspq_scratch+#NS_M5+16(t0)
 nsm_ck_env:
-    lw t2, global_rspq_scratch+256+40(t0)    ; started?
+    lw t2, global_rspq_scratch+#NS_M5+40(t0)    ; started?
     beq t2, zero, nsm_ck_div
     andi t3, t1, 15                          ; (delay slot) the period
-    sw zero, global_rspq_scratch+256+40(t0)
+    sw zero, global_rspq_scratch+#NS_M5+40(t0)
     addiu t2, zero, 15
-    sw t2, global_rspq_scratch+256+56(t0)
+    sw t2, global_rspq_scratch+#NS_M5+56(t0)
     j nsm_ck_next
-    sw t3, global_rspq_scratch+256+48(t0)    ; (delay slot)
+    sw t3, global_rspq_scratch+#NS_M5+48(t0)    ; (delay slot)
 nsm_ck_div:
-    lw t2, global_rspq_scratch+256+48(t0)
+    lw t2, global_rspq_scratch+#NS_M5+48(t0)
     blez t2, nsm_ck_rl
     addiu t2, t2, -1                         ; (delay slot)
     j nsm_ck_next
-    sw t2, global_rspq_scratch+256+48(t0)    ; (delay slot)
+    sw t2, global_rspq_scratch+#NS_M5+48(t0)    ; (delay slot)
 nsm_ck_rl:
-    sw t3, global_rspq_scratch+256+48(t0)    ; the divider reloaded
-    lw t2, global_rspq_scratch+256+56(t0)
+    sw t3, global_rspq_scratch+#NS_M5+48(t0)    ; the divider reloaded
+    lw t2, global_rspq_scratch+#NS_M5+56(t0)
     blez t2, nsm_ck_loop
     addiu t2, t2, -1                         ; (delay slot)
     j nsm_ck_next
-    sw t2, global_rspq_scratch+256+56(t0)    ; (delay slot)
+    sw t2, global_rspq_scratch+#NS_M5+56(t0)    ; (delay slot)
 nsm_ck_loop:
     andi t3, t1, 32
     beq t3, zero, nsm_ck_next
     addiu t2, zero, 15                       ; (delay slot)
-    sw t2, global_rspq_scratch+256+56(t0)
+    sw t2, global_rspq_scratch+#NS_M5+56(t0)
 nsm_ck_next:
     addiu t0, t0, 4
     sltiu t1, t0, 8
     bne t1, zero, nsm_ck_c
     nop
-    lw t0, global_rspq_scratch+256+84(zero)
+    lw t0, global_rspq_scratch+#NS_M5+84(zero)
     addiu t0, t0, 7457
     jr ra
-    sw t0, global_rspq_scratch+256+84(zero)  ; (delay slot)
+    sw t0, global_rspq_scratch+#NS_M5+84(zero)  ; (delay slot)
 
     ; ==== nsm_adv: the model over a0 cycles (a span inside one sample; 0: nothing): both pulses (nsm_chan), the PCM's
     ; area, the sample's cycles. CLOBBERS t0-t3, t8, t9, a0-a3, v0, v1, k0, k1, at ====
 nsm_adv:
     blez a0, nsm_ret
     nop
-    sw ra, global_rspq_scratch+1020(zero)
-    lw t0, global_rspq_scratch+972(zero)
+    sw ra, global_rspq_scratch+#NS_M5_RA_ADV(zero)
+    lw t0, global_rspq_scratch+#NS_M5_CYCLES(zero)
     addu t0, t0, a0
-    sw t0, global_rspq_scratch+972(zero)     ; the sample's cycles
-    lw a2, global_rspq_scratch+256+72(zero)
+    sw t0, global_rspq_scratch+#NS_M5_CYCLES(zero)     ; the sample's cycles
+    lw a2, global_rspq_scratch+#NS_M5+72(zero)
     jal nsm_mul                              ; the PCM: value x d
     addu a3, a0, zero                        ; (delay slot)
-    lw t0, global_rspq_scratch+968(zero)
+    lw t0, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
     addu t0, t0, v0
-    sw t0, global_rspq_scratch+968(zero)
+    sw t0, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
     jal nsm_chan
     addu a1, zero, zero                      ; (delay slot) pulse 0
     jal nsm_chan
     addiu a1, zero, 4                        ; (delay slot) pulse 1
-    lw ra, global_rspq_scratch+1020(zero)
+    lw ra, global_rspq_scratch+#NS_M5_RA_ADV(zero)
 nsm_ret:
     jr ra
     nop
@@ -1717,19 +1791,19 @@ nsm_ret:
     ; ==== nsm_chan: pulse a1 / 4 over a0 cycles (the reference's M5AudioAdvance, one channel; header above). Keeps a0,
     ; a1. CLOBBERS t0-t3, t8, t9, a2, a3, v0, v1, k0, k1, at ====
 nsm_chan:
-    sw ra, global_rspq_scratch+1012(zero)
-    lw t0, global_rspq_scratch+256+8(a1)     ; P
+    sw ra, global_rspq_scratch+#NS_M5_RA_CHAN(zero)
+    lw t0, global_rspq_scratch+#NS_M5+8(a1)     ; P
     addiu t1, t0, 1
     sll t1, t1, 1                            ; the period: 2 (P + 1)
-    lw t3, global_rspq_scratch+256+0(a1)     ; r
+    lw t3, global_rspq_scratch+#NS_M5+0(a1)     ; r
     andi v1, t3, 16
     bne v1, zero, nsm_ch_cv
     andi v1, t3, 15                          ; (delay slot) constant volume ...
-    lw v1, global_rspq_scratch+256+56(a1)    ; ... or the envelope's decay
+    lw v1, global_rspq_scratch+#NS_M5+56(a1)    ; ... or the envelope's decay
 nsm_ch_cv:
     srl t8, t3, 6                            ; the duty, 0-3
     sll t8, t8, 3
-    lw t2, global_rspq_scratch+256+16(a1)    ; the length
+    lw t2, global_rspq_scratch+#NS_M5+16(a1)    ; the length
     beq t2, zero, nsm_ch_tm                  ; silent: the timer runs on
     sltiu t9, t0, 4                          ; (delay slot)
     bne t9, zero, nsm_ch_us                  ; ultrasonic: the mean
@@ -1739,8 +1813,8 @@ nsm_ch_cv:
     ori t9, t9, 0x0602
     srlv t9, t9, t8
     andi t9, t9, 255                         ; the duty's step mask
-    lw t3, global_rspq_scratch+256+24(a1)    ; the timer
-    lw t2, global_rspq_scratch+256+32(a1)    ; the step
+    lw t3, global_rspq_scratch+#NS_M5+24(a1)    ; the timer
+    lw t2, global_rspq_scratch+#NS_M5+32(a1)    ; the step
     addu t8, a0, zero                        ; cycles left
 nsm_ch_seg:
     addu k1, t8, zero                        ; chunk = min(left, timer)
@@ -1756,9 +1830,9 @@ nsm_ch_ck:
     addu a2, v1, zero                        ; a high step: the area + volume x chunk
     jal nsm_mul
     addu a3, k1, zero                        ; (delay slot)
-    lw k0, global_rspq_scratch+960(a1)
+    lw k0, global_rspq_scratch+#NS_M5_AREA(a1)
     addu k0, k0, v0
-    sw k0, global_rspq_scratch+960(a1)
+    sw k0, global_rspq_scratch+#NS_M5_AREA(a1)
 nsm_ch_lo:
     subu t3, t3, k1
     subu t8, t8, k1
@@ -1770,9 +1844,9 @@ nsm_ch_lo:
 nsm_ch_sn:
     bgtz t8, nsm_ch_seg
     nop
-    sw t3, global_rspq_scratch+256+24(a1)
-    sw t2, global_rspq_scratch+256+32(a1)
-    lw ra, global_rspq_scratch+1012(zero)
+    sw t3, global_rspq_scratch+#NS_M5+24(a1)
+    sw t2, global_rspq_scratch+#NS_M5+32(a1)
+    lw ra, global_rspq_scratch+#NS_M5_RA_CHAN(zero)
     jr ra
     nop
 nsm_ch_us:
@@ -1787,18 +1861,18 @@ nsm_ch_us:
     addu a2, v0, zero                        ; ... x d
     jal nsm_mul
     addu a3, a0, zero                        ; (delay slot)
-    lw k0, global_rspq_scratch+256+64(a1)    ; + the carry
+    lw k0, global_rspq_scratch+#NS_M5+64(a1)    ; + the carry
     addu v0, v0, k0
     andi k0, v0, 7
-    sw k0, global_rspq_scratch+256+64(a1)    ; the carry: ticks & 7
+    sw k0, global_rspq_scratch+#NS_M5+64(a1)    ; the carry: ticks & 7
     srl v0, v0, 3
-    lw k0, global_rspq_scratch+960(a1)
+    lw k0, global_rspq_scratch+#NS_M5_AREA(a1)
     addu k0, k0, v0
-    sw k0, global_rspq_scratch+960(a1)       ; the area + ticks >> 3
-    lw t0, global_rspq_scratch+256+8(a1)     ; (the period again: nsm_mul kept t1)
+    sw k0, global_rspq_scratch+#NS_M5_AREA(a1)       ; the area + ticks >> 3
+    lw t0, global_rspq_scratch+#NS_M5+8(a1)     ; (the period again: nsm_mul kept t1)
 nsm_ch_tm:
     ; ---- the timer of (a): down by d; at 0 or below, 1 + (-timer) / period steps: timer = period - (-timer) mod period ----
-    lw t3, global_rspq_scratch+256+24(a1)
+    lw t3, global_rspq_scratch+#NS_M5+24(a1)
     subu t3, t3, a0
     bgtz t3, nsm_ch_ts
     subu k0, zero, t3                        ; (delay slot) u = -timer
@@ -1812,13 +1886,13 @@ nsm_ch_tq:
     addiu k1, k1, 1                          ; (delay slot)
 nsm_ch_tr:
     subu t3, t1, k0                          ; the period less the remainder
-    lw t2, global_rspq_scratch+256+32(a1)
+    lw t2, global_rspq_scratch+#NS_M5+32(a1)
     subu t2, t2, k1
     andi t2, t2, 7
-    sw t2, global_rspq_scratch+256+32(a1)
+    sw t2, global_rspq_scratch+#NS_M5+32(a1)
 nsm_ch_ts:
-    sw t3, global_rspq_scratch+256+24(a1)
-    lw ra, global_rspq_scratch+1012(zero)
+    sw t3, global_rspq_scratch+#NS_M5+24(a1)
+    lw ra, global_rspq_scratch+#NS_M5_RA_CHAN(zero)
     jr ra
     nop
 
@@ -1838,24 +1912,24 @@ nsm_mu_n:
     ; ==== nsm_out: the sample's y (the reference's M5AudioMix, its DC blocker at the 20 kHz pole 65,210) into the y
     ; buffer; the areas and the sample's cycles cleared. CLOBBERS t0-t3, t8, t9, a2, a3, v0, at ====
 nsm_out:
-    sw ra, global_rspq_scratch+1012(zero)
-    lw t0, global_rspq_scratch+960(zero)
-    lw t1, global_rspq_scratch+964(zero)
+    sw ra, global_rspq_scratch+#NS_M5_RA_CHAN(zero)
+    lw t0, global_rspq_scratch+#NS_M5_AREA(zero)
+    lw t1, global_rspq_scratch+#NS_M5_AREA+4(zero)
     addiu a2, zero, 380
     jal nsm_mul
     addu a3, t0, t1                          ; (delay slot) (area0 + area1) x 380
-    lw t2, global_rspq_scratch+968(zero)
+    lw t2, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
     sll t2, t2, 6                            ; + pcmArea x 64
     addu a2, v0, t2                          ; N
-    lw a3, global_rspq_scratch+972(zero)     ; the sample's cycles
+    lw a3, global_rspq_scratch+#NS_M5_CYCLES(zero)     ; the sample's cycles
     jal nsm_div
     addu v0, zero, zero                      ; (delay slot)
     subu t0, zero, v0                        ; x = -(N / cycles) (0 when no cycle: nsm_div gives 0)
-    sw zero, global_rspq_scratch+960(zero)
-    sw zero, global_rspq_scratch+964(zero)
-    sw zero, global_rspq_scratch+968(zero)
-    sw zero, global_rspq_scratch+972(zero)
-    lw t1, global_rspq_scratch+256+92(zero)  ; lastY: trunc(lastY x 65,210 / 65,536) = sign x (u - ceil(u x 326 / 65,536))
+    sw zero, global_rspq_scratch+#NS_M5_AREA(zero)
+    sw zero, global_rspq_scratch+#NS_M5_AREA+4(zero)
+    sw zero, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
+    sw zero, global_rspq_scratch+#NS_M5_CYCLES(zero)
+    lw t1, global_rspq_scratch+#NS_M5+92(zero)  ; lastY: trunc(lastY x 65,210 / 65,536) = sign x (u - ceil(u x 326 / 65,536))
     sra t2, t1, 31                           ; the sign (0 / -1)
     xor t3, t1, t2
     subu t3, t3, t2                          ; u = |lastY|
@@ -1868,11 +1942,11 @@ nsm_out:
     subu t3, t3, t8                          ; u - it
     xor t3, t3, t2
     subu t3, t3, t2                          ; with lastY's sign
-    lw t1, global_rspq_scratch+256+88(zero)  ; lastX
+    lw t1, global_rspq_scratch+#NS_M5+88(zero)  ; lastX
     subu t1, t0, t1
     addu t1, t1, t3                          ; y = x - lastX + that
-    sw t0, global_rspq_scratch+256+88(zero)
-    sw t1, global_rspq_scratch+256+92(zero)
+    sw t0, global_rspq_scratch+#NS_M5+88(zero)
+    sw t1, global_rspq_scratch+#NS_M5+92(zero)
     ; ---- the sample's AI word: its 8-aligned pair in, y added to the sample (the word's first half) and clamped, both
     ; halves written, the pair out (the pair's other word goes back as it was) ----
     addu a3, t1, zero                        ; y
@@ -1884,15 +1958,15 @@ nsm_out:
     andi t1, s3, 510
     sll t1, t1, 2
     addu t2, t2, t1
-    lw k1, global_rspq_scratch+224(zero)     ; the AI ring
+    lw k1, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
     addu k1, k1, t2
-    sw k1, global_rspq_scratch+1004(zero)
-    addiu k0, zero, global_rspq_scratch+1280
+    sw k1, global_rspq_scratch+#NS_M5_PAIR_ADDR(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_M5_PAIR
     jal nbdi
     addiu v0, zero, 7                        ; (delay slot)
     andi t1, s3, 1
     sll t1, t1, 2
-    lh t2, global_rspq_scratch+1280(t1)      ; the sample
+    lh t2, global_rspq_scratch+#NS_M5_PAIR(t1)      ; the sample
     addu t2, t2, a3
     addiu t3, zero, 32767
     slt t0, t3, t2
@@ -1908,17 +1982,17 @@ nsm_o_w:
     andi t2, t2, 0xFFFF
     sll t3, t2, 16
     or t2, t2, t3                            ; the stereo word
-    sw t2, global_rspq_scratch+1280(t1)
+    sw t2, global_rspq_scratch+#NS_M5_PAIR(t1)
     addiu t3, s5, -1
     bne s3, t3, nsm_o_out
     nop
-    sw t2, global_rspq_scratch+84(zero)      ; the job's last sample: the state's +84 (pass B's odd start)
+    sw t2, global_rspq_scratch+#NS_LAST_WORD(zero)      ; the job's last sample: the state's +84 (pass B's odd start)
 nsm_o_out:
-    lw k1, global_rspq_scratch+1004(zero)
-    addiu k0, zero, global_rspq_scratch+1280
+    lw k1, global_rspq_scratch+#NS_M5_PAIR_ADDR(zero)
+    addiu k0, zero, global_rspq_scratch+#NS_M5_PAIR
     jal nbdo
     addiu v0, zero, 7                        ; (delay slot)
-    lw ra, global_rspq_scratch+1012(zero)
+    lw ra, global_rspq_scratch+#NS_M5_RA_CHAN(zero)
     jr ra
     nop
 
