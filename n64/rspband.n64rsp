@@ -160,8 +160,6 @@ Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l, nb_sat.l, nb_sx0.l, nb_sta.l, nb_sa.l, nb_slot.l
-Global nb_rapair.l, nb_rafl.l, nb_radesc.l   ; return addresses still kept in words: the resident nbloadk's, nbflush's
-                                        ; and nbdesc's (owed: the stack, as the steps keep theirs)
 Global Dim nb_bs.l[6]                   ; the band's s0-s5, written by NesRspBandA for the strip code (the header: REGISTERS)
 Global Dim nb_srows.l[32]               ; each sprite's drawn rows (bit r: line y + 1 + r), a halfword a sprite
 Global Dim nb_kbk.l[4]                  ; a split line's record banks (eight halfwords) while its segments' are in force (NesRspBandS)
@@ -2761,7 +2759,8 @@ nbflush:
     lw t3, global_nb_rects(zero)
     beq t3, zero, nbfl_pins
     sll t3, t3, 4                            ; (delay slot)
-    sw ra, global_nb_rafl(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls
     addiu t3, t3, global_rspq_scratch+#NB_Q   ; the queue's end
     addiu v1, zero, global_rspq_scratch+#NB_Q
 nbfl_r:
@@ -2789,7 +2788,8 @@ nbfl_n:
     sw a0, global_nb_pipe(zero)
     sw a0, global_nb_tmem(zero)
     sw zero, global_nb_rects(zero)
-    lw ra, global_nb_rafl(zero)
+    lw ra, 4(sp)
+    addiu sp, sp, 8                          ; the stack back (the empty queue's way below pushed nothing)
 nbfl_pins:
     jr ra
     sw zero, global_nb_pinm(zero)            ; (delay slot)
@@ -2831,7 +2831,8 @@ nbload:
     sll a0, a0, 5
     or a0, a0, t8                            ; the key: bank number << 10 | pair << 5
 nbloadk:
-    sw ra, global_nb_rapair(zero)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls
     lw t8, global_nb_pinm(zero)
     addiu t9, zero, -1
     bne t8, t9, nbld_f
@@ -2893,16 +2894,18 @@ nbld_free:
     sllv t9, t9, t3
     or t8, t8, t9
     sw t8, global_nb_pinm(zero)
-    lw ra, global_nb_rapair(zero)
+    lw ra, 4(sp)
+    addu v0, t3, zero                        ; the slot, the result
     jr ra
-    addu v0, t3, zero                        ; (delay slot) the slot, the result: the return reads ra alone
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nbdesc: tiles 0-3 to the palettes from a0 (0 the background's, 4 the sprites') (NesTwinDescriptors) ====
 nbdesc:
     lw t8, global_nb_descs(zero)
     beq t8, a0, nbret
-    nop
-    sw ra, global_nb_radesc(zero)
+    nop                                      ; (the branch tests the line before it)
+    addiu sp, sp, -8
+    sw ra, 4(sp)                             ; ra on the stack across the calls
     jal nbflush
     sw a0, global_nb_descs(zero)             ; (delay slot)
     addu t3, zero, zero
@@ -2927,10 +2930,10 @@ nbds_t:
     addiu t3, t3, 1
     sltiu v1, t3, 4
     bne v1, zero, nbds_t
-    nop
-    lw ra, global_nb_radesc(zero)
+    nop                                      ; (the branch tests the line before it)
+    lw ra, 4(sp)
     jr ra
-    nop
+    addiu sp, sp, 8                          ; (delay slot) the stack back
 
     ; ==== nbstep: a4 = the v of the next line from a4's (the twin's walk; the strips of segments 2 and 9). Leaf:
     ; CLOBBERS t8, t9 ====
