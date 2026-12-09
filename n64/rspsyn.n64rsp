@@ -87,7 +87,7 @@
 ;  rsp_dma_out_async after rsp_dma_wait. A COMPILED STATEMENT IN A NAKED BODY uses the allocator's pool: t2, t3, t8,
 ;  t9, v1 (which of them, the listing says) and the forms' at; THE ROUTINE KEEPS WHAT ITS CALLERS HOLD - every
 ;  register a statement takes that the routine's contract does not name as clobbered is saved before it and loaded
-;  after it (nsb_flush: t2, t8, v1, on the stack), as in rspband.n64rsp's header.
+;  after it (nsb_flush: the whole pool, on the stack), as in rspband.n64rsp's header.
 ;  CHECKED BY: the checking build --syn-check (every sample of every AI block against the twin's), the oracles' WAV byte
 ;  for byte (the shipped build's AI captures these words), design note N.53's proof.
 ; ======================================================================
@@ -1218,17 +1218,21 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
     ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
     ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
-    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into t8, v1, t2 (the listing), which
-    ; the contract does not name: they are kept on the stack around the form (THE ROUTINE KEEPS WHAT ITS CALLERS
-    ; HOLD, the file's header). CLOBBERS t0, t1, k0, k1, v0 and the forms' at. ====
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t2, v1, t3
+    ; in the listing; t8, v1, t2 before the sprite step P was compiled: the pool's choice moves with the code before
+    ; it), none of which the contract names: the whole pool - t2, t3, t8, t9, v1 - is kept on the stack around the
+    ; form, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header). CLOBBERS t0, t1,
+    ; k0, k1, v0 and the forms' at. ====
 nsb_flush:
   EndASM
   rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
   ASM
-    addiu sp, sp, -16
-    sw t2, 0(sp)                             ; the caller's t2, t8, v1 across the form's temporaries
-    sw t8, 4(sp)
-    sw v1, 8(sp)
+    addiu sp, sp, -24
+    sw t2, 0(sp)                             ; the caller's t2, t3, t8, t9, v1 (the pool) across the form's temporaries
+    sw t3, 4(sp)
+    sw t8, 8(sp)
+    sw t9, 12(sp)
+    sw v1, 16(sp)
     lw t1, global_rspq_scratch+#NS_HALF_FIRST(zero)   ; the half's first sample
     subu t0, a0, t1                          ; the samples - 1
     addiu t0, t0, 2
@@ -1256,11 +1260,13 @@ nsb_flush:
   EndASM
   rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; DMEM to RDRAM, not waited for
   ASM
-    lw t2, 0(sp)                             ; the caller's t2, t8, v1 back
-    lw t8, 4(sp)
-    lw v1, 8(sp)
+    lw t2, 0(sp)                             ; the caller's pool back
+    lw t3, 4(sp)
+    lw t8, 8(sp)
+    lw t9, 12(sp)
+    lw v1, 16(sp)
     jr ra
-    addiu sp, sp, 16                         ; (delay slot) the stack back
+    addiu sp, sp, 24                         ; (delay slot) the stack back
 
     ; ==== nsb_div: pass B's copy of nsc_div (each segment needs its own): t2 = t0 / t1, t0 = the remainder; 1-6
     ; iterations for the oscillators. CLOBBERS t3, k0, v1. ====
