@@ -174,8 +174,8 @@
 ; none; it never writes fp (the caller's frame base) and holds nothing in gp (the kernel's scratch); ra goes on the
 ; stack across its calls, and nsa_params keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7, t0-t3, t8, t9,
 ; k0, k1, v0, v1, at, gp. Its DMAs are the kernel's rspqk_dma_in (gp and at scratch). The clock statement at its start
-; takes t9 (the listing since the band's step E was compiled; v1 before), which the contract names: nothing to keep
-; (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD).
+; takes t3 (the listing since the band's step Q was compiled; t9 since step E, v1 before), which the contract names:
+; nothing to keep (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD).
 ProcedureNaked NesRspSynEvents()
   ASM
     addiu sp, sp, -8
@@ -1219,8 +1219,8 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
     ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
     ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
-    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t8, t9, t2
-    ; in the listing since step S was compiled: the pool's choice moves with the code before
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t3, t9, t2
+    ; in the listing since step Q was compiled: the pool's choice moves with the code before
     ; it), none of which the contract names: the whole pool - t2, t3, t8, t9, v1 - is kept on the stack around the
     ; form, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header). CLOBBERS t0, t1,
     ; k0, k1, v0 and the forms' at. ====

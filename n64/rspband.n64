@@ -527,12 +527,16 @@ ASM
 EndASM
 ; WHERE: the 64 KB between the cartridge arena's end and the library's crash display (#NES_CART_LOW_END,
 ; storage.n64; the library's map: "$80200000 - $803BFFFF free for your fixed buffers"): the frame command area
-; (4,096 doublewords + 16 bytes of status) at +0, the RSP's TLUT blocks (32 x 256, to +$A100) at +$8100, the program's
-; copy (its file + 128 bytes, at most 23,552 B) at +$A400 - moved from +$B000 (20,480 B) when the MMC5 sound's pass C
-; (mapper modules 8p) took the program's file to 20,968 B. The RAM below the stack has no room for them beside the twin.
+; (4,096 doublewords + 16 bytes of status) at +0, the RSP's TLUT blocks (32 x 256, to +$A100) at +$8100. The RAM below
+; the stack has no room for them beside the twin. THE PROGRAM'S COPY (its file + 128 bytes) at $80276400 .. $80281000
+; (44,032 B): the shipped build's place for it (show.n64, #NES_SHOW_PROG, N.62 - after the AI ring's end, below the
+; cartridge arena), unused here: this build is never the show (build.py: --rsp-check makes rdp_show false), so neither
+; the show nor its AI ring (#NES_RSP_SYN, rdp_show only) is in it. Moved from +$A400 in the 64 KB above (23,552 B, and
+; +$B000 before it, 20,480 B) when compiling step Q took the program's file to 23,960 B.
 #NES_RSP_AREA = #NES_CART_LOW_END
 #NES_RSP_TLUT_AT = $8100
-#NES_RSP_PROG_AT = $A400
+#NES_RSP_PROG = $FFFFFFFF80276400       ; the program's copy (show.n64's #NES_SHOW_PROG) ...
+#NES_RSP_PROG_END = $FFFFFFFF80281000   ; ... to the cartridge arena (show.n64's #NES_SHOW_PROG_END)
 Global NesRspProg.i, NesRspTlut.i, NesRspFirst.s          ; (NesRspOut: twin.n64)
 Global Dim NesRspNtSpace.a(8192+8192+4096+16)        ; the RSP's name-table image and the log's ring (N.66)
 Global Dim NesRspStat.i(8)                          ; frames, words, TLUT blocks compared, differences, RSP clocks, bands
@@ -544,13 +548,13 @@ Procedure NesRspInit()
     LpmDebugPrint("NES RSP CHECK REFUSED: an input not 8-byte aligned for the RSP's DMA") : NesRspHalt = 1 : ProcedureReturn
   EndIf
   need = LpmCartFileLen(1) + 128
-  space = #NES_RSP_AREA + #NES_RSP_PROG_AT
-  If need > $10000 - #NES_RSP_PROG_AT
+  space = #NES_RSP_PROG
+  If need > #NES_RSP_PROG_END - #NES_RSP_PROG
     LpmDebugPrint("NES RSP CHECK REFUSED: the program's file is " + Str(need - 128) + " bytes") : NesRspHalt = 1 : ProcedureReturn
   EndIf
   NesRspOut = (#NES_RSP_AREA & $1FFFFFFF) | $A0000000
   NesRspTlut = ((#NES_RSP_AREA + #NES_RSP_TLUT_AT) & $1FFFFFFF) | $A0000000
-  LpmCacheWritebackInvalidateData(#NES_RSP_AREA, #NES_RSP_PROG_AT)   ; no stale line of it may land later
+  LpmCacheWritebackInvalidateData(#NES_RSP_AREA, #NES_RSP_TLUT_AT + 32 * 256)   ; no stale line of it may land later
   LpmCacheWritebackData(@Rgb64(0), 1024)
   NesRspProg = LpmRspqProgram(LpmCartFile(1), space)
   If NesRspProg = 0

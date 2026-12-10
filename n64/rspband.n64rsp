@@ -67,9 +67,10 @@
 ;  pair table) and NesRspBandT (segment 11: modes, backdrop, TLUT, sprite selection, the behind sprites' bitmap at
 ;  976 / 980) - one step written as two since it is compiled - NesRspBandB (segment 2: the three layers,
 ;  the band's end), and since design note N.60 NesRspBandS (segment 6: a split line's segments - the record's +41 the
-;  count, +44 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule) and NesRspBandE
-;  (segment 6: the end after segment 7). A plain band runs A, T, B; a band a behind sprite meets A, T, B, Q, E; a
-;  split line's record A, T, B, S, Q, E. What they call is resident in NesRspCommon. Scratch 960-1023 is the chain's and the
+;  count, +44 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule; a line drawn
+;  alone stops it for NesRspBandQC, segment 13, which names its walk NesRspQRun again - one step written as two since
+;  it is compiled) and NesRspBandE (segment 6: the end after segment 7). A plain band runs A, T, B; a band a behind
+;  sprite meets A, T, B, Q, E (Q, QC, Q ... for each line drawn alone); a split line's record A, T, B, S, Q, E. What they call is resident in NesRspCommon. Scratch 960-1023 is the chain's and the
 ;  new steps' (each says what it uses). SINCE 8o: NesRspBandX (segment 9) draws an ExGraphics band's background (the
 ;  MMC5's ExRAM mode 1, record +43 bit 0) in B's place, and NesRspBandXS (segment 12: the sprites' set again, the next
 ;  step - one step written as two since it is compiled) ends it: A, T, P, X, XS, P, E (A, T, P, X, XS, Q, E behind a
@@ -79,11 +80,9 @@
 ;  registers themselves (sreg_set in A: no compiled procedure keeps a local in them; between two steps only
 ;  RspqCommand's loop and RspqSegment run, and neither they, the kernel nor RspqRdpHand touch them). THE BAND'S VALUES
 ;  are the DMEM words nb_bs (0 first line, 1 end line, 2 PPUCTRL, 3 PPUMASK, 4 fine X, 5 t), written by step A (its
-;  header says why not s0-s5); the steps still written in assembly load them into s0 first line, s1 end line, s2
-;  PPUCTRL, s3 PPUMASK, s4 fine X, s5 t at their entry (Q), the sprite loop of Q s0, s1, s4, s5 for a sprite's values,
-;  and each loads the band's back from nb_bs when it is done (and nb_bs+20, t, is read where the walk needs it). The
-;  compiled steps keep their locals in s1-s5, saved at their entry and loaded at their end, and name no other s
-;  register (their headers: KEEPS). sp comes back as it was; ra goes on the stack across calls. VECTOR
+;  header says why not s0-s5); every step is compiled and reads them from nb_bs where it needs them. The compiled
+;  steps keep their locals in s1-s5, saved at their entry and loaded at their end, and name no other s register (their
+;  headers: KEEPS). sp comes back as it was; ra goes on the stack across calls. VECTOR
 ;  REGISTERS: VCO is kept 0 (no carry-setting operation is used); $v16 = the 8 bank numbers (a halfword a lane, lqv of
 ;  the record's +48), loaded in A, again in B, and in P (vco_clear and vreg_set: the language's forms). A COMPILED STATEMENT IN A NAKED BODY (a DMA form, rsp_cop0, an assignment between EndASM and ASM) uses
 ;  the allocator's pool: t2, t3, t8, t9, v1 - which of them a statement takes is read in the listing - and the forms'
@@ -155,15 +154,11 @@ XIncludeFile "rspband_ids.pmi"
 #NB_SEG_PARAMS = 944                    ; a split entry's parameters (its +80): +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
                                         ;   +4 PPUMASK, +6 v
 #NB_SEG_BANKS = 952                     ;   its eight bank halfwords (its +88), to 967
-#NB_Q_TILE = 964                        ; a blocker's tile; a sprite's xe kept (segment 7)
-#NB_S_LEFT = 968                        ; a split line's segments left (segment 6); the clip flag of the run drawn (7)
+#NB_S_LEFT = 968                        ; a split line's segments left (segment 6)
 #NB_S_NEXT = 972                        ; a split line's next entry (segment 6)
 #NB_BEHIND = 976                        ; the behind sprites that meet the band: bit i sprite i, +0 sprites 0-31, +4 32-63
-#NB_BLOCKERS = 984                      ; a front sprite's blockers, the same shape (segment 7)
-#NB_PIXELS = 992                        ; the pixels the blockers leave (segment 7)
-#NB_Q_AT = 996                          ; a blocker's attributes; a sprite's xs kept (segment 7)
-#NB_Q_ROW = 1000                        ; a blocker's pair row, 8 bytes (segment 7)
-#NB_Q_C1 = 1004                         ; the run's end column kept across nbq_rect (segment 7)
+#NB_BLOCKERS = 984                      ; a front sprite's blockers, the same shape (segments 7 and 13)
+#NB_Q_ROW = 1000                        ; a blocker's pair row, 8 bytes (segment 13)
 #NB_NEXT_SEG = 1012                     ; THE CHAIN: the next step's segment (0: the job ends)
 #NB_NEXT_PROC = 1016                    ;   the next step's procedure, its IMEM address
 #NB_Q = 1024                            ; the rectangle queue, 64 x 16 | at the band's start the colour row (128) | the
@@ -248,7 +243,7 @@ AsmEntry nbflush() Clobbers a0, a1, t3, v1, t8, t9, k0, k1, v0, at, gp, s6, s7
 ; live in s1-s5, A's three, T's five), a load and a store through fp at each use, where a step reads the band's values
 ; a few times (P: PPUCTRL once a run, PPUMASK once a sprite), one lw each from nb_bs. s0 is no compiled code's and
 ; nothing reads it; s6 / s7 are the resident nbw / nbsend's, which every step calls through, so they are sreg
-; registers. The steps still written in assembly (Q) load s0-s5 from nb_bs at their entry.
+; registers.
 ; KEEPS sp and fp (its frame). USES what the calls' contracts name and the allocator's pool; its DMAs are the
 ; language's: the waited rsp_dma_in, and the name-table log's blocks back by rsp_dma_out_async, each followed by a
 ; waited DMA before its DMEM is written again (the engine runs its transfers in order, and a waited transfer starts
@@ -955,8 +950,7 @@ EndProcedure
 ; s6 / s7, $v21 = 0 (step A). OUT: the segments' rectangles into the frame's words, the record's banks back in force at
 ; #NB_REC_BANKS with their tables, nb_kbk, VCO 0, $v16, the next step at #NB_NEXT_SEG / #NB_NEXT_PROC (always Q).
 ; KEEPS sp and fp (its frame). USES what the calls' contracts name (nbdesc, nbpair, nbroom, nbflush, nbtab) and the
-; allocator's pool; its DMAs are the language's waited rsp_dma_in. Q, still assembly, is entered with the band's
-; s0-s5 loaded from nb_bs at its own entry.
+; allocator's pool; its DMAs are the language's waited rsp_dma_in.
 #RSP_SEGMENT_NesRspSBanks = 6
 
 ; NesRspSBanks: the eight bank halfwords at b in force at #NB_REC_BANKS when they are not already: their empty-row
@@ -1148,526 +1142,259 @@ nbh_out:
 EndProcedure
 
 ; NesRspBandQ (code segment 7, design note N.60) - THE FRONT SPRITES UNDER THE PRIORITY RULE, then the band's end. Run
-; for a band a behind sprite meets (segment 1's bitmap at scratch 976 / 980) and for every split line's record. A
-; front sprite i is drawn only where no behind sprite k < i selected on the same line is opaque: its BLOCKERS are the
-; behind sprites k < i that meet the band with |x_k - x_i| < 8 (scratch 984 / 988); a line of i on which a blocker
-; is selected is drawn alone - the blockers' opaque pixels there (their pair rows, nbq_am) taken out of [xs, xe), each
-; run of what is left one rectangle - and ends the run of i's other lines. With no blocker a sprite is drawn exactly as
-; segment 2's nbspr draws it (the same code). The twin's NesTwinBand, phase 2.
-; SCRATCH used here: #NB_Q_TILE a blocker's tile, #NB_BLOCKERS the blockers, #NB_PIXELS the pixels left, #NB_Q_AT a
-; blocker's attributes, #NB_Q_ROW its pair row (8 bytes), #NB_S_LEFT the clip flag of the run being drawn.
-; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s0-s7 (the header: REGISTERS), the
-; record and the OAM snapshot in the scratch, nb_srows, nb_h, the behind-sprite bitmap at #NB_BEHIND, the banks in force
-; at #NB_REC_BANKS, nb_pair. OUT: the front sprites' rectangles into the frame's words, the next step (always E) at
-; #NB_NEXT_SEG / #NB_NEXT_PROC. KEEPS s2, s3, s6, s7 and sp as the band's; s0, s1, s4, s5 are the sprite loop's own
-; (ta, a then the slot, the attributes, x0) and are loaded back from nb_bs at its end, as the strip code does with its
-; own. ra goes on the stack across the one call, and in nbqspr, nbq_rect and nbq_am the same way. USES a0-a7, t0-t3,
-; t8, t9, k0, k1, v0, v1, gp ($v8-$v10, $v16: nbflush, nbpair). Its one DMA (a blocker's pair row) is the kernel's
-; rspqk_dma_in (gp and at scratch: nothing here is held in them). In nbqspr a0, a1, t3, t8, t9, v0, v1 are scratch; a2
-; the sprite x 4, a3 r, a4 r1, a5 its rows, a6 c, a7 h, t0 y, t1 xs, t2 xe; the pieces loop keeps xs, xe and c1 in the
-; scratch words #NB_Q_AT, #NB_Q_TILE, #NB_Q_C1 across nbq_rect (no register is free there).
-ProcedureNaked NesRspBandQ()
-  ASM
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the call below
-    lw s0, global_nb_bs+0(zero)              ; the band's s0-s5 from nb_bs: the step before it (S, B) may be compiled
-    lw s1, global_nb_bs+4(zero)              ; and does not leave them in the registers (step A's header: WHY nb_bs)
-    lw s2, global_nb_bs+8(zero)
-    lw s3, global_nb_bs+12(zero)
-    lw s4, global_nb_bs+16(zero)
-    lw s5, global_nb_bs+20(zero)
-    addiu t0, zero, global_rspq_scratch+#NB_REC_BANKS   ; $v16 the banks again (VCO is 0 still: segments 2 / 3 ran before)
-    lqv $v16[0], 0(t0)
-    andi t0, s3, 16
-    beq t0, zero, nbq_end
-    nop                                      ; (the branch tests the line before it)
-    jal nbqspr
-    nop                                      ; (the call is alone in its block)
-nbq_end:
-    addiu t0, zero, #NES_RSP_SEG_S           ; next: the band's end (NesRspBandE, in S's segment)
-    sw t0, global_rspq_scratch+#NB_NEXT_SEG(zero)
-    addiu t0, zero, nesrspbande
-    sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; for a band a behind sprite meets (step T's bitmap at #NB_BEHIND) and for every split line's record. A front sprite i
+; is drawn only where no behind sprite k < i selected on the same line is opaque: its BLOCKERS are the behind sprites
+; k < i that meet the band with |x_k - x_i| < 8, made once a sprite into the two words at #NB_BLOCKERS (none: the
+; sprite is drawn exactly as step P draws it, and the line test returns at once); a line of i on which a blocker is
+; selected is drawn alone - the blockers' opaque pixels there (their pair rows) taken out of [xs, xe), each run of
+; what is left one rectangle - and ends the run of i's other lines. The twin's NesTwinBand, phase 2.
+; TWO STEPS, since compiled the routine does not fit one segment: NesRspBandQ and NesRspQRun (segment 7) walk the
+; sprites, highest index first, and draw every run no blocker meets; a line drawn alone whose tile rows are not empty
+; stops the walk and names NesRspBandQC (segment 13: the pixels the blockers leave on it, each blocker's pair row by
+; DMA, and their rectangles), which names NesRspQRun again for the rest of the walk. The walk ends in nbflush and
+; names E.
+; THE STOP AND THE RESUME - THE INVARIANT: when QRun names QC, #NB_QI holds the sprite i and #NB_QR the line's row r;
+; #NB_QY, #NB_QX0, #NB_QXS, #NB_QXE, #NB_QAT hold sprite i's values and #NB_QTA, #NB_QA the line's tile (ta and its
+; pattern address); #NB_BLOCKERS holds sprite i's blockers. Nothing else crosses the stop: no register, no frame (each
+; step has its own), and nothing queued names a slot by position only (the queue holds whole rectangles and the pins
+; are nb_pinm's). QC draws row r alone and leaves #NB_QR = r + 1; QRun goes on with sprite #NB_QI from row #NB_QR,
+; and makes a sprite's blockers only when it starts it at row 0 (a resumed sprite's are still at #NB_BLOCKERS: QC
+; does not write them). So the words come out in the order of one walk, the routine's when it was one piece of
+; assembly.
+; SCRATCH (the strips' rows at 864-943 are free once the background is drawn): #NB_QI .. #NB_QA the walk's place and
+; values, #NB_BLOCKERS the blockers, #NB_Q_ROW a blocker's pair row (8 bytes, QC).
+; CONTRACT. IN: the record and the OAM snapshot in the scratch, nb_srows, nb_h, nb_bs (2 PPUCTRL, 3 PPUMASK), the
+; behind-sprite bitmap at #NB_BEHIND, the banks in force at #NB_REC_BANKS, nb_pair, s6 / s7. OUT: the front sprites'
+; rectangles into the frame's words (through nbflush), VCO 0, $v16 the banks in force, the next step (QC, QRun again,
+; then E) at #NB_NEXT_SEG / #NB_NEXT_PROC. KEEPS sp and fp (its frame). USES what the calls' contracts name (nbdesc,
+; nbpair, nbroom, nbflush) and the allocator's pool; QC's DMA is the language's waited rsp_dma_in.
+#RSP_SEGMENT_NesRspQBlk = 7
+#RSP_SEGMENT_NesRspQRect = 7
+#RSP_SEGMENT_NesRspQRun = 7
+#RSP_SEGMENT_NesRspQRect2 = 13
+#RSP_SEGMENT_NesRspBandQC = 13
+#NB_QI = 864                            ; the walk's sprite (63 down to 0; -1 done)
+#NB_QR = 868                            ;   its row
+#NB_QR1 = 872                           ;   the run's end row (QRect: rows QR .. QR1 - 1)
+#NB_QY = 876                            ;   the sprite's y
+#NB_QX0 = 880                           ;   its x
+#NB_QXS = 884                           ;   its first column drawn (x, or 8 with the left 8 pixels hidden)
+#NB_QXE = 888                           ;   its column end (x + 8, at most 256)
+#NB_QAT = 892                           ;   its attributes
+#NB_QTA = 896                           ;   the run's tile (ta: the tile, or 8 x 16's half)
+#NB_QA = 900                            ;   its pattern address a (bank slot x 1024 + ta x 16)
+#NB_QSLOT = 904                         ;   its pair's TMEM slot
 
-    ; ==== nbqspr: phase 2, highest index first (nbspr with the rule) ====
-nbqspr:
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the calls
-    lw a7, global_nb_h(zero)
-    addiu a2, zero, 252
-nbqs_i:
-    srl v1, a2, 1
-    lhu a5, global_nb_srows(v1)
-    beq a5, zero, nbqs_next
-    nop
-    lbu t3, global_rspq_scratch+#NB_OAM+2(a2)
-    andi v1, t3, 32
-    bne v1, zero, nbqs_next                  ; behind: phase 0's
-    nop
-    addu s4, t3, zero                       ; the attributes kept in s4
-    lbu t0, global_rspq_scratch+#NB_OAM(a2)       ; y
-    lbu t1, global_rspq_scratch+#NB_OAM+3(a2)       ; x0
-    addiu t2, t1, 8
-    slti v1, t2, 257
-    bne v1, zero, nbqs_xe
-    addu s5, t1, zero                        ; (delay slot)
-    addiu t2, zero, 256
-nbqs_xe:
-    andi v1, s3, 4
-    bne v1, zero, nbqs_xs
-    slti v1, t1, 8                           ; (delay slot)
-    beq v1, zero, nbqs_xs
-    nop
-    addiu t1, zero, 8
-nbqs_xs:
-    slt v1, t1, t2
-    beq v1, zero, nbqs_next
-    nop
-    ; the blockers: behind sprites k < i meeting the band, |x_k - x_i| < 8
-    sw zero, global_rspq_scratch+#NB_BLOCKERS(zero)
-    sw zero, global_rspq_scratch+#NB_BLOCKERS+4(zero)
-    addu t3, zero, zero                      ; k
-nbqb_l:
-    srl v1, a2, 2
-    slt a0, t3, v1                           ; k < i (a0: scratch here, as in the whole sprite loop)
-    beq a0, zero, nbqb_done
-    srl a0, t3, 5                            ; (delay slot) the bitmaps' word of k
-    sll a0, a0, 2
-    lw t8, global_rspq_scratch+#NB_BEHIND(a0)
-    andi t9, t3, 31
-    srlv t8, t8, t9
-    andi t8, t8, 1
-    beq t8, zero, nbqb_n
-    sll t8, t3, 2                            ; (delay slot)
-    lbu t8, global_rspq_scratch+#NB_OAM+3(t8)       ; x_k
-    addu v1, s5, zero                       ; x0 from s5
-    subu t8, t8, v1
-    addiu t8, t8, 7
-    sltiu t8, t8, 15
-    beq t8, zero, nbqb_n
-    addiu v1, zero, 1                        ; (delay slot)
-    sllv v1, v1, t9
-    lw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
-    or t8, t8, v1
-    sw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
-nbqb_n:
-    j nbqb_l
-    addiu t3, t3, 1                          ; (delay slot)
-nbqb_done:
-    addu a3, zero, zero                      ; r
-nbqs_r:
-    sltu v1, a3, a7
-    beq v1, zero, nbqs_next
-    srlv v1, a5, a3                          ; (delay slot)
-    andi v1, v1, 1
-    bne v1, zero, nbqs_run
-    nop
-    j nbqs_r
-    addiu a3, a3, 1                          ; (delay slot)
-nbqs_run:
-    addu a0, t0, a3
-    jal nbq_blk                              ; a blocker selected on this line?
-    addiu a0, a0, 1                          ; (delay slot) L = y + 1 + r
-    sw v0, global_rspq_scratch+#NB_S_LEFT(zero)     ; the clip flag
-    bne v0, zero, nbqs_r1x                   ; yes: the line alone
-    addiu a4, a3, 1                          ; (delay slot) r1
-nbqs_r1:
-    sltu v1, a4, a7
-    beq v1, zero, nbqs_r1x
-    srlv v1, a5, a4                          ; (delay slot)
-    andi v1, v1, 1
-    beq v1, zero, nbqs_r1x
-    srl v1, a4, 3                            ; (delay slot)
-    srl t3, a3, 3
-    bne v1, t3, nbqs_r1x
-    addu a0, t0, a4                          ; (delay slot)
-    jal nbq_blk
-    addiu a0, a0, 1                          ; (delay slot)
-    bne v0, zero, nbqs_r1x                   ; a line with a blocker ends the run
-    nop
-    j nbqs_r1
-    addiu a4, a4, 1                          ; (delay slot)
-nbqs_r1x:
-    addu t3, s4, zero                       ; the attributes from s4
-    andi v1, t3, 128
-    beq v1, zero, nbqs_nf
-    addu t8, a3, zero                        ; (delay slot) rr = r ...
-    subu t8, a7, a3
-    addiu t8, t8, -1                         ; ... or h - 1 - r, flipped (t8 to nbqs_16 only; nbq_rect makes it again)
-nbqs_nf:
-    addiu t3, zero, 8
-    bne a7, t3, nbqs_16
-    lbu v1, global_rspq_scratch+#NB_OAM+1(a2)       ; (delay slot)
-    andi t3, s2, 8
-    sll t3, t3, 9
-    sll a0, v1, 4
-    or a0, a0, t3
-    j nbqs_ta
-    addu a1, v1, zero                        ; (delay slot)
-nbqs_16:
-    srl t3, t8, 3
-    andi a1, v1, 254
-    addu a1, a1, t3
-    andi t3, v1, 1
-    sll t3, t3, 12
-    sll a0, a1, 4
-    or a0, a0, t3
-nbqs_ta:
-    addu s0, a1, zero                       ; ta kept in s0
-    addu t3, s4, zero                       ; the attributes from s4
-    andi t3, t3, 128
-    addu v1, a3, zero
-    beq t3, zero, nbqs_lohi
-    addiu t8, a4, -1                         ; (delay slot)
-    subu v1, a7, a4
-    subu t8, a7, a3
-    addiu t8, t8, -1
-nbqs_lohi:
-    andi v1, v1, 7
-    andi t8, t8, 7
-    subu t8, t8, v1
-    addiu t8, t8, 1
-    addiu t9, zero, 1
-    sllv t9, t9, t8
-    addiu t9, t9, -1
-    sllv t9, t9, v1
-    srl v1, a0, 4
-    lbu v1, global_rspq_scratch+#NB_ROWS(v1)
-    and v1, v1, t9
-    beq v1, zero, nbqs_runx                  ; empty: not drawn
-    nop
-    lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
-    beq v1, zero, nbqs_desc
-    addu s1, a0, zero                        ; (delay slot)
-    addu a0, t0, a3                          ; the line alone: the pixels the blockers leave
-    jal nbq_am
-    addiu a0, a0, 1                          ; (delay slot)
-    beq v1, zero, nbqs_runx                  ; none: nothing drawn
-    nop
-nbqs_desc:
-    jal nbdesc
-    addiu a0, zero, 4                        ; (delay slot)
-    addu a0, s1, zero                       ; a from s1
-    jal nbpair
-    srl a0, a0, 5                            ; (delay slot)
-    lw v1, global_rspq_scratch+#NB_S_LEFT(zero)
-    bne v1, zero, nbqs_pieces
-    addu s1, v0, zero                        ; (delay slot)
-    jal nbq_rect                             ; the run, one rectangle
-    nop
-nbqs_runx:
-    j nbqs_r
-    addu a3, a4, zero                        ; (delay slot)
-nbqs_pieces:                                 ; each run of the pixels left, [x0 + c, x0 + c1)
-    sw t1, global_rspq_scratch+#NB_Q_AT(zero)     ; xs, xe kept
-    sw t2, global_rspq_scratch+#NB_Q_TILE(zero)
-    lw v1, global_rspq_scratch+#NB_PIXELS(zero)
-    addu a6, zero, zero                      ; c
-nbqs_pc:
-    slti t3, a6, 8
-    beq t3, zero, nbqs_pend
-    srlv t3, v1, a6                          ; (delay slot)
-    andi t3, t3, 1
-    bne t3, zero, nbqs_pr
-    nop
-    j nbqs_pc
-    addiu a6, a6, 1                          ; (delay slot)
-nbqs_pr:
-    addiu t9, a6, 1                          ; c1
-nbqs_pr1:
-    slti t3, t9, 8
-    beq t3, zero, nbqs_pr2
-    srlv t3, v1, t9                          ; (delay slot)
-    andi t3, t3, 1
-    beq t3, zero, nbqs_pr2
-    nop
-    j nbqs_pr1
-    addiu t9, t9, 1                          ; (delay slot)
-nbqs_pr2:
-    addu t3, s5, zero                       ; x0 from s5
-    addu t2, t3, t9
-    sw t9, global_rspq_scratch+#NB_Q_C1(zero)
-    jal nbq_rect
-    addu t1, t3, a6                          ; (delay slot)
-    lw a6, global_rspq_scratch+#NB_Q_C1(zero)    ; on from c1
-    j nbqs_pc
-    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; (delay slot)
-nbqs_pend:
-    lw t1, global_rspq_scratch+#NB_Q_AT(zero)     ; the sprite's xs, xe again
-    lw t2, global_rspq_scratch+#NB_Q_TILE(zero)
-    j nbqs_r
-    addu a3, a4, zero                        ; (delay slot)
-nbqs_next:
-    addiu a2, a2, -4
-    bgez a2, nbqs_i
-    nop                                      ; (the branch tests the line before it)
-    jal nbflush
-    nop                                      ; (the call is alone in its block)
-    lw s0, global_nb_bs+0(zero)              ; the band's s0, s1, s4, s5 again (the loop had them for its own)
-    lw s1, global_nb_bs+4(zero)
-    lw s4, global_nb_bs+16(zero)
-    lw s5, global_nb_bs+20(zero)
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspQBlk: 1 when one of the walk's sprite's blockers (#NB_BLOCKERS) is selected on line l, else 0.
+Procedure.l NesRspQBlk(l.l)
+  Protected k.l, r.l
+  If PeekL(RspqScratch(#NB_BLOCKERS)) | PeekL(RspqScratch(#NB_BLOCKERS + 4))   ; none: at once
+    k = 0
+    Repeat
+      If (PeekL(RspqScratch(#NB_BLOCKERS) + ((k >> 5) << 2)) >> (k & 31)) & 1
+        r = l - 1 - PeekA(RspqScratch(#NB_OAM) + (k << 2))   ; its row on the line
+        If r >= 0 And r < 16
+          If (PeekU(@nb_srows(0) + (k << 1)) >> (r & 15)) & 1 : ProcedureReturn 1 : EndIf
+        EndIf
+      EndIf
+      k = k + 1
+    Until k = 64
+  EndIf
+  ProcedureReturn 0
+EndProcedure
 
-    ; ==== nbq_rect: one rectangle of sprite a2 / 4: xs t1, xe t2, rows a3 .. a4 - 1, y t0 (nbspr's words); the row's
-    ; rr is r, or h - 1 - r flipped, made here from a3, a7 and the attributes. Keeps t0-t2, a2-a7. ====
-nbq_rect:
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the call
-    addu a1, s4, zero                       ; the attributes from s4
-    jal nbroom
-    andi a1, a1, 3                           ; (delay slot)
-    addu t3, t0, a4
-    addiu t3, t3, 1
-    addiu v1, t2, 32
-    sll v1, v1, 14
-    lui a0, 0x2400
-    or a0, a0, v1
-    sll t3, t3, 2
-    or a0, a0, t3
-    sw a0, 0(v0)
-    addu t3, s4, zero                       ; the attributes from s4
-    andi a0, t3, 3
-    sll a0, a0, 24
-    addiu v1, t1, 32
-    sll v1, v1, 14
-    or a0, a0, v1
-    addu v1, t0, a3
-    addiu v1, v1, 1
-    sll v1, v1, 2
-    or a0, a0, v1
-    sw a0, 4(v0)
-    addu a0, s5, zero                       ; x0 from s5
-    subu a0, t1, a0
-    addu a1, s0, zero                       ; ta from s0
-    andi a1, a1, 1
-    sll a1, a1, 3
-    andi v1, t3, 64
-    beq v1, zero, nbqr_nh
-    lui t9, 0x0400                           ; (delay slot)
-    subu a0, a1, a0
-    addiu a0, a0, 7
-    j nbqr_s
-    lui t9, 0xFC00                           ; (delay slot)
-nbqr_nh:
-    addu a0, a1, a0
-nbqr_s:
-    sll a0, a0, 21
-    andi v1, t3, 128
-    beq v1, zero, nbqr_rr                    ; not flipped: rr = r ...
-    andi v1, a3, 7                           ; (delay slot) its low 3 bits (both ways; made again below when flipped)
-    subu v1, a7, a3
-    addiu v1, v1, -1                         ; ... flipped: rr = h - 1 - r
-    andi v1, v1, 7
-nbqr_rr:
-    addu a1, s1, zero                       ; the slot from s1
-    sll a1, a1, 3
-    addu a1, a1, v1
-    sll a1, a1, 5                            ; t = slot x 8 + (rr & 7)
-    or a0, a0, a1
-    sw a0, 8(v0)                             ; w2
-    andi v1, t3, 128
-    beq v1, zero, nbqr_nv
-    ori t9, t9, 0x0400                       ; (delay slot) dt = +1
-    xori t9, t9, 0x0400
-    ori t9, t9, 0xFC00                       ; flipped: dt = -1
-nbqr_nv:
-    sw t9, 12(v0)                            ; w3
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspQRect: one rectangle of the walk's sprite, its rows #NB_QR .. #NB_QR1 - 1 over the columns [xs, xe) - step
+; P's words. (NesRspQRect2 in segment 13: the same, for QC - a segment cannot call another's code.)
+Procedure NesRspQRect(xs.l, xe.l)
+  Protected q.l, s.l, d.l
+  q = nbroom(PeekL(RspqScratch(#NB_QAT)) & 3)           ; the rectangle's 16 bytes; its tile: the palette
+  d = (PeekL(RspqScratch(#NB_QY)) + 1) << 2             ; the sprite's first line, << 2
+  PokeL(q, $24000000 | ((xe + 32) << 14) | (d + (PeekL(RspqScratch(#NB_QR1)) << 2)))
+  PokeL(q + 4, ((PeekL(RspqScratch(#NB_QAT)) & 3) << 24) | ((xs + 32) << 14) | (d + (PeekL(RspqScratch(#NB_QR)) << 2)))
+  s = xs - PeekL(RspqScratch(#NB_QX0)) : xs = PeekL(RspqScratch(#NB_QR)) : d = $04000400   ; s; ds = +1, dt = +1
+  If PeekL(RspqScratch(#NB_QAT)) & 64 : s = 7 - s : d = d ! $F8000000 : EndIf   ; mirrored: s from the right, ds = -1
+  If PeekL(RspqScratch(#NB_QAT)) & 128 : xs = nb_h - 1 - xs : d = d ! $F800 : EndIf   ; flipped: rr = h - 1 - r, dt = -1
+  PokeL(q + 8, ((s + ((PeekL(RspqScratch(#NB_QTA)) & 1) << 3)) << 21) | (((PeekL(RspqScratch(#NB_QSLOT)) << 3) + (xs & 7)) << 5))
+  PokeL(q + 12, d)
+EndProcedure
 
-    ; ==== nbq_blk: v0 = 1 when a blocker (#NB_BLOCKERS) is selected on line a0. CLOBBERS a1, t8, t9, k0, k1, v0 ====
-nbq_blk:
-    lw t8, global_rspq_scratch+#NB_BLOCKERS(zero)
-    lw t9, global_rspq_scratch+#NB_BLOCKERS+4(zero)
-    or t8, t8, t9
-    beq t8, zero, nbqk_ret
-    addu v0, zero, zero                      ; (delay slot)
-    addu k0, zero, zero
-nbqk_l:
-    srl a1, k0, 5
-    sll a1, a1, 2
-    lw k1, global_rspq_scratch+#NB_BLOCKERS(a1)
-    andi a1, k0, 31
-    srlv k1, k1, a1
-    andi k1, k1, 1
-    beq k1, zero, nbqk_n
-    sll a1, k0, 2                            ; (delay slot)
-    lbu a1, global_rspq_scratch+#NB_OAM(a1)       ; y_k
-    subu a1, a0, a1
-    addiu a1, a1, -1                         ; its row on the line
-    sltiu k1, a1, 16
-    beq k1, zero, nbqk_n
-    sll k1, k0, 1                            ; (delay slot)
-    lhu k1, global_nb_srows(k1)
-    srlv k1, k1, a1
-    andi k1, k1, 1
-    bne k1, zero, nbqk_yes
-    nop
-nbqk_n:
-    addiu k0, k0, 1
-    slti a1, k0, 64
-    bne a1, zero, nbqk_l
-    nop
-nbqk_ret:
-    jr ra
-    nop
-nbqk_yes:
-    jr ra
-    addiu v0, zero, 1                        ; (delay slot)
+; NesRspQRun: the walk from sprite #NB_QI, row #NB_QR, to its end (then nbflush and E) or to a line drawn alone with
+; something on it (then QC; the invariant above).
+Procedure NesRspQRun()
+  Protected i.l, r.l, r1.l, rows.l, c.l, t.l
+  i = PeekL(RspqScratch(#NB_QI)) : r = PeekL(RspqScratch(#NB_QR))
+  While i >= 0
+    rows = PeekU(@nb_srows(0) + (i << 1))              ; the rows the selection drew (bit r: line y + 1 + r)
+    t = RspqScratch(#NB_OAM) + (i << 2)
+    PokeL(RspqScratch(#NB_QAT), PeekA(t + 2))
+    If rows <> 0 And (PeekA(t + 2) & 32) = 0            ; drawn in the band, in front (behind: phase 0's)
+      PokeL(RspqScratch(#NB_QY), PeekA(t))
+      c = PeekA(t + 3)                                 ; x
+      PokeL(RspqScratch(#NB_QX0), c)
+      t = c + 8 : If t > 256 : t = 256 : EndIf         ; xe
+      If (nb_bs(3) & 4) = 0 And c < 8 : c = 8 : EndIf  ; xs: 8 when the left 8 pixels are hidden
+      PokeL(RspqScratch(#NB_QXS), c) : PokeL(RspqScratch(#NB_QXE), t)
+      If c >= t : r = 16 : EndIf                       ; nothing shows: no row drawn
+      If r = 0                                         ; a sprite started: its blockers, behind sprites k < i with
+        PokeL(RspqScratch(#NB_BLOCKERS), 0) : PokeL(RspqScratch(#NB_BLOCKERS + 4), 0)   ; |x_k - x_i| < 8
+        c = 0
+        While c < i
+          If (PeekL(RspqScratch(#NB_BEHIND) + ((c >> 5) << 2)) >> (c & 31)) & 1
+            t = PeekA(RspqScratch(#NB_OAM + 3) + (c << 2)) - PeekL(RspqScratch(#NB_QX0))
+            If t > -8 And t < 8
+              t = RspqScratch(#NB_BLOCKERS) + ((c >> 5) << 2)
+              PokeL(t, PeekL(t) | (1 << (c & 31)))
+            EndIf
+          EndIf
+          c = c + 1
+        Wend
+      EndIf
+      While r < nb_h
+        If (rows >> (r & 15)) & 1
+          c = NesRspQBlk(PeekL(RspqScratch(#NB_QY)) + 1 + r)   ; a blocker selected on this line: the line alone
+          r1 = r + 1
+          If c = 0                                     ; else the run of drawn rows in one 8-row half, to a line with one
+            t = 1
+            While t
+              t = 0
+              If r1 < nb_h
+                If ((rows >> (r1 & 15)) & 1) And (r1 >> 3) = (r >> 3)
+                  If NesRspQBlk(PeekL(RspqScratch(#NB_QY)) + 1 + r1) = 0 : r1 = r1 + 1 : t = 1 : EndIf
+                EndIf
+              EndIf
+            Wend
+          EndIf
+          ; the tile: ta and a, from the row rr = r (h - 1 - r flipped); its rows lo .. hi drawn (r .. r1 - 1, or
+          ; h - r1 .. h - 1 - r flipped: one 8-row half either way)
+          t = PeekA(RspqScratch(#NB_OAM + 1) + (i << 2))
+          PokeL(RspqScratch(#NB_QR), r) : PokeL(RspqScratch(#NB_QR1), r1)
+          If nb_h = 8                                  ; 8 x 8: ta = tile, a = (PPUCTRL & 8) << 9 | ta << 4
+            PokeL(RspqScratch(#NB_QTA), t) : t = ((nb_bs(2) & 8) << 9) | (t << 4)
+          Else                                         ; 8 x 16: ta = (tile & 254) + rr >> 3, a = (tile & 1) << 12 | ta << 4
+            If PeekL(RspqScratch(#NB_QAT)) & 128
+              PokeL(RspqScratch(#NB_QTA), (t & 254) + ((15 - r) >> 3))
+            Else
+              PokeL(RspqScratch(#NB_QTA), (t & 254) + (r >> 3))
+            EndIf
+            t = ((t & 1) << 12) | (PeekL(RspqScratch(#NB_QTA)) << 4)
+          EndIf
+          PokeL(RspqScratch(#NB_QA), t)
+          If PeekL(RspqScratch(#NB_QAT)) & 128         ; flipped: lo = h - r1 in r1, hi = h - 1 - r in t
+            t = nb_h - 1 - r : r1 = nb_h - r1
+          Else
+            t = r1 - 1 : r1 = r
+          EndIf
+          ; the empty test: the tile's empty-row byte (bank slot x 64 + tile = a >> 4) against its rows lo .. hi
+          If PeekA(RspqScratch(#NB_ROWS) + (PeekL(RspqScratch(#NB_QA)) >> 4)) & ((2 << (t & 7)) - (1 << (r1 & 7)))
+            If c                                       ; the line alone: QC, the walk kept (the invariant)
+              PokeL(RspqScratch(#NB_QI), i)
+              PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_QC) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandQC)
+              ProcedureReturn
+            EndIf
+            nbdesc(4)                                  ; tiles 0-3: the sprites' palettes
+            PokeL(RspqScratch(#NB_QSLOT), nbpair(PeekL(RspqScratch(#NB_QA)) >> 5))   ; the pair's TMEM slot, pinned
+            NesRspQRect(PeekL(RspqScratch(#NB_QXS)), PeekL(RspqScratch(#NB_QXE)))   ; the run, one rectangle
+          EndIf
+          r = PeekL(RspqScratch(#NB_QR1))              ; on from r1
+        Else
+          r = r + 1
+        EndIf
+      Wend
+    EndIf
+    r = 0 : i = i - 1
+  Wend
+  nbflush()
+  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
+EndProcedure
 
-    ; ==== nbq_am: v1 = the pixels of [xs, xe) (bit c: x0 + c; t1 xs, t2 xe) no blocker selected on line a0 covers
-    ; with an opaque pixel (also at #NB_PIXELS). Each such blocker's pair row by DMA (8 bytes to #NB_Q_ROW). CLOBBERS
-    ; a0 (once L is in a1), a1, t3, t8, t9, k0, k1, v0, v1, gp ====
-nbq_am:
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the DMA calls
-    addu a1, a0, zero                        ; L
-    addu t9, s5, zero                       ; x0 from s5
-    subu t8, t2, t9
-    addiu v1, zero, 1
-    sllv v1, v1, t8
-    addiu v1, v1, -1                         ; columns below xe - x0 ...
-    subu t8, t1, t9
-    addiu a0, zero, 1
-    sllv a0, a0, t8
-    addiu a0, a0, -1
-    nor a0, a0, zero
-    and v1, v1, a0                           ; ... and from xs - x0 (xe - x0 <= 8: 8 bits)
-    sw v1, global_rspq_scratch+#NB_PIXELS(zero)
-    addu t3, zero, zero                      ; k
-nbqa_l:
-    srl a0, t3, 5
-    sll a0, a0, 2
-    lw t8, global_rspq_scratch+#NB_BLOCKERS(a0)
-    andi t9, t3, 31
-    srlv t8, t8, t9
-    andi t8, t8, 1
-    beq t8, zero, nbqa_n
-    sll a0, t3, 2                            ; (delay slot)
-    lbu t8, global_rspq_scratch+#NB_OAM(a0)
-    subu t8, a1, t8
-    addiu t8, t8, -1                         ; rk
-    sltiu t9, t8, 16
-    beq t9, zero, nbqa_n
-    sll t9, t3, 1                            ; (delay slot)
-    lhu t9, global_nb_srows(t9)
-    srlv t9, t9, t8
-    andi t9, t9, 1
-    beq t9, zero, nbqa_n
-    nop
-    lbu v0, global_rspq_scratch+#NB_OAM+2(a0)       ; its attributes
-    andi t9, v0, 128
-    beq t9, zero, nbqa_nf
-    sw v0, global_rspq_scratch+#NB_Q_AT(zero)     ; (delay slot)
-    subu t8, a7, t8
-    addiu t8, t8, -1                         ; flipped: h - 1 - rk
-nbqa_nf:
-    addiu v0, zero, 8
-    bne a7, v0, nbqa_16
-    lbu t9, global_rspq_scratch+#NB_OAM+1(a0)       ; (delay slot) its tile
-    andi v0, s2, 8                           ; 8 x 8: a = (PPUCTRL & 8) << 9 | tile << 4
-    sll v0, v0, 9
-    sll k0, t9, 4
-    j nbqa_ta
-    or k0, k0, v0                            ; (delay slot)
-nbqa_16:
-    andi v0, t9, 1                           ; 8 x 16: ta = (tile & 254) + (rk >> 3)
-    sll v0, v0, 12
-    andi t9, t9, 254
-    srl k0, t8, 3
-    addu t9, t9, k0
-    sll k0, t9, 4
-    or k0, k0, v0
-nbqa_ta:
-    sw t9, global_rspq_scratch+#NB_Q_TILE(zero)     ; ta
-    srl v0, k0, 9                            ; (k0 >> 10) x 2: the slot's halfword
-    andi v0, v0, 14
-    lhu v0, global_rspq_scratch+#NB_REC_BANKS(v0)       ; its bank number (a halfword, as the record's +48 holds them)
-    sll v0, v0, 10
-    andi k0, k0, 0x3E0
-    or k0, k0, v0                            ; the key
-    sll k1, k0, 1
-    lw v0, global_nb_pair(zero)
-    addu k1, k1, v0
-    andi t8, t8, 7
-    sll t8, t8, 3
-    addu k1, k1, t8                          ; the pair's row
-    addiu k0, zero, global_rspq_scratch+#NB_Q_ROW
-    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    lw t8, global_rspq_scratch+#NB_Q_TILE(zero)
-    andi t8, t8, 1
-    sll t8, t8, 2
-    lw t8, global_rspq_scratch+#NB_Q_ROW(t8)      ; the tile's 8 texels, the first in the top nibble
-    addu t9, zero, zero                      ; om
-    addu v0, zero, zero                      ; c
-nbqo_c:
-    lw a0, global_rspq_scratch+#NB_Q_AT(zero)
-    andi a0, a0, 64
-    beq a0, zero, nbqo_u
-    addu k0, v0, zero                        ; (delay slot) texel c ...
-    addiu k0, zero, 7
-    subu k0, k0, v0                          ; ... or 7 - c, mirrored
-nbqo_u:
-    sll k0, k0, 2
-    addiu k1, zero, 28
-    subu k0, k1, k0
-    srlv k1, t8, k0
-    andi k1, k1, 15
-    beq k1, zero, nbqo_n
-    sll a0, t3, 2                            ; (delay slot)
-    lbu a0, global_rspq_scratch+#NB_OAM+3(a0)
-    addu a0, a0, v0                          ; its x
-    sltiu k1, a0, 256
-    beq k1, zero, nbqo_n
-    sltiu k1, a0, 8                          ; (delay slot)
-    beq k1, zero, nbqo_set
-    andi k1, s3, 4                           ; (delay slot)
-    beq k1, zero, nbqo_n                     ; left of x 8, hidden
-    nop
-nbqo_set:
-    addiu k1, zero, 1
-    sllv k1, k1, v0
-    or t9, t9, k1
-nbqo_n:
-    addiu v0, v0, 1
-    slti a0, v0, 8
-    bne a0, zero, nbqo_c
-    nop
-    sll a0, t3, 2                            ; into i's columns: dx = x_k - x_i
-    lbu a0, global_rspq_scratch+#NB_OAM+3(a0)
-    addu k0, s5, zero                       ; x0 from s5
-    subu a0, a0, k0
-    bltz a0, nbqo_neg
-    nop
-    j nbqo_sh
-    sllv t9, t9, a0                          ; (delay slot)
-nbqo_neg:
-    subu a0, zero, a0
-    srlv t9, t9, a0
-nbqo_sh:
-    nor t9, t9, zero                         ; (bits past 7 meet none of the 8 bits left)
-    lw k0, global_rspq_scratch+#NB_PIXELS(zero)
-    and k0, k0, t9
-    sw k0, global_rspq_scratch+#NB_PIXELS(zero)
-nbqa_n:
-    addiu t3, t3, 1
-    srl a0, a2, 2
-    slt a0, t3, a0
-    bne a0, zero, nbqa_l
-    nop                                      ; (the branch tests the line before it)
-    lw ra, 4(sp)
-    lw v1, global_rspq_scratch+#NB_PIXELS(zero)     ; the result
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
-  EndASM
+Procedure NesRspBandQ()
+  vco_clear()                                          ; the vector state the routines read: VCO 0 ...
+  vreg_set(16, vload(RspqScratch(#NB_REC_BANKS)))      ; ... and $v16 the bank numbers in force
+  If nb_bs(3) & 16                                     ; the sprites shown: the walk from sprite 63, row 0
+    PokeL(RspqScratch(#NB_QI), 63) : PokeL(RspqScratch(#NB_QR), 0)
+    NesRspQRun()
+  Else
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
+  EndIf
+EndProcedure
+
+Procedure NesRspQRect2(xs.l, xe.l)
+  Protected q.l, s.l, d.l
+  q = nbroom(PeekL(RspqScratch(#NB_QAT)) & 3)
+  d = (PeekL(RspqScratch(#NB_QY)) + 1) << 2
+  PokeL(q, $24000000 | ((xe + 32) << 14) | (d + (PeekL(RspqScratch(#NB_QR1)) << 2)))
+  PokeL(q + 4, ((PeekL(RspqScratch(#NB_QAT)) & 3) << 24) | ((xs + 32) << 14) | (d + (PeekL(RspqScratch(#NB_QR)) << 2)))
+  s = xs - PeekL(RspqScratch(#NB_QX0)) : xs = PeekL(RspqScratch(#NB_QR)) : d = $04000400
+  If PeekL(RspqScratch(#NB_QAT)) & 64 : s = 7 - s : d = d ! $F8000000 : EndIf
+  If PeekL(RspqScratch(#NB_QAT)) & 128 : xs = nb_h - 1 - xs : d = d ! $F800 : EndIf
+  PokeL(q + 8, ((s + ((PeekL(RspqScratch(#NB_QTA)) & 1) << 3)) << 21) | (((PeekL(RspqScratch(#NB_QSLOT)) << 3) + (xs & 7)) << 5))
+  PokeL(q + 12, d)
+EndProcedure
+
+; NesRspBandQC (code segment 13) - THE LINE DRAWN ALONE: row #NB_QR of sprite #NB_QI (the invariant above). The
+; pixels the blockers leave: the columns of [xs, xe) - x0 (bit c: column x0 + c) that no blocker selected on the line
+; covers with an opaque pixel - each such blocker's pair row on the line (8 bytes by DMA from nb_pair to #NB_Q_ROW), its
+; 8 texels (mirrored by its attribute bit 6), an opaque one at x_k + c taken out unless off the screen or left of x 8
+; with the left 8 pixels hidden, shifted into i's columns. Then, when any is left, each run of them one rectangle (the
+; pair's slot pinned, tiles 0-3 the sprites' palettes), #NB_QR = r + 1, and NesRspQRun again.
+Procedure NesRspBandQC()
+  Protected k.l, rk.l, o.l, t.l, c.l, px.l, l.l
+  l = PeekL(RspqScratch(#NB_QY)) + 1 + PeekL(RspqScratch(#NB_QR))   ; the line
+  o = PeekL(RspqScratch(#NB_QX0))
+  px = ((1 << ((PeekL(RspqScratch(#NB_QXE)) - o) & 15)) - 1) & ~((1 << ((PeekL(RspqScratch(#NB_QXS)) - o) & 15)) - 1)
+  k = 0
+  While k < PeekL(RspqScratch(#NB_QI))
+    If (PeekL(RspqScratch(#NB_BLOCKERS) + ((k >> 5) << 2)) >> (k & 31)) & 1
+      o = RspqScratch(#NB_OAM) + (k << 2)
+      rk = l - 1 - PeekA(o)                            ; its row on the line
+      If rk >= 0 And rk < 16
+        If (PeekU(@nb_srows(0) + (k << 1)) >> (rk & 15)) & 1   ; selected on it
+          If PeekA(o + 2) & 128 : rk = nb_h - 1 - rk : EndIf   ; flipped
+          t = PeekA(o + 1)
+          If nb_h = 8                                  ; a = (PPUCTRL & 8) << 9 | tile << 4, ta = tile
+            c = ((nb_bs(2) & 8) << 9) | (t << 4)
+          Else                                         ; ta = (tile & 254) + (rk >> 3), a = (tile & 1) << 12 | ta << 4
+            c = ((t & 1) << 12) : t = (t & 254) + (rk >> 3) : c = c | (t << 4)
+          EndIf
+          ; the key: the slot's bank number << 10 | (a & $3E0); the pair's row rk & 7
+          c = (PeekU(RspqScratch(#NB_REC_BANKS) + ((c >> 9) & 14)) << 10) | (c & $3E0)
+          rsp_dma_in(RspqScratch(#NB_Q_ROW), nb_pair + (c << 1) + ((rk & 7) << 3), 8)
+          t = PeekL(RspqScratch(#NB_Q_ROW) + ((t & 1) << 2))   ; the tile's 8 texels, the first in the top nibble
+          rk = 0 : c = 0                               ; rk: the opaque columns
+          Repeat                                       ; texel c, or 7 - c mirrored (c ! 7)
+            If (t >> ((28 - ((c ! (((PeekA(o + 2) >> 6) & 1) * 7)) << 2)) & 31)) & 15
+              If PeekA(o + 3) + c < 256                ; its x on the screen, and not left of 8 hidden
+                If PeekA(o + 3) + c >= 8 Or (nb_bs(3) & 4) : rk = rk | (1 << (c & 7)) : EndIf
+              EndIf
+            EndIf
+            c = c + 1
+          Until c = 8
+          c = PeekA(o + 3) - PeekL(RspqScratch(#NB_QX0))   ; into i's columns: dx = x_k - x_i
+          If c < 0 : rk = rk >> ((0 - c) & 31) : Else : rk = rk << (c & 31) : EndIf
+          px = px & ~rk                                ; (bits past 7 meet none of the 8 bits left)
+        EndIf
+      EndIf
+    EndIf
+    k = k + 1
+  Wend
+  If px                                                ; something left: each run of it, [x0 + c, x0 + c1)
+    nbdesc(4)                                          ; tiles 0-3: the sprites' palettes
+    PokeL(RspqScratch(#NB_QSLOT), nbpair(PeekL(RspqScratch(#NB_QA)) >> 5))   ; the pair's TMEM slot, pinned
+    PokeL(RspqScratch(#NB_QR1), PeekL(RspqScratch(#NB_QR)) + 1)
+    c = 0
+    While c < 8
+      If (px >> (c & 15)) & 1
+        k = c + 1
+        While (px >> (k & 15)) & 1 : k = k + 1 : Wend         ; (bit 8 and up are 0)
+        NesRspQRect2(PeekL(RspqScratch(#NB_QX0)) + c, PeekL(RspqScratch(#NB_QX0)) + k)
+        c = k
+      Else
+        c = c + 1
+      EndIf
+    Wend
+  EndIf
+  PokeL(RspqScratch(#NB_QR), PeekL(RspqScratch(#NB_QR)) + 1)   ; the walk on from the next row
+  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_Q) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspQRun)
 EndProcedure
 
 ; NesRspCommon (resident) - THE SUBROUTINES EVERY SEGMENT CALLS, by their labels (jal nbdi, jal nbw ...). It is a
@@ -1701,8 +1428,8 @@ nbw:
     ; wait has returned, which is before any word goes into it (the other half is filled meanwhile). Entered by jal
     ; (nbflush, segment 6's E - an AsmEntry call since E is compiled) and by nbw's branch above when its word filled
     ; the half. The transfer's three arguments go through the globals nes_dma_dmem / nes_dma_rdram / nes_dma_bytes: the
-    ; form takes expressions, and a naked procedure has no locals. The compiler reads them into t3, v1, t2 (the listing
-    ; since step S was compiled; the pool's choice moves with the code before it, and has been t8, v1, t2 /
+    ; form takes expressions, and a naked procedure has no locals. The compiler reads them into t2, v1, t8 (the listing
+    ; since step Q was compiled; the pool's choice moves with the code before it, and has been t3, v1, t2 / t8, v1, t2 /
     ; t9, t3, t8 / t9, t2, t3 at earlier steps); t8 and t9 are nbw's to clobber, t2, t3 and v1 are callers' registers (the strip code's
     ; w0 across nbroom; nbflush's queue end and pointer, nbload's slot, nbdesc's tile), all three kept in nb_keep2 /
     ; nb_keep3 / nb_keep1 from before the form to after it whichever the listing names (THE ROUTINE KEEPS WHAT ITS

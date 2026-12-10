@@ -6,6 +6,7 @@
 #NES_RSP_SEG_B = 2                     ; the three layers and the band's end
 #NES_RSP_SEG_T = 11                    ; the band's colours, modes, TLUT and sprite selection (step A's second part)
 #NES_RSP_SEG_XS = 12                    ; step X's end: the sprites' set in force again and the next step
+#NES_RSP_SEG_QC = 13                    ; step Q's line drawn alone: the pixels the blockers leave (N.60)
 #NES_RSP_SYNJOB = 130                  ; N10: one synthesis job (rspsyn.n64rsp), on the PRIORITY ring: RspqArg 0 n (the
                                        ; samples to have done), 1 X (the APU cycle of sample n - 1, low 32 bits), 2 / 3 the
                                        ; main and DMC logs' heads, 4 the state block (physical)
