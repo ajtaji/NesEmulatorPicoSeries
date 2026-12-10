@@ -16,7 +16,9 @@
 #NES_RSP_SEG_SYNP = 6                  ; pass A's second step: the records' parameters (beside the band's end, N.62)
 #NES_RSP_SEG_SYNB = 4                  ; its pass B: the samples
 #NES_RSP_SEG_SYNC = 5                  ; its DMC pass (run between A and B): the DMC replica's level a sample
-#NES_RSP_SEG_SYNM5 = 10                ; its pass C (after B): the MMC5's two pulses and PCM (mapper modules 8p)
+#NES_RSP_SEG_SYNM5 = 15                ; its pass C (after B): the MMC5's two pulses and PCM (mapper modules 8p): its start,
+                                       ; events and end
+#NES_RSP_SEG_SYNM5W = 10               ; pass C's walk: the model through the samples
 #NES_RSP_SEG_S = 12                    ; a split line's background: its segments (N.60), with XS
 #NES_RSP_SEG_E = 6                     ; a band's end after segment 7 (N.60), and the hand step (N.62)
 #NES_RSP_SEG_Q = 7                     ; the front sprites under the priority rule (N.60)

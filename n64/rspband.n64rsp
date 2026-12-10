@@ -77,8 +77,8 @@
 ;  blocker; A, T, B, X, XS, E with the sprites off - B's head names X). THE SYNTHESIS JOB (rspsyn.n64rsp) is a chain
 ;  of steps run by the same loop. THE SEGMENT MAP (15 windows of 1,792 bytes, #LPM_RSPQ_SEG_MAX): 1 A; 2 B; 3 the
 ;  synthesis's pass A walk and pass B's end; 4 pass B; 5 the DMC pass and pass B's start; 6 E, the hand step,
-;  RspqRdpHand and pass A's parameters; 7 Q; 8 P and the set-up; 9 X; 10 pass C; 11 T; 12 XS and S; 13 QC; 14
-;  pass A's events applied; 15 free. A band step and a synthesis step never run together.
+;  RspqRdpHand and pass A's parameters; 7 Q; 8 P and the set-up; 9 X; 10 pass C's walk; 11 T; 12 XS and S; 13 QC; 14
+;  pass A's events applied; 15 pass C's start, events and end. A band step and a synthesis step never run together.
 ;
 ;  REGISTERS in every step: s6 / s7 the staging's write pointer and its half's end, from step A to step E in the
 ;  registers themselves (sreg_set in A: no compiled procedure keeps a local in them; between two steps only

@@ -12,7 +12,7 @@
 ;  job's check), 2 / 3 the main and DMC logs' heads (entry indices, low 32 bits), 4 the state block (physical). A job
 ;  renders from the RSP's done count to n, at most 512 samples (the CPU sends the next job at its next poll). THE
 ;  JOB IS A CHAIN OF STEPS, run by RspqCommand's loop as a band job is (each names the next at #NB_NEXT_SEG /
-;  #NB_NEXT_PROC; one that names none ends the job), every one but pass C a compiled procedure (since 2026-12-09):
+;  #NB_NEXT_PROC; one that names none ends the job), every one a compiled procedure (since 2026-12-09):
 ;    PASS A: EVERYTHING THAT DOES NOT READ THE OSCILLATORS - the main log's events (the twin's syn_apply less its
 ;      oscillator tick: the length counters, the quarter / half step, the sweeps, ApuWrite's sound half). An event
 ;      applies before the first sample at or past its start (a step: its cycle; a write: its cycle + 1 - the twin's
@@ -30,22 +30,24 @@
 ;      (when not 0: the twin's flush) and the record's parameters and flags taken; then the oscillator tick by the
 ;      span, the mix with the sample's DMC level, the DC filter, the stereo word; then NesRspSynEnd (segment 3): the
 ;      open half, the state and the status out.
-;    PASS C (an MMC5 cartridge with its sound on, mapper modules 8p): NesRspSynM5 (segment 10), pass B's end naming it
-;      (a ProcedureNaked: its assembly).
+;    PASS C (an MMC5 cartridge with its sound on, mapper modules 8p): NesRspSynM5 (segment 15) its start, NesRspM5Walk
+;      (segment 10) the model through the samples, stopping at each frame clock and write for NesRspM5Event (segment
+;      15), NesRspM5Out (segment 15) the DC blocker and the AI words, the state and the status (the pass's header).
 ;  THE SEGMENT MAP (the program's, rspband.n64rsp's THE CODE; 1,792 bytes a window, #LPM_RSPQ_SEG_MAX 15): 1 band A;
 ;  2 band B; 3 pass A's walk, pass B's end; 4 pass B; 5 the DMC pass, pass B's start; 6 band E, the hand step,
-;  RspqRdpHand, pass A's parameters; 7 band Q; 8 band P and the set-up; 9 band X; 10 pass C; 11 band T; 12 band
-;  XS and S; 13 band QC; 14 pass A's events applied; 15 free. A band step and a synthesis
+;  RspqRdpHand, pass A's parameters; 7 band Q; 8 band P and the set-up; 9 band X; 10 pass C's walk; 11 band T; 12 band
+;  XS and S; 13 band QC; 14 pass A's events applied; 15 pass C's start, events and end. A band step and a synthesis
 ;  step never run together (one command at a time), so they share segments where the room is.
 ;  WHY SPLIT THIS WAY (as built, design notes N.53 and N.65 for the passes; the steps since they were compiled): each
-;  per-sample walk holds all it does per sample in one segment (pass B's oscillators and mix), and what is done once a
-;  job or once an event (the parameters, the events applied, a job's start and end) is a step of its own beside it.
+;  per-sample walk holds all it does per sample in one segment (pass B's oscillators and mix; pass C's model), and what
+;  is done once a job or once an event (the parameters, the events applied, a job's end, pass C's writes and clocks) is
+;  a step of its own beside it.
 ;  Splitting the samples into jobs at any sample changes nothing (the twin's rule: "splitting a run changes nothing") -
 ;  the event limit's split included since design note N.65 (below, at "20 events a job at most").
 ;
 ;  WITHOUT A MULTIPLY OR A DIVIDE (the RSP's scalar unit has neither): the quotients of the oscillator tick and of the
 ;  DMC's silent closed form come from a shift-and-subtract loop (NesRspDcDiv, NesRspSynOsc's own; one iteration a
-;  quotient bit), pass C's products and quotient from nsm_mul / nsm_div;
+;  quotient bit), pass C's products and quotient from NesRspM5Mul / NesRspM5Div;
 ;  the DC filter's product y x 65,210 is (y << 16) - (y << 8) - (y << 6) - (y << 2) - (y << 1), exact (|y| <= 32,768:
 ;  the product's magnitude stays below 2^31, so no partial sum overflows). CYCLES are the low 32 bits of the CPU's
 ;  64-bit cycles, compared only as signed differences: exact while a job's span is below 2^31 cycles (20 minutes),
@@ -79,9 +81,10 @@
 ;  664 the triangle-mean table | 984 the open output half's first sample, 992 the last sample's cycle, 1000 the job's last sample
 ;  (pass A's limit) | 1024 the records, 22 x 32 | 1728 the samples' DMC levels, 512 bytes | 2240 the output halves
 ;  (2 x 32 x 4) | 2496 the status out, 2504 the job's DPC_CLOCK at its start, 2508 / 2556 the DMC chunk's first
-;  entry and count, 2512-2528 the DMC pass's and pass A's words, 2532 pass B's | 1012 / 1016 the chain's next step
-;  (the band job's words). Pass A's raw state sits in the levels' room (16 bytes a record) until the DMC pass writes
-;  the levels. (The code names them by the #NS_ constants after the segment constants below -
+;  entry and count, 2512-2528 the DMC pass's and pass A's words, 2532-2544 pass B's and pass C's | 1012 / 1016 the
+;  chain's next step (the band job's words). Pass A's raw state sits in the levels' room (16 bytes a record) until the
+;  DMC pass writes the levels; pass C's x buffer in the records' and levels' (1024, a halfword a sample) and its AI
+;  pair in the output halves' (2240). (The code names them by the #NS_ constants after the segment constants below -
 ;  one place to change.)
 ;
 ;  A RECORD (32 bytes): 0 the event's cycle, 4 its start, 8 / 10 / 12 the periods (pulse 0, pulse 1, triangle), 14 the
@@ -94,13 +97,11 @@
 ;  them at the job's end, in order, as the next sample would have (the DMC pass's last loop, pass B's walk after its samples; design note N.65 - until then
 ;  they were lost, a $4010 among them desynchronised the DMC replica: the console's error 25 of 2026-11-26).
 ;
-;  REGISTERS: every step but pass C is a compiled procedure: its locals are the compiler's (s1-s5 saved at its entry
-;  and loaded at its end; a leaf's in the pool), it never names s6 / s7 (the band's, untouched by a synthesis job), fp
-;  and sp come back as they were. Its DMAs are the language's forms (rsp_dma_in / rsp_dma_out waited; pass B's output
-;  halves by rsp_dma_out_async after rsp_dma_wait - THE DMEM RULE: a half sent is not written until the next wait has
-;  returned). No step holds a value for another in a register: what crosses a step is in the scratch. Pass C is a
-;  ProcedureNaked called from RspqCommand's loop (compiled), which holds nothing in s0-s7 (read in the resident code's
-;  listing), so it uses s0-s7 as its own and keeps none (its header).
+;  REGISTERS: every step is a compiled procedure: its locals are the compiler's (s1-s5 saved at its entry and loaded
+;  at its end; a leaf's in the pool), it never names s6 / s7 (the band's, untouched by a synthesis job), fp and sp come
+;  back as they were. Its DMAs are the language's forms (rsp_dma_in / rsp_dma_out waited; pass B's output halves by
+;  rsp_dma_out_async after rsp_dma_wait - THE DMEM RULE: a half sent is not written until the next wait has returned).
+;  No step holds a value for another in a register: what crosses a step is in the scratch.
 ;  CHECKED BY: the checking build --syn-check (every sample of every AI block against the twin's), the oracles' WAV byte
 ;  for byte (the shipped build's AI captures these words), design note N.53's proof.
 ; ======================================================================
@@ -171,6 +172,11 @@
 #NS_MAIN_CHUNK_FIRST = 2524             ; pass A: the main chunk's first entry
 #NS_MAIN_CHUNK_COUNT = 2528             ;   and its count
 #NS_DONE0 = 2532                        ; pass B: samples done at the job's start (its check at the end)
+#NS_M5_HEAD = 2536                      ; pass C: the MMC5 sound log's head
+#NS_M5_EVENT = 2540                     ;   1 an entry loaded, + 2 the walk stopped at the clock, + 4 at the entry's write
+#NS_M5_I0 = 2544                        ;   the walk's first sample (the x buffer's sample 0)
+#NS_M5_XBUF = 1024                      ;   the x buffer, a halfword a sample (512: to 2,048; the records' and the
+                                        ;   levels' room, done with by pass C)
 ; PASS C (the MMC5's sound, mapper modules 8p), which runs after pass B:
 #NS_M5_STATE_ADDR = 252                 ; in the main state: the MMC5 sound state's address (0: no MMC5 sound)
 #NS_M5 = 256                            ; the MMC5 state while pass C runs (160 bytes, where passes A / B's tables sat):
@@ -180,7 +186,7 @@
 #NS_M5_PCM_AREA = 968                   ; the PCM's area
 #NS_M5_CYCLES = 972                     ; the sample's cycles
 #NS_M5_PAIR_ADDR = 1004                 ; the AI pair's RDRAM address
-#NS_M5_PAIR = 1280                      ; the AI pair (8 bytes)
+#NS_M5_PAIR = 2240                      ; the AI pair (8 bytes; pass B's output halves, sent: the out step)
 
 ; ---- PASS A (segments 3, 14 and 6): the events, sample by sample ----
 ; A COMPILED PASS (since 2026-12-09) IN THREE STEPS of the job's chain (the assembly's one pass did not fit a segment
@@ -863,30 +869,42 @@ EndProcedure
 ; ---- PASS C (segment 10, mapper modules 8p): THE MMC5's SOUND - two pulses and the PCM, added to the job's samples ----
 ; Run after pass B by RspqCommand while the state's word 252 (the MMC5 state's address) is not 0: an MMC5 cartridge with
 ; the menu's expansion audio on. WHAT: the reference's model (anvil/mapper5_audio.pi4: M5SoundWrite, M5AudioAdvance,
-; M5AudioMix - the CPU twin apusynth.n64 NesM5Twin calls those procedures themselves; this is them in assembly) over the
+; M5AudioMix - the CPU twin apusynth.n64 NesM5Twin calls those procedures themselves; this is them compiled) over the
 ; same samples as passes A and B, from the MMC5's own sound log (unit/apu_cold.n64, u_m5sndwrite: an entry = the
 ; write's cycle, register << 8 | value); each sample's y added to the 16-bit sample pass B wrote into the AI ring, clamped.
 ; HOW, per sample at cycle S (its own cadence, the state's +96 / +100 / +104: passes A / B's arithmetic):
 ;   - the events before S in cycle order: the MMC5 frame clock (every 7,457 cycles from the power-on: +84 the next; a
 ;     clock at the same cycle as a write comes first, as the reference's advance runs it before the write), and the
 ;     log's writes at cycles before S (a write at S comes after the sample: the timing orders them so); before each the
-;     model is advanced to its cycle (nsm_adv), then it applies (nsm_clock / nsm_apply);
-;   - the model advanced to S, then the mix (nsm_out): x = -((area0 + area1) x 380 + pcmArea x 64) / the sample's cycles,
-;     the areas cleared; y = x - lastX + trunc(lastY x 65,210 / 65,536) (the DC blocker; the reference's +65,535 for a
-;     negative product makes its >> 16 a truncation toward 0); y added to the sample's AI word at once (below).
-; ADVANCE (nsm_chan, a span d of cycles inside one sample, so d < 2^8 and every product below is small): per pulse, the
+;     model is advanced to its cycle (NesRspM5Adv), then it applies (NesRspM5Clock / NesRspM5Apply);
+;   - the model advanced to S, then the mix: x = -((area0 + area1) x 380 + pcmArea x 64) / the sample's cycles, the
+;     areas cleared (NesRspM5X); y = x - lastX + trunc(lastY x 65,210 / 65,536) (the DC blocker; the reference's
+;     +65,535 for a negative product makes its >> 16 a truncation toward 0); y added to the sample's AI word (below).
+; ADVANCE (NesRspM5Adv, a span d of cycles inside one sample, so d < 2^8 and every product below is small): per pulse, the
 ; reference's two branches - (a) the length 0 or the period below 4: when the length runs, the ultrasonic mean
 ; (ticks = carry + volume x eighths(duty) x d; area + ticks >> 3; carry = ticks & 7); the timer counts d down and on
 ; reaching 0 or below takes 1 + (-timer) / period steps (timer + steps x period, the step - steps, & 7); (b) else the
 ; exact segments: while d: chunk = min(d, timer); a high step (duty mask bit at the step) adds volume x chunk; the timer
 ; and d less chunk; a timer at 0 steps back one (& 7) and reloads the period (2 x (P + 1)). Volume = $5000 bit 4 ?
 ; bits 0-3 : the envelope's decay. The PCM: area + value x d. The scalar unit has no multiply or divide: products by
-; shift-and-add of the small operand's bits (nsm_mul), the one quotient a sample (x) by shift-and-subtract (nsm_div, 23
+; shift-and-add of the small operand's bits (NesRspM5Mul), the one quotient a sample (x) by shift-and-subtract (NesRspM5Div, 23
 ; steps: the numerator is below 2^23), the timer's steps by subtraction (u < d).
+; THE STEPS (compiled since 2026-12-09; the whole pass did not fit a segment compiled): NesRspSynM5 (segment 15) the
+; start - this state in, the log's head, the first entry; NesRspM5Walk (segment 10) the samples with the model (the
+; advance, the sample's x - a halfword in the x buffer: |x| <= 15 x 2 x 380 + 255 x 64 = 27,720); NesRspM5Event (segment
+; 15) the clock or a write; NesRspM5Out (segment 15) each sample's y from its x in order, its AI word, then the end.
+; THE STOP AND THE RESUME - THE INVARIANT: the walk keeps nothing in a register across a stop. When it meets an event
+; due before the sample (the frame clock, before an entry at its cycle; else the loaded entry before S), it advances
+; the model to the event's cycle, writes its place (+96 the sample's cycle, +100 the fraction, +104 the sample, +120 the
+; cycle integrated to = the event's) and the event's bit (#NS_M5_EVENT: 2 the clock, 4 the write; 1 an entry loaded),
+; and names NesRspM5Event, which applies exactly that event (a write: and loads the next entry), clears its bit and
+; names the walk; the walk reads its place again and tests the events again from the start - the one-loop pass's order
+; ("after an event: the events again"), event by event. The model's state (this state's words, the areas, the sample's
+; cycles) lives in the scratch throughout. The y's need the x's in sample order only (the DC blocker), which NesRspM5Out
+; keeps; the AI words are written after pass B's, as before.
 ; THE AI WORDS: sample i's at the ring + ((i >> 9) & 7) x 2,112 + (i & 511) x 4 (rspsyn's header). Each sample's 8-aligned
 ; pair comes in, y is added to the sample (both halves hold it) and clamped, both halves written, the pair out again (one
-; DMA each way a sample - the code is smaller than a buffered form, which did not fit the segment; ~0.4 ms of RSP a frame
-; on an MMC5-sound game). The job's last sample's word goes to the state's +84 too (pass B puts it back into its slot at
+; DMA each way a sample). The job's last sample's word goes to the state's +84 too (pass B puts it back into its slot at
 ; the next job's odd start). PASS B LEFT ITS STATUS (done, jobs) TO THIS PASS on such a job (its "done" lets the CPU
 ; queue the AI blocks): it goes out last, after every word. The log's entries come in one at a time (8 bytes a DMA: the
 ; writes are tens a frame).
@@ -898,529 +916,295 @@ EndProcedure
 ; 128 the LengthTable (32 bytes). The log's head (written by the CPU) is the word 8 bytes before the ring.
 ; SCRATCH (the #NS_M5_ names): 0 the main state (as pass B left it: +76 done, +80 / +84, +224 the AI ring, +232-240 the
 ; cadence, +244 the status's address, +252 this state's) | #NS_M5 this state | #NS_M5_ENTRY the log entry | #NS_M5_AREA
-; the pulses' areas, #NS_M5_PCM_AREA the PCM's, #NS_M5_CYCLES the sample's cycles | #NS_M5_PAIR_ADDR the pair's address
-; | #NS_M5_PAIR the AI pair | #NS_STATUS_OUT the status (pass B's).
-; REGISTERS: s0 the sample's cycle S, s1 the cadence's fraction, s2 the cycle integrated to, s3 the sample (its index),
-; s4 the next log entry's cycle, s5 the job's samples done (pass B's), s6 the log's tail, s7 its head, a4 1 while an
-; entry is loaded; a5-a7 the leaves' bit temporaries.
-; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the main state in the scratch as pass B left it
-; (#NS_M5_STATE_ADDR not 0), the MMC5 state and its sound log in RDRAM, the AI ring's words pass B wrote. OUT: the
-; samples' AI words with the MMC5's y added, the MMC5 state back in RDRAM, the main state's +80 / +84 and the status
-; out. The caller (RspqCommand, compiled) holds nothing in s0-s7, so this pass uses them as its own and keeps none; it
-; never writes fp and holds nothing in gp (the kernel's scratch); ra goes on the stack across its calls, and nsm_load,
-; nsm_adv, nsm_chan and nsm_out keep theirs the same way. KEEPS fp, sp. USES s0-s7, a0-a7, t0-t3, t8, t9, k0, k1, v0,
-; v1, at, gp. Its DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (gp and at scratch).
-#RSP_SEGMENT_NesRspSynM5 = 10           ; #NES_RSP_SEG_SYNM5
-ProcedureNaked NesRspSynM5()
-  ASM
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the calls below
-    addiu k0, zero, global_rspq_scratch+#NS_M5  ; this state in
-    lw k1, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)
-    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
-    addiu v0, zero, 159                      ; (delay slot) 160 bytes
-    addiu k0, zero, global_rspq_scratch+#NS_M5_ENTRY  ; the log's head (the word before the ring's 8-byte header end)
-    lw k1, global_rspq_scratch+#NS_M5+112(zero)
-    addiu k1, k1, -8
-    jal rspqk_dma_in
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    lw s7, global_rspq_scratch+#NS_M5_ENTRY(zero)     ; the head
-    lw s6, global_rspq_scratch+#NS_M5+108(zero) ; the tail
-    lw s0, global_rspq_scratch+#NS_M5+96(zero)  ; the next sample's cycle
-    lw s1, global_rspq_scratch+#NS_M5+100(zero) ; the cadence's fraction
-    lw s3, global_rspq_scratch+#NS_M5+104(zero) ; samples done here
-    lw s5, global_rspq_scratch+#NS_DONE(zero)      ; the job's: pass B's done
-    lw s2, global_rspq_scratch+#NS_M5+120(zero) ; the cycle integrated to
-    sw zero, global_rspq_scratch+#NS_M5_AREA(zero)   ; the areas and the sample's cycles: 0 at a sample's boundary
-    sw zero, global_rspq_scratch+#NS_M5_AREA+4(zero)
-    sw zero, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
-    sw zero, global_rspq_scratch+#NS_M5_CYCLES(zero)
-    jal nsm_load                             ; the first entry, if any
-    nop                                      ; (the call is alone in its block)
-nsm_sample:
-    beq s3, s5, nsm_end                      ; the job's samples done
-    nop                                      ; (the branch tests the loop's registers)
-nsm_ev:
-    lw t0, global_rspq_scratch+#NS_M5+84(zero)  ; K: the frame clock's next cycle
-    subu t1, t0, s0
-    bgtz t1, nsm_noclk                       ; not before this sample (a clock at S counts: before the mix)
-    nop                                      ; (the branch tests the line before it)
-    beq a4, zero, nsm_clk                    ; no entry: the clock
-    subu t2, s4, t0                          ; (delay slot)
-    bltz t2, nsm_entry                       ; an entry before the clock: first
-    nop
-nsm_clk:
-    subu a0, t0, s2
-    jal nsm_adv                              ; to K ...
-    addu s2, t0, zero                        ; (delay slot)
-    jal nsm_clock                            ; ... then the clock
-    nop
-    j nsm_ev
-    nop
-nsm_noclk:
-    beq a4, zero, nsm_mix
-    subu t2, s4, s0                          ; (delay slot)
-    bgez t2, nsm_mix                         ; the entry at or after S: after this sample
-    nop
-nsm_entry:
-    subu a0, s4, s2
-    jal nsm_adv                              ; to the write ...
-    addu s2, s4, zero                        ; (delay slot)
-    jal nsm_apply                            ; ... then the write (and the next entry loaded)
-    nop
-    j nsm_ev
-    nop
-nsm_mix:
-    subu a0, s0, s2
-    jal nsm_adv                              ; to S
-    addu s2, s0, zero                        ; (delay slot)
-    jal nsm_out                              ; the sample's y, added to its AI word
-    nop
-    lw t0, global_rspq_scratch+#NS_FRAC_STEP(zero)     ; the next sample's cycle (pass A's cadence)
-    addu s1, s1, t0
-    lw t1, global_rspq_scratch+#NS_FRAC_DEN(zero)
-    slt t2, s1, t1
-    lw t3, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
-    bne t2, zero, nsm_cad
-    addu s0, s0, t3                          ; (delay slot) the base interval ...
-    subu s1, s1, t1
-    addiu s0, s0, 1                          ; ... plus one when the fraction carries
-nsm_cad:
-    j nsm_sample
-    addiu s3, s3, 1                          ; (delay slot)
-nsm_end:
-    sw s0, global_rspq_scratch+#NS_M5+96(zero)
-    sw s1, global_rspq_scratch+#NS_M5+100(zero)
-    sw s3, global_rspq_scratch+#NS_M5+104(zero)
-    sw s6, global_rspq_scratch+#NS_M5+108(zero)
-    sw s2, global_rspq_scratch+#NS_M5+120(zero)
-    lw t0, global_rspq_scratch+#NS_M5+116(zero)
-    addiu t0, t0, 1
-    sw t0, global_rspq_scratch+#NS_M5+116(zero) ; jobs
-    addiu k0, zero, global_rspq_scratch+#NS_M5  ; this state out
-    lw k1, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)
-    jal rspqk_dma_out                        ; the kernel's waited DMA out (k0, k1, v0; gp and at scratch)
-    addiu v0, zero, 159                      ; (delay slot) 160 bytes
-    addiu k0, zero, global_rspq_scratch+#NS_DMC_TAIL   ; the main state's +80 / +84 (sample done - 1's word, as now written)
-    lw k1, global_rspqarg+16(zero)
-    addiu k1, k1, 80
-    jal rspqk_dma_out
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    addiu k0, zero, global_rspq_scratch+#NS_STATUS_OUT ; the status, pass B's, last (every word out before it: the DMA waits)
-    lw k1, global_rspq_scratch+#NS_STATUS_ADDR(zero)
-    jal rspqk_dma_out
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; the pulses' areas, #NS_M5_PCM_AREA the PCM's, #NS_M5_CYCLES the sample's cycles | #NS_M5_XBUF the x's | #NS_M5_PAIR the
+; AI pair | #NS_M5_HEAD the log's head, #NS_M5_EVENT the walk's stop, #NS_M5_I0 its first sample | #NS_STATUS_OUT the
+; status (pass B's).
+; CONTRACT (each step). IN: the main state in the scratch as pass B left it (#NS_M5_STATE_ADDR not 0), the MMC5 state
+; and its sound log in RDRAM, the AI ring's words pass B wrote. OUT: the samples' AI words with the MMC5's y added, the
+; MMC5 state back in RDRAM, the main state's +80 / +84 and the status out; the next step at #NB_NEXT_SEG /
+; #NB_NEXT_PROC (none after NesRspM5Out). KEEPS sp, fp (its frame). USES the allocator's pool; its DMAs are the
+; language's waited forms.
+#RSP_SEGMENT_NesRspM5Walk = 10          ; #NES_RSP_SEG_SYNM5W: the walk and the model
+#RSP_SEGMENT_NesRspM5Adv = 10
+#RSP_SEGMENT_NesRspM5Mul = 10
+#RSP_SEGMENT_NesRspM5Div = 10
+#RSP_SEGMENT_NesRspM5X = 10
+#RSP_SEGMENT_NesRspSynM5 = 15           ; #NES_RSP_SEG_SYNM5: the start, the events, the end
+#RSP_SEGMENT_NesRspM5Event = 15
+#RSP_SEGMENT_NesRspM5Clock = 15
+#RSP_SEGMENT_NesRspM5Apply = 15
+#RSP_SEGMENT_NesRspM5Load = 15
+#RSP_SEGMENT_NesRspM5Mul2 = 15
+#RSP_SEGMENT_NesRspM5Out = 15
+; NesRspM5Mul: a x b (a not negative: its bits, each a shift-and-add - the scalar unit has no multiply; b any).
+Procedure.l NesRspM5Mul(a.l, b.l)
+  Protected v.l
+  v = 0
+  While a
+    If a & 1 : v = v + b : EndIf
+    a = (a >> 1) & $7FFFFFFF : b = b << 1
+  Wend
+  ProcedureReturn v
+EndProcedure
 
-    ; ==== nsm_load: the entry at the tail (s6) made the next: a4 = 1, s4 its cycle, its 8 bytes at #NS_M5_ENTRY (one
-    ; DMA, ra on the stack across it: the writes are tens a frame); none (s6 = s7): a4 = 0. CLOBBERS t0, k0, k1, v0,
-    ; at, gp ====
-nsm_load:
-    beq s6, s7, nsm_ret
-    addu a4, zero, zero                      ; (delay slot) none
-    addiu sp, sp, -8
-    sw ra, 4(sp)
-    andi t0, s6, 127
-    sll t0, t0, 3
-    lw k1, global_rspq_scratch+#NS_M5+112(zero)
-    addu k1, k1, t0
-    addiu k0, zero, global_rspq_scratch+#NS_M5_ENTRY
-    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    lw ra, 4(sp)
-    addiu sp, sp, 8
-    lw s4, global_rspq_scratch+#NS_M5_ENTRY(zero)     ; its cycle
-    jr ra
-    addiu a4, zero, 1                        ; (delay slot) an entry is loaded
+; NesRspM5Adv: the model over d cycles (a span inside one sample; 0 or less: nothing): the sample's cycles, the PCM's
+; area (value x d), then each pulse (the reference's M5AudioAdvance, a channel at a time; the pass's header: (a) the
+; length 0 or the period below 4, (b) the exact segments). The channels' loop is in it (not a procedure of its own)
+; so the walk's chain is two frames deep: THE STACK AGAINST THE DATA (Help/RSP.txt).
+Procedure NesRspM5Adv(d.l)
+  Protected m.l, p.l, v.l, t.l, s.l, k.l, u.l, l.l
+  If d > 0
+    PokeL(RspqScratch(#NS_M5_CYCLES), PeekL(RspqScratch(#NS_M5_CYCLES)) + d)
+    PokeL(RspqScratch(#NS_M5_PCM_AREA), PeekL(RspqScratch(#NS_M5_PCM_AREA)) + NesRspM5Mul(PeekL(RspqScratch(#NS_M5 + 72)), d))
+    m = RspqScratch(#NS_M5)                            ; pulse 0's words, then pulse 1's (+4)
+    Repeat
+      p = (PeekL(m + 8) + 1) << 1                      ; the period: 2 (P + 1)
+      v = PeekL(m)                                     ; r
+      s = ((v >> 6) << 3) & 31                         ; the duty's byte (r is a byte: 0, 8, 16, 24)
+      If v & 16 : v = v & 15 : Else : v = PeekL(m + 56) : EndIf   ; the volume: constant, or the envelope's decay
+      If PeekL(m + 16) <> 0 And (PeekL(m + 8) ! $80000000) >= (4 ! $80000000)   ; ---- (b) the exact segments ----
+        k = ($F91E0602 >> s) & 255                     ; the duty's step mask {2, 6, 30, 249}
+        t = PeekL(m + 24) : s = PeekL(m + 32) : l = d  ; the timer, the step, the cycles left
+        Repeat
+          u = l                                        ; chunk = min(left, timer)
+          If t < l : u = t : EndIf
+          If (k >> (s & 31)) & 1                       ; a high step: its area + volume x chunk
+            PokeL(m + #NS_M5_AREA - #NS_M5, PeekL(m + #NS_M5_AREA - #NS_M5) + NesRspM5Mul(v, u))
+          EndIf
+          t = t - u : l = l - u
+          If t = 0 : s = (s - 1) & 7 : t = p : EndIf   ; the timer at 0: a step back, the period again
+        Until l <= 0
+        PokeL(m + 32, s)
+      Else
+        If PeekL(m + 16)                               ; ---- (a) the ultrasonic mean: eighths {1, 2, 4, 6} ----
+          t = NesRspM5Mul(NesRspM5Mul(v, ($06040201 >> s) & 255), d) + PeekL(m + 64)   ; volume x eighths x d + carry
+          PokeL(m + 64, t & 7)                         ; the carry
+          PokeL(m + #NS_M5_AREA - #NS_M5, PeekL(m + #NS_M5_AREA - #NS_M5) + ((t >> 3) & $1FFFFFFF))   ; + ticks >> 3
+        EndIf
+        t = PeekL(m + 24) - d                          ; the timer of (a): down by d
+        If t <= 0                                      ; at 0 or below: 1 + (-timer) / period steps
+          t = -t : k = 1
+          While t >= p : t = t - p : k = k + 1 : Wend
+          t = p - t                                    ; the period less the remainder
+          PokeL(m + 32, (PeekL(m + 32) - k) & 7)
+        EndIf
+      EndIf
+      PokeL(m + 24, t)                                 ; the timer
+      m = m + 4
+    Until m = RspqScratch(#NS_M5 + 8)
+  EndIf
+EndProcedure
 
-    ; ==== nsm_apply: the loaded entry's write (the reference's M5SoundWrite less its IRQ), then the next entry loaded.
-    ; $5000 / $5004: the control; $5002 / $5006 the period's low byte; $5003 / $5007 its high bits and, when enabled, the
-    ; length (LengthTable(value >> 3)), the step 0 and the envelope started; $5010 the PCM mode (bit 0); $5011 the PCM
-    ; value (write mode, not 0); $5015 the enables (a cleared bit clears its length). CLOBBERS t0-t3, k0, k1, v0, at ====
-nsm_apply:
-    lbu t0, global_rspq_scratch+#NS_M5_ENTRY+6(zero)  ; the register (0-21)
-    lbu t1, global_rspq_scratch+#NS_M5_ENTRY+7(zero)  ; the value
-    sltiu t3, t0, 8
-    beq t3, zero, nsm_ap_hi
-    srl t2, t0, 2                            ; (delay slot) the channel
-    sll t2, t2, 2                            ; its word
-    andi t3, t0, 3
-    bne t3, zero, nsm_ap_1
-    addiu t3, t3, -2                         ; (delay slot)
-    j nsm_ap_done                            ; $5000 / $5004
-    sw t1, global_rspq_scratch+#NS_M5+0(t2)     ; (delay slot)
-nsm_ap_1:
-    bltz t3, nsm_ap_done                     ; $5001 / $5005: nothing (no sweep)
-    nop
-    lw k0, global_rspq_scratch+#NS_M5+8(t2)     ; the period
-    bne t3, zero, nsm_ap_3
-    nop
-    andi k0, k0, 0x700                       ; $5002 / $5006: the low byte
-    or k0, k0, t1
-    j nsm_ap_done
-    sw k0, global_rspq_scratch+#NS_M5+8(t2)     ; (delay slot)
-nsm_ap_3:
-    andi k0, k0, 255                         ; $5003 / $5007: the high bits ...
-    andi k1, t1, 7
-    sll k1, k1, 8
-    or k0, k0, k1
-    sw k0, global_rspq_scratch+#NS_M5+8(t2)
-    lw k0, global_rspq_scratch+#NS_M5+76(zero)  ; ... the length when enabled ...
-    srl k1, t2, 2
-    srlv k0, k0, k1
-    andi k0, k0, 1
-    beq k0, zero, nsm_ap_3b
-    srl k1, t1, 3                            ; (delay slot)
-    lbu k1, global_rspq_scratch+#NS_M5+128(k1)  ; LengthTable(value >> 3)
-    sw k1, global_rspq_scratch+#NS_M5+16(t2)
-nsm_ap_3b:
-    sw zero, global_rspq_scratch+#NS_M5+32(t2)  ; ... the step 0, the envelope started
-    addiu k0, zero, 1
-    j nsm_ap_done
-    sw k0, global_rspq_scratch+#NS_M5+40(t2)    ; (delay slot)
-nsm_ap_hi:
-    xori t3, t0, 16
-    bne t3, zero, nsm_ap_11
-    xori t3, t0, 17                          ; (delay slot)
-    andi t1, t1, 1                           ; $5010: the mode (1 = READ mode: refused, the CPU counted it)
-    j nsm_ap_done
-    sw t1, global_rspq_scratch+#NS_M5+80(zero)  ; (delay slot)
-nsm_ap_11:
-    bne t3, zero, nsm_ap_15
-    xori t3, t0, 21                          ; (delay slot)
-    lw t3, global_rspq_scratch+#NS_M5+80(zero)  ; $5011: write mode and not 0
-    bne t3, zero, nsm_ap_done
-    nop
-    beq t1, zero, nsm_ap_done
-    nop
-    j nsm_ap_done
-    sw t1, global_rspq_scratch+#NS_M5+72(zero)  ; (delay slot)
-nsm_ap_15:
-    bne t3, zero, nsm_ap_done                ; $5008-$500F, $5012-$5014: nothing
-    andi t1, t1, 3                           ; (delay slot)
-    sw t1, global_rspq_scratch+#NS_M5+76(zero)  ; $5015: the enables
-    andi t3, t1, 1
-    bne t3, zero, nsm_ap_15b
-    andi t3, t1, 2                           ; (delay slot)
-    sw zero, global_rspq_scratch+#NS_M5+16(zero)
-nsm_ap_15b:
-    bne t3, zero, nsm_ap_done
-    nop
-    sw zero, global_rspq_scratch+#NS_M5+20(zero)
-nsm_ap_done:
-    j nsm_load                               ; the next entry (a tail call)
-    addiu s6, s6, 1                          ; (delay slot) this one consumed
+; NesRspM5Clock: the MMC5 frame clock (the reference's, at M5AudioClock = 0): per pulse the length less one unless 0
+; or halted ($5000 bit 5); the envelope: started - decay 15, divider = bits 0-3; else the divider down, or reloaded with
+; the decay less one (at 0: 15 when looping, bit 5). The next clock 7,457 cycles on.
+Procedure NesRspM5Clock()
+  Protected m.l, r.l, d.l
+  m = RspqScratch(#NS_M5)
+  Repeat
+    r = PeekL(m)
+    If PeekL(m + 16) <> 0 And (r & 32) = 0 : PokeL(m + 16, PeekL(m + 16) - 1) : EndIf
+    If PeekL(m + 40)
+      PokeL(m + 40, 0) : PokeL(m + 56, 15) : PokeL(m + 48, r & 15)
+    Else
+      d = PeekL(m + 48)
+      If d > 0
+        PokeL(m + 48, d - 1)
+      Else
+        PokeL(m + 48, r & 15)                          ; the divider reloaded
+        d = PeekL(m + 56)
+        If d > 0
+          PokeL(m + 56, d - 1)
+        ElseIf r & 32
+          PokeL(m + 56, 15)
+        EndIf
+      EndIf
+    EndIf
+    m = m + 4
+  Until m = RspqScratch(#NS_M5 + 8)
+  PokeL(RspqScratch(#NS_M5 + 84), PeekL(RspqScratch(#NS_M5 + 84)) + 7457)
+EndProcedure
 
-    ; ==== nsm_clock: the MMC5 frame clock (the reference's, at M5AudioClock = 0): per pulse, the length less one unless
-    ; 0 or halted ($5000 bit 5); the envelope: started - decay 15, divider = bits 0-3; else the divider down, or reloaded
-    ; with the decay less one (at 0: 15 when looping, bit 5). The next clock 7,457 cycles on. CLOBBERS t0-t3, k0 ====
-nsm_clock:
-    addu t0, zero, zero
-nsm_ck_c:
-    lw t1, global_rspq_scratch+#NS_M5+0(t0)     ; r
-    lw t2, global_rspq_scratch+#NS_M5+16(t0)    ; the length
-    beq t2, zero, nsm_ck_env
-    andi t3, t1, 32                          ; (delay slot)
-    bne t3, zero, nsm_ck_env
-    addiu t2, t2, -1                         ; (delay slot)
-    sw t2, global_rspq_scratch+#NS_M5+16(t0)
-nsm_ck_env:
-    lw t2, global_rspq_scratch+#NS_M5+40(t0)    ; started?
-    beq t2, zero, nsm_ck_div
-    andi t3, t1, 15                          ; (delay slot) the period
-    sw zero, global_rspq_scratch+#NS_M5+40(t0)
-    addiu t2, zero, 15
-    sw t2, global_rspq_scratch+#NS_M5+56(t0)
-    j nsm_ck_next
-    sw t3, global_rspq_scratch+#NS_M5+48(t0)    ; (delay slot)
-nsm_ck_div:
-    lw t2, global_rspq_scratch+#NS_M5+48(t0)
-    blez t2, nsm_ck_rl
-    addiu t2, t2, -1                         ; (delay slot)
-    j nsm_ck_next
-    sw t2, global_rspq_scratch+#NS_M5+48(t0)    ; (delay slot)
-nsm_ck_rl:
-    sw t3, global_rspq_scratch+#NS_M5+48(t0)    ; the divider reloaded
-    lw t2, global_rspq_scratch+#NS_M5+56(t0)
-    blez t2, nsm_ck_loop
-    addiu t2, t2, -1                         ; (delay slot)
-    j nsm_ck_next
-    sw t2, global_rspq_scratch+#NS_M5+56(t0)    ; (delay slot)
-nsm_ck_loop:
-    andi t3, t1, 32
-    beq t3, zero, nsm_ck_next
-    addiu t2, zero, 15                       ; (delay slot)
-    sw t2, global_rspq_scratch+#NS_M5+56(t0)
-nsm_ck_next:
-    addiu t0, t0, 4
-    sltiu t1, t0, 8
-    bne t1, zero, nsm_ck_c
-    nop
-    lw t0, global_rspq_scratch+#NS_M5+84(zero)
-    addiu t0, t0, 7457
-    jr ra
-    sw t0, global_rspq_scratch+#NS_M5+84(zero)  ; (delay slot)
+; NesRspM5Load: the entry at the log's tail made the next: its 8 bytes at #NS_M5_ENTRY (one waited DMA: the writes are
+; tens a frame), and 1; none (the tail at the head, #NS_M5_HEAD): 0.
+Procedure.l NesRspM5Load()
+  Protected t.l
+  t = PeekL(RspqScratch(#NS_M5 + 108))
+  If t = PeekL(RspqScratch(#NS_M5_HEAD)) : ProcedureReturn 0 : EndIf
+  rsp_dma_in(RspqScratch(#NS_M5_ENTRY), PeekL(RspqScratch(#NS_M5 + 112)) + ((t & 127) << 3), 8)
+  ProcedureReturn 1
+EndProcedure
 
-    ; ==== nsm_adv: the model over a0 cycles (a span inside one sample; 0: nothing): both pulses (nsm_chan), the PCM's
-    ; area, the sample's cycles. ra on the stack across its calls. CLOBBERS t0-t3, t8, t9, a0-a3, a5-a7, v0, v1, k0, k1 ====
-nsm_adv:
-    blez a0, nsm_ret
-    nop                                      ; (the branch tests the argument)
-    addiu sp, sp, -8
-    sw ra, 4(sp)
-    lw t0, global_rspq_scratch+#NS_M5_CYCLES(zero)
-    addu t0, t0, a0
-    sw t0, global_rspq_scratch+#NS_M5_CYCLES(zero)     ; the sample's cycles
-    lw a2, global_rspq_scratch+#NS_M5+72(zero)
-    jal nsm_mul                              ; the PCM: value x d
-    addu a3, a0, zero                        ; (delay slot)
-    lw t0, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
-    addu t0, t0, v0
-    sw t0, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
-    jal nsm_chan
-    addu a1, zero, zero                      ; (delay slot) pulse 0
-    jal nsm_chan
-    addiu a1, zero, 4                        ; (delay slot) pulse 1
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
-nsm_ret:
-    jr ra                                    ; the shared bare return (the leaves' early-outs branch to it)
-    nop                                      ; (alone in its block)
+; NesRspM5Apply: the loaded entry's write (the reference's M5SoundWrite less its IRQ; the pass's header), its entry
+; consumed. $5000 / $5004 the control; $5002 / $5006 the period's low byte; $5003 / $5007 its high bits and, when
+; enabled, the length (LengthTable(value >> 3)), the step 0 and the envelope started; $5010 the PCM mode (bit 0); $5011
+; the PCM value (write mode, not 0); $5015 the enables (a cleared bit clears its length).
+Procedure NesRspM5Apply()
+  Protected a.l, v.l, m.l
+  a = PeekA(RspqScratch(#NS_M5_ENTRY + 6)) : v = PeekA(RspqScratch(#NS_M5_ENTRY + 7))   ; the register (0-21), the value
+  If a < 8
+    m = RspqScratch(#NS_M5) + ((a >> 2) << 2)          ; the channel's words
+    a = a & 3
+    If a = 0
+      PokeL(m, v)                                      ; $5000 / $5004
+    ElseIf a = 2
+      PokeL(m + 8, (PeekL(m + 8) & $700) | v)          ; $5002 / $5006: the low byte
+    ElseIf a = 3
+      PokeL(m + 8, (PeekL(m + 8) & 255) | ((v & 7) << 8))   ; $5003 / $5007: the high bits ...
+      If (PeekL(RspqScratch(#NS_M5 + 76)) >> (((m - RspqScratch(#NS_M5)) >> 2) & 31)) & 1   ; ... the length when enabled ...
+        PokeL(m + 16, PeekA(RspqScratch(#NS_M5 + 128) + (v >> 3)))
+      EndIf
+      PokeL(m + 32, 0) : PokeL(m + 40, 1)              ; ... the step 0, the envelope started
+    EndIf                                              ; ($5001 / $5005: nothing, no sweep)
+  ElseIf a = 16
+    PokeL(RspqScratch(#NS_M5 + 80), v & 1)             ; $5010: the mode (1 = READ mode: refused, the CPU counted it)
+  ElseIf a = 17
+    If PeekL(RspqScratch(#NS_M5 + 80)) = 0 And v <> 0 : PokeL(RspqScratch(#NS_M5 + 72), v) : EndIf   ; $5011
+  ElseIf a = 21
+    v = v & 3 : PokeL(RspqScratch(#NS_M5 + 76), v)     ; $5015: the enables
+    If (v & 1) = 0 : PokeL(RspqScratch(#NS_M5 + 16), 0) : EndIf
+    If (v & 2) = 0 : PokeL(RspqScratch(#NS_M5 + 20), 0) : EndIf
+  EndIf                                                ; ($5008-$500F, $5012-$5014: nothing)
+  PokeL(RspqScratch(#NS_M5 + 108), PeekL(RspqScratch(#NS_M5 + 108)) + 1)   ; this one consumed
+EndProcedure
 
-    ; ==== nsm_chan: pulse a1 / 4 over a0 cycles (the reference's M5AudioAdvance, one channel; header above). Keeps a0,
-    ; a1. ra on the stack across its calls. CLOBBERS t0-t3, t8, t9, a2, a3, a5, a7, v0, v1, k0, k1 ====
-nsm_chan:
-    addiu sp, sp, -8
-    sw ra, 4(sp)
-    lw t0, global_rspq_scratch+#NS_M5+8(a1)     ; P
-    addiu t1, t0, 1
-    sll t1, t1, 1                            ; the period: 2 (P + 1)
-    lw t3, global_rspq_scratch+#NS_M5+0(a1)     ; r
-    andi v1, t3, 16
-    bne v1, zero, nsm_ch_cv
-    andi v1, t3, 15                          ; (delay slot) constant volume ...
-    lw v1, global_rspq_scratch+#NS_M5+56(a1)    ; ... or the envelope's decay
-nsm_ch_cv:
-    srl t8, t3, 6                            ; the duty, 0-3
-    sll t8, t8, 3
-    lw t2, global_rspq_scratch+#NS_M5+16(a1)    ; the length
-    beq t2, zero, nsm_ch_tm                  ; silent: the timer runs on
-    sltiu t9, t0, 4                          ; (delay slot)
-    bne t9, zero, nsm_ch_us                  ; ultrasonic: the mean
-    nop
-    ; ---- (b) the exact segments: mask {2, 6, 30, 249} by the duty ----
-    lui t9, 0xF91E
-    ori t9, t9, 0x0602
-    srlv t9, t9, t8
-    andi t9, t9, 255                         ; the duty's step mask
-    lw t3, global_rspq_scratch+#NS_M5+24(a1)    ; the timer
-    lw t2, global_rspq_scratch+#NS_M5+32(a1)    ; the step
-    addu t8, a0, zero                        ; cycles left
-nsm_ch_seg:
-    addu k1, t8, zero                        ; chunk = min(left, timer)
-    slt k0, t3, t8
-    beq k0, zero, nsm_ch_ck
-    nop
-    addu k1, t3, zero
-nsm_ch_ck:
-    srlv k0, t9, t2
-    andi k0, k0, 1
-    beq k0, zero, nsm_ch_lo                  ; a low step
-    nop
-    addu a2, v1, zero                        ; a high step: the area + volume x chunk
-    jal nsm_mul
-    addu a3, k1, zero                        ; (delay slot)
-    lw k0, global_rspq_scratch+#NS_M5_AREA(a1)
-    addu k0, k0, v0
-    sw k0, global_rspq_scratch+#NS_M5_AREA(a1)
-nsm_ch_lo:
-    subu t3, t3, k1
-    subu t8, t8, k1
-    bne t3, zero, nsm_ch_sn
-    nop
-    addiu t2, t2, -1                         ; the timer at 0: a step back, the period again
-    andi t2, t2, 7
-    addu t3, t1, zero
-nsm_ch_sn:
-    bgtz t8, nsm_ch_seg
-    nop                                      ; (the branch tests the cycles left)
-    sw t3, global_rspq_scratch+#NS_M5+24(a1)
-    sw t2, global_rspq_scratch+#NS_M5+32(a1)
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
-nsm_ch_us:
-    ; ---- (a) the ultrasonic mean: eighths {1, 2, 4, 6} by the duty ----
-    lui t9, 0x0604
-    ori t9, t9, 0x0201
-    srlv t9, t9, t8
-    andi t9, t9, 255
-    addu a2, v1, zero                        ; volume x eighths (at most 90) ...
-    jal nsm_mul
-    addu a3, t9, zero                        ; (delay slot)
-    addu a2, v0, zero                        ; ... x d
-    jal nsm_mul
-    addu a3, a0, zero                        ; (delay slot)
-    lw k0, global_rspq_scratch+#NS_M5+64(a1)    ; + the carry
-    addu v0, v0, k0
-    andi k0, v0, 7
-    sw k0, global_rspq_scratch+#NS_M5+64(a1)    ; the carry: ticks & 7
-    srl v0, v0, 3
-    lw k0, global_rspq_scratch+#NS_M5_AREA(a1)
-    addu k0, k0, v0
-    sw k0, global_rspq_scratch+#NS_M5_AREA(a1)       ; the area + ticks >> 3
-    lw t0, global_rspq_scratch+#NS_M5+8(a1)     ; (the period again: nsm_mul kept t1)
-nsm_ch_tm:
-    ; ---- the timer of (a): down by d; at 0 or below, 1 + (-timer) / period steps: timer = period - (-timer) mod period ----
-    lw t3, global_rspq_scratch+#NS_M5+24(a1)
-    subu t3, t3, a0
-    bgtz t3, nsm_ch_ts
-    subu k0, zero, t3                        ; (delay slot) u = -timer
-    addiu k1, zero, 1                        ; the steps
-nsm_ch_tq:
-    slt a7, k0, t1
-    bne a7, zero, nsm_ch_tr
-    nop                                      ; (the branch tests the line before it)
-    subu k0, k0, t1
-    j nsm_ch_tq
-    addiu k1, k1, 1                          ; (delay slot)
-nsm_ch_tr:
-    subu t3, t1, k0                          ; the period less the remainder
-    lw t2, global_rspq_scratch+#NS_M5+32(a1)
-    subu t2, t2, k1
-    andi t2, t2, 7
-    sw t2, global_rspq_scratch+#NS_M5+32(a1)
-nsm_ch_ts:
-    sw t3, global_rspq_scratch+#NS_M5+24(a1)
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspM5Div: n / d (unsigned, n below 2^23 - its bits 22 .. 0, a quotient bit a step; d = 0: 0).
+Procedure.l NesRspM5Div(n.l, d.l)
+  Protected q.l, r.l, i.l
+  q = 0 : r = 0
+  If d
+    i = 22
+    Repeat
+      r = (r << 1) | ((n >> (i & 31)) & 1)
+      q = q << 1
+      If (r ! $80000000) >= (d ! $80000000) : r = r - d : q = q | 1 : EndIf
+      i = i - 1
+    Until i < 0
+  EndIf
+  ProcedureReturn q
+EndProcedure
 
-    ; ==== nsm_mul: v0 = a2 x a3 (a2 below 256 - its bits, each a shift-and-add; a3 any). A leaf: CLOBBERS v0, a2, a3, a5 ====
-nsm_mul:
-    addu v0, zero, zero
-nsm_mu_l:
-    beq a2, zero, nsm_ret
-    andi a5, a2, 1                           ; (delay slot) the bit
-    beq a5, zero, nsm_mu_n
-    srl a2, a2, 1                            ; (delay slot)
-    addu v0, v0, a3
-nsm_mu_n:
-    j nsm_mu_l
-    sll a3, a3, 1                            ; (delay slot)
+; NesRspM5X: sample i's x (the reference's M5AudioMix before its DC blocker): -((area0 + area1) x 380 + pcmArea x 64) /
+; the sample's cycles, into the x buffer (a halfword: |x| is at most 15 x 2 x 380 + 255 x 64 = 27,720); the areas and
+; the sample's cycles cleared.
+Procedure NesRspM5X(i.l)
+  PokeW(RspqScratch(#NS_M5_XBUF) + ((i - PeekL(RspqScratch(#NS_M5_I0))) << 1), -NesRspM5Div(NesRspM5Mul(380, PeekL(RspqScratch(#NS_M5_AREA)) + PeekL(RspqScratch(#NS_M5_AREA + 4))) + (PeekL(RspqScratch(#NS_M5_PCM_AREA)) << 6), PeekL(RspqScratch(#NS_M5_CYCLES))))
+  PokeL(RspqScratch(#NS_M5_AREA), 0) : PokeL(RspqScratch(#NS_M5_AREA + 4), 0)
+  PokeL(RspqScratch(#NS_M5_PCM_AREA), 0) : PokeL(RspqScratch(#NS_M5_CYCLES), 0)
+EndProcedure
 
-    ; ==== nsm_out: the sample's y (the reference's M5AudioMix, its DC blocker at the 20 kHz pole 65,210) into the y
-    ; buffer; the areas and the sample's cycles cleared. ra on the stack across its calls. CLOBBERS t0-t3, t8, t9, a2,
-    ; a3, a5, a6, v0, k0, k1, at, gp ====
-nsm_out:
-    addiu sp, sp, -8
-    sw ra, 4(sp)
-    lw t0, global_rspq_scratch+#NS_M5_AREA(zero)
-    lw t1, global_rspq_scratch+#NS_M5_AREA+4(zero)
-    addiu a2, zero, 380
-    jal nsm_mul
-    addu a3, t0, t1                          ; (delay slot) (area0 + area1) x 380
-    lw t2, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
-    sll t2, t2, 6                            ; + pcmArea x 64
-    addu a2, v0, t2                          ; N
-    lw a3, global_rspq_scratch+#NS_M5_CYCLES(zero)     ; the sample's cycles
-    jal nsm_div
-    addu v0, zero, zero                      ; (delay slot)
-    subu t0, zero, v0                        ; x = -(N / cycles) (0 when no cycle: nsm_div gives 0)
-    sw zero, global_rspq_scratch+#NS_M5_AREA(zero)
-    sw zero, global_rspq_scratch+#NS_M5_AREA+4(zero)
-    sw zero, global_rspq_scratch+#NS_M5_PCM_AREA(zero)
-    sw zero, global_rspq_scratch+#NS_M5_CYCLES(zero)
-    lw t1, global_rspq_scratch+#NS_M5+92(zero)  ; lastY: trunc(lastY x 65,210 / 65,536) = sign x (u - ceil(u x 326 / 65,536))
-    sra t2, t1, 31                           ; the sign (0 / -1)
-    xor t3, t1, t2
-    subu t3, t3, t2                          ; u = |lastY|
-    addiu a2, zero, 326
-    jal nsm_mul
-    addu a3, t3, zero                        ; (delay slot) u x 326
-    ori t9, zero, 0xFFFF
-    addu t8, v0, t9
-    srl t8, t8, 16                           ; ceil(u x 326 / 65,536)
-    subu t3, t3, t8                          ; u - it
-    xor t3, t3, t2
-    subu t3, t3, t2                          ; with lastY's sign
-    lw t1, global_rspq_scratch+#NS_M5+88(zero)  ; lastX
-    subu t1, t0, t1
-    addu t1, t1, t3                          ; y = x - lastX + that
-    sw t0, global_rspq_scratch+#NS_M5+88(zero)
-    sw t1, global_rspq_scratch+#NS_M5+92(zero)
-    ; ---- the sample's AI word: its 8-aligned pair in, y added to the sample (the word's first half) and clamped, both
-    ; halves written, the pair out (the pair's other word goes back as it was) ----
-    addu a3, t1, zero                        ; y
-    srl t1, s3, 9
-    andi t1, t1, 7
-    sll t2, t1, 11                           ; the block x 2,112 = x 2,048 + x 64
-    sll t1, t1, 6
-    addu t2, t2, t1
-    andi t1, s3, 510
-    sll t1, t1, 2
-    addu t2, t2, t1
-    lw k1, global_rspq_scratch+#NS_AI_RING(zero)     ; the AI ring
-    addu k1, k1, t2
-    sw k1, global_rspq_scratch+#NS_M5_PAIR_ADDR(zero)
-    addiu k0, zero, global_rspq_scratch+#NS_M5_PAIR
-    jal rspqk_dma_in                         ; the pair in (the kernel's waited DMA)
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    andi t1, s3, 1
-    sll t1, t1, 2
-    lh t2, global_rspq_scratch+#NS_M5_PAIR(t1)      ; the sample
-    addu t2, t2, a3
-    addiu t3, zero, 32767
-    slt t0, t3, t2
-    bne t0, zero, nsm_o_c                    ; above 32,767 ...
-    addiu t0, zero, -32768                   ; (delay slot)
-    slt t3, t2, t0
-    beq t3, zero, nsm_o_w
-    nop
-    addu t3, t0, zero                        ; ... or below -32,768: clamped
-nsm_o_c:
-    addu t2, t3, zero
-nsm_o_w:
-    andi t2, t2, 0xFFFF
-    sll t3, t2, 16
-    or t2, t2, t3                            ; the stereo word
-    sw t2, global_rspq_scratch+#NS_M5_PAIR(t1)
-    addiu t3, s5, -1
-    bne s3, t3, nsm_o_out
-    nop
-    sw t2, global_rspq_scratch+#NS_LAST_WORD(zero)      ; the job's last sample: the state's +84 (pass B's odd start)
-nsm_o_out:
-    lw k1, global_rspq_scratch+#NS_M5_PAIR_ADDR(zero)
-    addiu k0, zero, global_rspq_scratch+#NS_M5_PAIR
-    jal rspqk_dma_out                        ; the pair out (the kernel's waited DMA)
-    addiu v0, zero, 7                        ; (delay slot) 8 bytes
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspM5Walk (segment 10) - PASS C'S WALK: the samples from the state's +104 to the job's done (pass B's), the model
+; advanced through each and its x kept (NesRspM5X); it STOPS at an event due before the sample - the frame clock (a
+; clock at S too: before the mix; before an entry at its cycle) or the loaded entry's write - with the model advanced
+; to the event's cycle, and names NesRspM5Event (segment 15), which applies it and names the walk again (the pass's
+; header: THE STOP AND THE RESUME). After the last sample: NesRspM5Out.
+Procedure NesRspM5Walk()
+  Protected cyc.l, frac.l, i.l, at.l, k.l, go.l
+  cyc = PeekL(RspqScratch(#NS_M5 + 96)) : frac = PeekL(RspqScratch(#NS_M5 + 100))   ; the next sample's cycle, the fraction
+  i = PeekL(RspqScratch(#NS_M5 + 104)) : at = PeekL(RspqScratch(#NS_M5 + 120))   ; samples done here, the cycle integrated to
+  go = 1
+  While go
+    k = PeekL(RspqScratch(#NS_M5 + 84))                ; K: the frame clock's next cycle
+    If i = PeekL(RspqScratch(#NS_DONE))                ; the job's samples done (pass B's): the out step
+      go = 0
+      PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_SYNM5) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspM5Out)
+    ElseIf k - cyc <= 0 And (PeekL(RspqScratch(#NS_M5_EVENT)) = 0 Or PeekL(RspqScratch(#NS_M5_ENTRY)) - k >= 0)
+      NesRspM5Adv(k - at) : at = k                     ; the clock (an entry not before it): to K, then stop
+      PokeL(RspqScratch(#NS_M5_EVENT), PeekL(RspqScratch(#NS_M5_EVENT)) | 2)
+      go = 0
+    ElseIf PeekL(RspqScratch(#NS_M5_EVENT)) <> 0 And PeekL(RspqScratch(#NS_M5_ENTRY)) - cyc < 0
+      k = PeekL(RspqScratch(#NS_M5_ENTRY))             ; the entry before S (and the clock): to its cycle, then stop
+      NesRspM5Adv(k - at) : at = k
+      PokeL(RspqScratch(#NS_M5_EVENT), 5)
+      go = 0
+    Else                                               ; ---- the sample: to S, its x ----
+      NesRspM5Adv(cyc - at) : at = cyc
+      NesRspM5X(i)
+      frac = frac + PeekL(RspqScratch(#NS_FRAC_STEP))  ; the next sample's cycle (pass A's cadence)
+      cyc = cyc + PeekL(RspqScratch(#NS_SAMPLE_BASE))
+      If frac >= PeekL(RspqScratch(#NS_FRAC_DEN)) : frac = frac - PeekL(RspqScratch(#NS_FRAC_DEN)) : cyc = cyc + 1 : EndIf
+      i = i + 1
+    EndIf
+  Wend
+  PokeL(RspqScratch(#NS_M5 + 96), cyc) : PokeL(RspqScratch(#NS_M5 + 100), frac)   ; the walk's place, for the resume
+  PokeL(RspqScratch(#NS_M5 + 104), i) : PokeL(RspqScratch(#NS_M5 + 120), at)      ; (and the state's words)
+  If PeekL(RspqScratch(#NS_M5_EVENT)) & 6
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_SYNM5) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspM5Event)
+  EndIf
+EndProcedure
 
-    ; ==== nsm_div: v0 = a2 / a3 (unsigned, a2 below 2^23; a3 = 0: 0), shift-and-subtract, a quotient bit a step. A leaf:
-    ; CLOBBERS v0, t8, t9, a6 ====
-nsm_div:
-    beq a3, zero, nsm_ret
-    addu t8, zero, zero                      ; (delay slot) the remainder
-    addiu t9, zero, 22                       ; bit 22 first
-nsm_dv_l:
-    sll t8, t8, 1
-    srlv a6, a2, t9
-    andi a6, a6, 1
-    or t8, t8, a6
-    sltu a6, t8, a3
-    bne a6, zero, nsm_dv_z
-    sll v0, v0, 1                            ; (delay slot)
-    subu t8, t8, a3
-    ori v0, v0, 1
-nsm_dv_z:
-    bgtz t9, nsm_dv_l
-    addiu t9, t9, -1                         ; (delay slot)
-    jr ra
-    nop                                      ; (the return is alone in its block)
-  EndASM
+; NesRspM5Event (segment 15): the one event the walk stopped at, the model already advanced to its cycle: the frame
+; clock (#NS_M5_EVENT's 2) or the loaded entry's write (its 4) and the next entry loaded; then the walk again.
+Procedure NesRspM5Event()
+  If PeekL(RspqScratch(#NS_M5_EVENT)) & 2
+    PokeL(RspqScratch(#NS_M5_EVENT), PeekL(RspqScratch(#NS_M5_EVENT)) & 1)
+    NesRspM5Clock()
+  Else
+    NesRspM5Apply()
+    PokeL(RspqScratch(#NS_M5_EVENT), NesRspM5Load())
+  EndIf
+  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_SYNM5W) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspM5Walk)
+EndProcedure
+
+; NesRspM5Mul2: NesRspM5Mul's copy for segment 15 (each segment its own).
+Procedure.l NesRspM5Mul2(a.l, b.l)
+  Protected v.l
+  v = 0
+  While a
+    If a & 1 : v = v + b : EndIf
+    a = (a >> 1) & $7FFFFFFF : b = b << 1
+  Wend
+  ProcedureReturn v
+EndProcedure
+
+; NesRspM5Out (segment 15) - PASS C'S END: each of the job's samples (from the walk's first) its y by the DC blocker at
+; the 20 kHz pole 65,210 from its x, added to its AI word (its 8-aligned pair in, the sample - the word's first half -
+; plus y clamped into both halves, the pair out; the job's last sample's word also to the state's +84); then this state
+; out, the main state's +80 / +84 and pass B's status, last.
+Procedure NesRspM5Out()
+  Protected i.l, x.l, y.l, s.l
+  i = PeekL(RspqScratch(#NS_M5_I0))
+  While i <> PeekL(RspqScratch(#NS_DONE))
+    x = (PeekW(RspqScratch(#NS_M5_XBUF) + ((i - PeekL(RspqScratch(#NS_M5_I0))) << 1)) << 16) >> 16   ; the sample's x
+                                                       ; (PeekW reads the halfword unsigned: its sign made here)
+    y = PeekL(RspqScratch(#NS_M5 + 92))                ; lastY: trunc(lastY x 65,210 / 65,536) = sign x (u - ceil(u x 326 / 65,536))
+    s = y >> 31                                        ; the sign (0 / -1)
+    y = (y ! s) - s                                    ; u = |lastY|
+    y = y - (((NesRspM5Mul2(326, y) + $FFFF) >> 16) & $FFFF)
+    y = (y ! s) - s + x - PeekL(RspqScratch(#NS_M5 + 88))   ; y = x - lastX + that
+    PokeL(RspqScratch(#NS_M5 + 88), x) : PokeL(RspqScratch(#NS_M5 + 92), y)
+    s = (i >> 9) & 7                                   ; the AI block (x 2,112 = x 2,048 + x 64), the pair in it
+    x = PeekL(RspqScratch(#NS_AI_RING)) + (s << 11) + (s << 6) + ((i & 510) << 2)
+    rsp_dma_in(RspqScratch(#NS_M5_PAIR), x, 8)
+    s = RspqScratch(#NS_M5_PAIR) + ((i & 1) << 2)      ; the sample's word
+    y = ((PeekW(s) << 16) >> 16) + y                   ; the sample (signed, as above) + y
+    If y > 32767
+      y = 32767
+    ElseIf y < -32768
+      y = -32768
+    EndIf
+    y = y & $FFFF : y = y | (y << 16)                  ; the stereo word
+    PokeL(s, y)
+    If i = PeekL(RspqScratch(#NS_DONE)) - 1 : PokeL(RspqScratch(#NS_LAST_WORD), y) : EndIf   ; the job's last sample
+    rsp_dma_out(RspqScratch(#NS_M5_PAIR), x, 8)
+    i = i + 1
+  Wend
+  PokeL(RspqScratch(#NS_M5 + 116), PeekL(RspqScratch(#NS_M5 + 116)) + 1)   ; jobs
+  rsp_dma_out(RspqScratch(#NS_M5), PeekL(RspqScratch(#NS_M5_STATE_ADDR)), 160)   ; this state out
+  rsp_dma_out(RspqScratch(#NS_DMC_TAIL), RspqArg(4) + 80, 8)   ; the main state's +80 / +84 (sample done - 1's word)
+  rsp_dma_out(RspqScratch(#NS_STATUS_OUT), PeekL(RspqScratch(#NS_STATUS_ADDR)), 8)   ; the status, pass B's, last
+EndProcedure
+
+; NesRspSynM5 (segment 15) - PASS C'S START: this state in, the log's head, the areas and the sample's cycles 0 (a
+; sample's boundary), the walk's first sample kept (#NS_M5_I0: the x buffer's sample 0), the first entry loaded; then
+; the walk.
+Procedure NesRspSynM5()
+  rsp_dma_in(RspqScratch(#NS_M5), PeekL(RspqScratch(#NS_M5_STATE_ADDR)), 160)   ; this state in
+  rsp_dma_in(RspqScratch(#NS_M5_ENTRY), PeekL(RspqScratch(#NS_M5 + 112)) - 8, 8)   ; the log's head (the word before
+  PokeL(RspqScratch(#NS_M5_HEAD), PeekL(RspqScratch(#NS_M5_ENTRY)))                ; the ring's 8-byte header end)
+  PokeL(RspqScratch(#NS_M5_I0), PeekL(RspqScratch(#NS_M5 + 104)))   ; samples done here: the walk's first
+  PokeL(RspqScratch(#NS_M5_AREA), 0) : PokeL(RspqScratch(#NS_M5_AREA + 4), 0)
+  PokeL(RspqScratch(#NS_M5_PCM_AREA), 0) : PokeL(RspqScratch(#NS_M5_CYCLES), 0)
+  PokeL(RspqScratch(#NS_M5_EVENT), NesRspM5Load())     ; the first entry, if any (1: loaded)
+  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_SYNM5W) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspM5Walk)
 EndProcedure
