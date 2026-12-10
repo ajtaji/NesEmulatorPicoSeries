@@ -1219,8 +1219,8 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
     ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
     ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
-    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t2, v1, t3
-    ; in the listing; t8, v1, t2 before the sprite step P was compiled: the pool's choice moves with the code before
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t8, t9, t2
+    ; in the listing since step S was compiled: the pool's choice moves with the code before
     ; it), none of which the contract names: the whole pool - t2, t3, t8, t9, v1 - is kept on the stack around the
     ; form, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header). CLOBBERS t0, t1,
     ; k0, k1, v0 and the forms' at. ====
