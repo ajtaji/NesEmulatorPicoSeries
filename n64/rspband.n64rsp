@@ -88,15 +88,16 @@
 ;  the allocator's pool: t2, t3, t8, t9, v1 - which of them a statement takes is read in the listing - and the forms'
 ;  at (the DMA forms keep ra in it across their jal; rsp_dma_wait polls in it). THE ROUTINE KEEPS WHAT ITS CALLERS
 ;  HOLD: every register a statement takes that the routine's contract does not name as clobbered is saved before the
-;  statement and loaded after it (nbsend: t2, t3; nsb_flush: the whole pool; NesRspHand: t2; NesRspBandE: v1; the strided DMAs' sites:
+;  statement and loaded after it (nbsend: t2, t3, v1; nsb_flush: the whole pool; NesRspHand: t2; the strided DMAs' sites:
 ;  what each one's comment names), and the routine's own values in the pool are read only after it. at is the
 ;  kernel's scratch: no routine holds a value in it.
 ;  The subroutines' contracts:
 ;    nbw     (a0, a1) one doubleword out; a half it fills goes out through nbsend, which returns for it. CLOBBERS
 ;            k0, k1, t8, t9, v0 (and at, the forms').
 ;    nbsend  the half being filled out (what fits under the area's end) by the language's unwaited DMA, the other
-;            half next. CLOBBERS nbw's: its form's t2 and t3 are kept in nb_keep2 / nb_keep3 around it (nbflush
-;            holds v1 and t3 across it, nbload and nbdesc t3, the strip code t2).
+;            half next. CLOBBERS nbw's: t2, t3 and v1, the pool's three its contract does not name, are kept in
+;            nb_keep2 / nb_keep3 / nb_keep1 around its form whichever the listing takes (nbflush holds v1 and t3
+;            across it, nbload and nbdesc t3, the strip code t2).
 ;    nbsp / nbst (t9 = 1 << tile) / nbsl  the syncs owed (SYNC_PIPE / SYNC_TILE / SYNC_LOAD), as the twin's
 ;            NesTwinSync*: tail calls of nbw. CLOBBER nbw's, a0, a1.
 ;    nbtab   (a0 = key, < 0 none; a1 = value) every bank slot of the key's bank: its table entry = a1. CLOBBERS
@@ -178,7 +179,7 @@ Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
 Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend, nsb_flush): the form
                                         ; takes expressions, and a naked procedure has no locals
-Global nb_keep2.l, nb_keep3.l           ; nbsend's callers' t2 / t3 across its DMA form (the resident code has no room for
+Global nb_keep2.l, nb_keep3.l, nb_keep1.l   ; nbsend's callers' t2 / t3 / v1 across its DMA form (the resident code has no room for
                                         ; a stack frame's two more instructions; nbsend calls nothing that calls it back)
 Global nb_sig.l                         ; SP_STATUS as the hand read it (rsp_cop0(4): the language's read, for the assembly's test)
 Global ns_clock0.l, ns_clk.l            ; the synthesis job's DPC_CLOCK at its start (pass A), its ticks (pass B): rsp_cop0(12)
@@ -215,6 +216,7 @@ EndProcedure
 ; all). The vector registers an entry reads or writes are the opaque call's ($v4-$v31): $v16 (sreg's vector
 ; counterpart, vreg_set) is the program's own and no compiled code writes it.
 AsmEntry nbw(a0, a1) Clobbers k0, k1, t8, t9, v0, at, gp, s6, s7
+AsmEntry nbsend() Clobbers k0, k1, t8, t9, v0, at, gp, s6, s7
 AsmEntry nbsp() Clobbers a0, a1, k0, k1, t8, t9, v0, at, gp, s6, s7
 AsmEntry nbst(t9) Clobbers a0, a1, k0, k1, t8, v0, at, gp, s6, s7
 AsmEntry nbsl() Clobbers a0, a1, k0, k1, t8, t9, v0, at, gp, s6, s7
@@ -1665,68 +1667,38 @@ nbs_tk:
 EndProcedure
 
 ; NesRspBandE (code segment 6, with NesRspBandS) - the band's end after segment 7: the staging's rest and the status
-; out, then the hand (N.60, N.62).
-; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: the band's s6 / s7 (the staging's write pointer
-; and its half's end), nb_odram / nb_out / nb_lim / nb_over / nb_clk0 / nb_clk / nb_idx / nb_set / nb_att / nb_hnd.
-; OUT: the status's 16 bytes at the area's end (+0 the frame's words, +4 the words that did not fit, +8 the frame's
-; RDP clock ticks, +12 the bands done), nb_clk, nb_wr, nb_hnd and the RDP's DPC through RspqRdpHand; it names no next
-; step (+1012 stays 0: the job ends). KEEPS s0-s7, v1 and sp; ra goes on the stack across the calls. USES a0, a1,
-; t0-t3, t8, t9, k0, k1, v0, at, gp - the kernel's DMA routines (rspqk_dma_idle, rspqk_dma_out) use gp and at as
-; scratch, and this step holds nothing in either. The clock statement takes t2, t3, t8, t9 and v1 (the listing): v1,
-; which the contract does not name, is kept in the frame's free word 0(sp) around it (THE ROUTINE KEEPS WHAT ITS
-; CALLERS HOLD, the file's header), and the step's own values are read after it. RspqRdpHand is compiled (a0, a1, t0, t1 and its frame): t1, t3 and t9 hold
-; across it. The DMA out is waited, so the status lands after every word before it.
-ProcedureNaked NesRspBandE()
-  ASM
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the calls below
-    jal nbsend                               ; the staging's rest out, unwaited
-    nop                                      ; (the call's block holds only the stack entry, which no call's slot may take)
-    jal rspqk_dma_idle                       ; every DMA landed before the status goes out behind them
-    sw v1, 0(sp)                             ; (delay slot) the caller's v1 across the clock statement
-  EndASM
-  nb_clk = nb_clk + ((rsp_cop0(12) - nb_clk0) & $FFFFFF)   ; DPC_CLOCK now less the band's start (24 bits): this band's ticks, onto
-                                           ; the frame's (the statement's temporaries are t2, t3, t8, t9, v1: the hand's values are read after it)
-  ASM
-    lw v1, 0(sp)                             ; the caller's v1 back
-    lw t0, global_nb_odram(zero)
-    lw t1, global_nb_out(zero)               ; the area (kept to the hand)
-    subu t3, t0, t1                          ; the set's bytes written from the area's start (kept to the hand)
-    srl t0, t3, 3
-    sw t0, global_rspq_scratch+#NB_STATUS(zero)     ; +0 the frame's words
-    lw t0, global_nb_over(zero)
-    sw t0, global_rspq_scratch+#NB_STATUS+4(zero)     ; +4 the words that did not fit
-    lw t2, global_nb_clk(zero)
-    sw t2, global_rspq_scratch+#NB_STATUS+8(zero)     ; +8 the frame's ticks so far
-    lw t0, global_nb_idx(zero)
-    addiu t0, t0, 1
-    sw t0, global_rspq_scratch+#NB_STATUS+12(zero)     ; +12 the bands done
-    lw k1, global_nb_lim(zero)               ; the status to the area's end
-    addiu k0, zero, global_rspq_scratch+#NB_STATUS
-    jal rspqk_dma_out                        ; waited: it lands behind every word before it
-    addiu v0, zero, 15                       ; (delay slot) 16 bytes
-    ; THE HAND (N.62): the set's words written so far; if its frame is attached, handed to the RDP now unless a
-    ; START is pending (then the next band's end, or the frame's HAND step, hands them)
-    lw t2, global_nb_set(zero)
-    sll t9, t2, 2                            ; the set's word in nb_wr / nb_hnd (kept across the call)
-    sw t3, global_nb_wr(t9)                  ; written so far
-    lw t8, global_nb_att(zero)
-    srlv t8, t8, t2
-    andi t8, t8, 1
-    beq t8, zero, nbe_out                    ; not attached: the HAND step hands them
-    lw a0, global_nb_hnd(t9)                 ; (delay slot) handed so far, read on both ways
-    beq a0, t3, nbe_out                      ; nothing new
-    addu a1, t1, t3                          ; (delay slot) the list's end, on both ways (dead on the taken one)
-    jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
-    addu a0, t1, a0                          ; (delay slot) its start
-    beq a0, zero, nbe_out                    ; a START pending: later
-    nop                                      ; (the store below must not run on the pending way; nothing else is left)
-    sw t3, global_nb_hnd(t9)                 ; handed: everything written
-nbe_out:
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
-  EndASM
+; out, then the hand (N.60, N.62). A COMPILED PROCEDURE.
+; CONTRACT. IN: s6 / s7 (the staging's write pointer and its half's end), nb_odram / nb_out / nb_lim / nb_over /
+; nb_clk0 / nb_clk / nb_idx / nb_set / nb_att / nb_hnd. OUT: the status's 16 bytes at the area's end (+0 the frame's
+; words, +4 the words that did not fit, +8 the frame's RDP clock ticks, +12 the bands done), nb_clk, nb_wr, nb_hnd and
+; the RDP's DPC through RspqRdpHand; it names no next step (+1012 stays 0: the job ends). KEEPS sp and fp (its frame).
+; USES what nbsend's contract names, the allocator's pool and what RspqRdpHand uses (compiled, with an ASM block: so
+; this procedure keeps its locals in its frame, not in s1-s5). The status goes out by rsp_dma_out_async and is waited
+; for (rsp_dma_wait), so it lands behind every word before it, as the waited DMA it replaces did.
+Procedure NesRspBandE()
+  Protected w.l, h.l
+  nbsend()                                             ; the staging's rest out, unwaited
+  rsp_dma_wait()                                       ; every DMA landed before the status goes out behind them
+  nb_clk = nb_clk + ((rsp_cop0(12) - nb_clk0) & $FFFFFF)   ; DPC_CLOCK now less the band's start (24 bits): this
+                                                       ; band's ticks, onto the frame's
+  w = nb_odram - nb_out                                ; the set's bytes written from the area's start
+  PokeL(RspqScratch(#NB_STATUS), w >> 3)               ; +0 the frame's words
+  PokeL(RspqScratch(#NB_STATUS + 4), nb_over)          ; +4 the words that did not fit
+  PokeL(RspqScratch(#NB_STATUS + 8), nb_clk)           ; +8 the frame's ticks so far
+  PokeL(RspqScratch(#NB_STATUS + 12), nb_idx + 1)      ; +12 the bands done
+  rsp_dma_out_async(RspqScratch(#NB_STATUS), nb_lim, 16)   ; the status to the area's end ...
+  rsp_dma_wait()                                       ; ... landed behind every word before it
+  ; THE HAND (N.62): the set's words written so far; if its frame is attached, handed to the RDP now unless a START
+  ; is pending (then the next band's end, or the frame's HAND step, hands them)
+  nb_wr(nb_set) = w                                    ; written so far
+  If (nb_att >> (nb_set & 1)) & 1                      ; attached (not: the HAND step hands them)
+    h = nb_hnd(nb_set)                                 ; handed so far
+    If h <> w                                          ; something new
+      If RspqRdpHand(nb_out + h, nb_out + w)           ; 1 handed, 0 a START pending: later
+        nb_hnd(nb_set) = w                             ; handed: everything written
+      EndIf
+    EndIf
+  EndIf
 EndProcedure
 
 ; NesRspHand (code segment 6, design note N.62) - THE HAND STEP: NES_RSP_BAND with record 0 (segment 1 sends it
@@ -1737,8 +1709,8 @@ EndProcedure
 ; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd,
 ; and the RDP's DPC_START / DPC_END through RspqRdpHand. KEEPS the caller's s0-s7 and sp; ra goes on the stack across
 ; the one call (RspqRdpHand is compiled: it uses a0, a1, t0, t1 and its own frame, so t2 holds across it). USES a0, a1,
-; t0-t3, t8. The status statement (nb_sig = rsp_cop0(4)) may take any register of the allocator's pool (t2 since the
-; sprite step P was compiled; t8 before): the step holds t2 (the set's word) across it, so t2 is kept in the frame's
+; t0-t3, t8. The status statement (nb_sig = rsp_cop0(4)) may take any register of the allocator's pool (t3 since step E
+; was compiled, t2 since the sprite step P, t8 before): the step holds t2 (the set's word) across it, so t2 is kept in the frame's
 ; free word 0(sp) around it, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header);
 ; t3 and t8 are dead there. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
 ; (rspq_kernel.n64rsp, rspqk_again) and runs this step again from its start.
@@ -2342,19 +2314,21 @@ nbw:
     ; every DMA before it has landed (rsp_dma_wait) - only what fits below the area's end, the rest counted (4,096
     ; doublewords) - then the other half. THE DMEM RULE: the half sent is not written again until the next nbsend's
     ; wait has returned, which is before any word goes into it (the other half is filled meanwhile). Entered by jal
-    ; (nbflush, segment 6's E) and by nbw's branch above when its word filled the half. The transfer's three arguments
-    ; go through the globals nes_dma_dmem / nes_dma_rdram / nes_dma_bytes: the form takes expressions, and a naked
-    ; procedure has no locals. The compiler reads them into t9, t3, t8 (the listing; t9, t2, t3 before the sprite step P
-    ; was compiled: the pool's choice moves with the code before it); t8 and t9 are nbw's to clobber, t2
-    ; and t3 are callers' registers (the strip code's w0 across nbroom; nbflush's queue end, nbload's slot, nbdesc's
-    ; tile), kept in nb_keep2 / nb_keep3 from before the form to after it (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD,
-    ; the header). CLOBBERS k0, k1, t8, t9, v0 and the forms' at ====
+    ; (nbflush, segment 6's E - an AsmEntry call since E is compiled) and by nbw's branch above when its word filled
+    ; the half. The transfer's three arguments go through the globals nes_dma_dmem / nes_dma_rdram / nes_dma_bytes: the
+    ; form takes expressions, and a naked procedure has no locals. The compiler reads them into t8, v1, t2 (the listing
+    ; since step E was compiled; t9, t3, t8 before it, t9, t2, t3 before the sprite step P: the pool's choice moves
+    ; with the code before it); t8 and t9 are nbw's to clobber, t2, t3 and v1 are callers' registers (the strip code's
+    ; w0 across nbroom; nbflush's queue end and pointer, nbload's slot, nbdesc's tile), all three kept in nb_keep2 /
+    ; nb_keep3 / nb_keep1 from before the form to after it whichever the listing names (THE ROUTINE KEEPS WHAT ITS
+    ; CALLERS HOLD, the header). CLOBBERS k0, k1, t8, t9, v0 and the forms' at ====
 nbsend:
   EndASM
   rsp_dma_wait()                           ; every DMA before it landed: the half filled next is free
   ASM
-    sw t2, global_nb_keep2(zero)             ; the caller's t2 and t3 across the form's temporaries
-    sw t3, global_nb_keep3(zero)
+    sw t2, global_nb_keep2(zero)             ; the caller's t2, t3 and v1 across the form's temporaries (the pool's
+    sw t3, global_nb_keep3(zero)             ; three that the contract does not name, whichever the listing takes)
+    sw v1, global_nb_keep1(zero)
     addiu k0, s7, -128                       ; the half's start
     subu v0, s6, k0                          ; its bytes
     lw k1, global_nb_odram(zero)
@@ -2379,8 +2353,9 @@ nbsd1:
   rsp_dma_out_async(nes_dma_dmem, nes_dma_rdram, nes_dma_bytes)   ; out it goes, not waited for
   ASM
 nbsd2:
-    lw t2, global_nb_keep2(zero)             ; the caller's t2 and t3 back
+    lw t2, global_nb_keep2(zero)             ; the caller's t2, t3 and v1 back
     lw t3, global_nb_keep3(zero)
+    lw v1, global_nb_keep1(zero)
     addiu t9, zero, global_rspq_scratch+#NB_STAGE_END
     bne s7, t9, nbsd3
     addiu s6, zero, global_rspq_scratch+#NB_STAGE2 ; (delay slot) the first went: the second next ...

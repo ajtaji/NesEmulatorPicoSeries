@@ -174,7 +174,8 @@
 ; none; it never writes fp (the caller's frame base) and holds nothing in gp (the kernel's scratch); ra goes on the
 ; stack across its calls, and nsa_params keeps its own the same way. KEEPS fp, sp. USES s0-s7, a0-a7, t0-t3, t8, t9,
 ; k0, k1, v0, v1, at, gp. Its DMAs are the kernel's rspqk_dma_in (gp and at scratch). The clock statement at its start
-; takes v1 (the listing), which the contract names: nothing to keep (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD).
+; takes t9 (the listing since the band's step E was compiled; v1 before), which the contract names: nothing to keep
+; (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD).
 ProcedureNaked NesRspSynEvents()
   ASM
     addiu sp, sp, -8
