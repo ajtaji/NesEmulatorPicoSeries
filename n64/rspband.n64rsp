@@ -66,7 +66,7 @@
 ;  (+1012 the segment, +1016 the procedure; 0 ends the job): NesRspBandA (segment 1: inputs, the name-table log, the
 ;  pair table) and NesRspBandT (segment 11: modes, backdrop, TLUT, sprite selection, the behind sprites' bitmap at
 ;  976 / 980) - one step written as two since it is compiled - NesRspBandB (segment 2: the three layers,
-;  the band's end), and since design note N.60 NesRspBandS (segment 6: a split line's segments - the record's +41 the
+;  the band's end), and since design note N.60 NesRspBandS (segment 12, with XS: a split line's segments - the record's +41 the
 ;  count, +44 the first entry), NesRspBandQ (segment 7: the front sprites under the priority rule; a line drawn
 ;  alone stops it for NesRspBandQC, segment 13, which names its walk NesRspQRun again - one step written as two since
 ;  it is compiled) and NesRspBandE (segment 6: the end after segment 7). A plain band runs A, T, B; a band a behind
@@ -88,7 +88,7 @@
 ;  the allocator's pool: t2, t3, t8, t9, v1 - which of them a statement takes is read in the listing - and the forms'
 ;  at (the DMA forms keep ra in it across their jal; rsp_dma_wait polls in it). THE ROUTINE KEEPS WHAT ITS CALLERS
 ;  HOLD: every register a statement takes that the routine's contract does not name as clobbered is saved before the
-;  statement and loaded after it (nbsend: t2, t3, v1; nsb_flush: the whole pool; NesRspHand: t2; the strided DMAs' sites:
+;  statement and loaded after it (nbsend: t2, t3, v1; nsb_flush: the whole pool; the strided DMAs' sites:
 ;  what each one's comment names), and the routine's own values in the pool are read only after it. at is the
 ;  kernel's scratch: no routine holds a value in it.
 ;  The subroutines' contracts:
@@ -120,7 +120,7 @@ XIncludeFile "rspband_ids.pmi"
 #RSP_SEGMENT_NesRspBandA = 1            ; #NES_RSP_SEG_A
 #RSP_SEGMENT_NesRspBandT = 11           ; #NES_RSP_SEG_T (step A's second part)
 #RSP_SEGMENT_NesRspBandB = 2            ; #NES_RSP_SEG_B
-#RSP_SEGMENT_NesRspBandS = 6            ; #NES_RSP_SEG_S (design note N.60)
+#RSP_SEGMENT_NesRspBandS = 12           ; #NES_RSP_SEG_S (design note N.60; segment 6 until the hand step was compiled)
 #RSP_SEGMENT_NesRspBandQ = 7            ; #NES_RSP_SEG_Q
 #RSP_SEGMENT_NesRspBandP = 8            ; #NES_RSP_SEG_P (the sprites, design note 8n)
 #RSP_SEGMENT_NesRspBandX = 9            ; #NES_RSP_SEG_X (the MMC5's ExGraphics background, mapper modules 8o)
@@ -154,8 +154,8 @@ XIncludeFile "rspband_ids.pmi"
 #NB_SEG_PARAMS = 944                    ; a split entry's parameters (its +80): +0 k0, +1 k1, +2 fine X, +3 PPUCTRL,
                                         ;   +4 PPUMASK, +6 v
 #NB_SEG_BANKS = 952                     ;   its eight bank halfwords (its +88), to 967
-#NB_S_LEFT = 968                        ; a split line's segments left (segment 6)
-#NB_S_NEXT = 972                        ; a split line's next entry (segment 6)
+#NB_S_LEFT = 968                        ; a split line's segments left (segment 12)
+#NB_S_NEXT = 972                        ; a split line's next entry (segment 12)
 #NB_BEHIND = 976                        ; the behind sprites that meet the band: bit i sprite i, +0 sprites 0-31, +4 32-63
 #NB_BLOCKERS = 984                      ; a front sprite's blockers, the same shape (segments 7 and 13)
 #NB_Q_ROW = 1000                        ; a blocker's pair row, 8 bytes (segment 13)
@@ -178,7 +178,6 @@ Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's ar
                                         ; takes expressions, and a naked procedure has no locals
 Global nb_keep2.l, nb_keep3.l, nb_keep1.l   ; nbsend's callers' t2 / t3 / v1 across its DMA form (the resident code has no room for
                                         ; a stack frame's two more instructions; nbsend calls nothing that calls it back)
-Global nb_sig.l                         ; SP_STATUS as the hand read it (rsp_cop0(4): the language's read, for the assembly's test)
 Global ns_clock0.l, ns_clk.l            ; the synthesis job's DPC_CLOCK at its start (pass A), its ticks (pass B): rsp_cop0(12)
 Global nb_key.l, nb_vnext.l, nb_jlo.l, nb_jn.l, nb_x0.l   ; (nb_vnext: the strip's next v, kept across its tile loop,
                                         ; which has every register in use; nb_jlo / nb_jn / nb_x0: a band's constants, read once a strip)
@@ -373,8 +372,8 @@ EndProcedure
 
 Procedure NesRspBandA()
   Protected p.l, c.l, k.l
-  If RspqArg(0) = 0                                    ; record 0: the HAND step (N.62), in S's segment
-    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspHand)
+  If RspqArg(0) = 0                                    ; record 0: the HAND step (N.62), in E's segment
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspHand)
     ProcedureReturn
   EndIf
   nb_clk0 = rsp_cop0(12)                               ; DPC_CLOCK at the start (the RSP time, an emulator figure)
@@ -622,7 +621,7 @@ EndProcedure
 Procedure NesRspBandB()
   vco_clear()                                          ; the vector state again (VCO 0, the bank numbers)
   If PeekA(RspqScratch(#NB_REC_SEGS))                  ; a split line's record (N.60, +41 its segment count): its
-    ; segments draw the background (segment 6), then the front sprites and the end (7, 6); the set in force stays the
+    ; segments draw the background (segment 12), then the front sprites and the end (7, 6); the set in force stays the
     ; sprites' for Q
     PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandS)
   ElseIf PeekA(RspqScratch(#NB_REC_EXG)) & 1           ; an ExGraphics band (+43 bit 0) with the sprites off (A names
@@ -639,8 +638,8 @@ Procedure NesRspBandB()
       NesRspBSet(@nb_sbk(0))
       nb_phase = 2
       PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_P) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandP)
-    Else                                               ; the band's end: NesRspBandE, in S's segment
-      PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
+    Else                                               ; the band's end: NesRspBandE, in segment 6
+      PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
     EndIf
   EndIf
 EndProcedure
@@ -648,7 +647,7 @@ EndProcedure
 ; NesRspBandP (code segment 8, design note 8n) - THE SPRITES: a band's behind sprites (phase 0, after step T, before the
 ; background) or its front sprites (phase 2, after step B) - nb_phase says which - drawn with whatever CHR set step A /
 ; B left in force at scratch 48 (the sprites' own when the record's +42 says the sets differ), highest index first.
-; Then the next step: after phase 0 a split line's record goes to S (segment 6), an ExGraphics band to X (9), any other
+; Then the next step: after phase 0 a split line's record goes to S (segment 12), an ExGraphics band to X (9), any other
 ; to B (2); after phase 2 the band's end E (6). Moved out of segment 2 whole: the swaps of the sets needed its room.
 ; A COMPILED PROCEDURE: the resident routines it calls are declared below by their contracts (AsmEntry), the vector
 ; state they read is made by the language (vco_clear, vreg_set of $v16).
@@ -725,7 +724,7 @@ Procedure NesRspBandP()
   Wend
   nbflush()
   If nb_phase                                          ; phase 2 done: the band's end (NesRspBandE, segment 6)
-    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
   ElseIf PeekA(RspqScratch(#NB_REC_SEGS))              ; phase 0 done: a split line's record (its segment count) to S ...
     PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandS)
   ElseIf PeekA(RspqScratch(#NB_REC_EXG)) & 1           ; ... an ExGraphics band (bit 0, mapper modules 8o) to X ...
@@ -932,12 +931,12 @@ Procedure NesRspBandXS()
     NesRspXSet()
     nb_phase = 2
     PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_P) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandP)
-  Else                                                 ; the band's end: NesRspBandE, in S's segment
-    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
+  Else                                                 ; the band's end: NesRspBandE, in segment 6
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)
   EndIf
 EndProcedure
 
-; NesRspBandS (code segment 6, design note N.60) - A SPLIT LINE'S BACKGROUND: the record's segments, each a one-line
+; NesRspBandS (code segment 12, with XS; design note N.60) - A SPLIT LINE'S BACKGROUND: the record's segments, each a one-line
 ; strip of the spans [k0, k1) under its own v, fine X, PPUCTRL, PPUMASK, CHR banks and name-table bytes (the CPU's
 ; entry, rspband.n64: 80 bytes of rows in the strip's layout at scratch 864, then the parameters at 944: k0, k1, fine X,
 ; PPUCTRL, PPUMASK, 0, v, the 8 bank numbers at 952). Tile j = T(p - k0 + j) at x 8j - fine X, cut to [xlo, xhi):
@@ -951,7 +950,7 @@ EndProcedure
 ; #NB_REC_BANKS with their tables, nb_kbk, VCO 0, $v16, the next step at #NB_NEXT_SEG / #NB_NEXT_PROC (always Q).
 ; KEEPS sp and fp (its frame). USES what the calls' contracts name (nbdesc, nbpair, nbroom, nbflush, nbtab) and the
 ; allocator's pool; its DMAs are the language's waited rsp_dma_in.
-#RSP_SEGMENT_NesRspSBanks = 6
+#RSP_SEGMENT_NesRspSBanks = 12
 
 ; NesRspSBanks: the eight bank halfwords at b in force at #NB_REC_BANKS when they are not already: their empty-row
 ; bytes (8 DMAs), $v16, the pair table from the 32 keys (step A's loops, written again: a segment cannot call another's
@@ -980,7 +979,7 @@ EndProcedure
 
 ; the segment's values, read by the tile's rectangle (NesRspSTile): DMEM globals
 Global nbs_w0.l, nbs_w1.l, nbs_xlo.l, nbs_xhi.l, nbs_fy.l, nbs_pal.l, nbs_half.l
-#RSP_SEGMENT_NesRspSTile = 6
+#RSP_SEGMENT_NesRspSTile = 12
 
 ; NesRspSTile: tile t's rectangle in the segment's strip, palette pal, at x0 cut to [xlo, xhi): its pair's TMEM slot
 ; (pinned), its 16 bytes in the queue.
@@ -1040,7 +1039,7 @@ Procedure NesRspBandS()
   PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_Q) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandQ)   ; the front sprites
 EndProcedure
 
-; NesRspBandE (code segment 6, with NesRspBandS) - the band's end after segment 7: the staging's rest and the status
+; NesRspBandE (code segment 6, with the hand step) - the band's end after segment 7: the staging's rest and the status
 ; out, then the hand (N.60, N.62). A COMPILED PROCEDURE.
 ; CONTRACT. IN: s6 / s7 (the staging's write pointer and its half's end), nb_odram / nb_out / nb_lim / nb_over /
 ; nb_clk0 / nb_clk / nb_idx / nb_set / nb_att / nb_hnd. OUT: the status's 16 bytes at the area's end (+0 the frame's
@@ -1078,67 +1077,28 @@ EndProcedure
 ; NesRspHand (code segment 6, design note N.62) - THE HAND STEP: NES_RSP_BAND with record 0 (segment 1 sends it
 ; here). RspqArg 1 the set's area (physical), 2 the set (bit 0) | 256 for the frame's last. The set is marked attached
 ; (its frame's attach has been queued before this, behind the CPU's gate: the SYNC_FULL before it is through), every
-; word of it written and not yet handed is handed (RspqRdpHand), and with 256 the set is no longer attached after. With a START pending it tries again, reading SP signal 1 meanwhile: set,
-; it gives up its turn (rspqk_again: nothing it did is undone by running it again) and the priority ring runs first.
-; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd,
-; and the RDP's DPC_START / DPC_END through RspqRdpHand. KEEPS the caller's s0-s7 and sp; ra goes on the stack across
-; the one call (RspqRdpHand is compiled: it uses a0, a1, t0, t1 and its own frame, so t2 holds across it). USES a0, a1,
-; t0-t3, t8. The status statement (nb_sig = rsp_cop0(4)) may take any register of the allocator's pool (t8 since step S
-; was compiled; t3, t2, t8 at earlier steps): the step holds t2 (the set's word) across it, so t2 is kept in the frame's
-; free word 0(sp) around it, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header);
-; t3 and t8 are dead there. LEAVES by jr ra, or by j rspqk_again with ra still on the stack: the kernel puts sp back itself
-; (rspq_kernel.n64rsp, rspqk_again) and runs this step again from its start.
-ProcedureNaked NesRspHand()
-  ASM
-    lw t2, global_rspqarg+8(zero)            ; the set (bit 0) | 256 for the frame's last
-    addiu sp, sp, -8                         ; ra kept on the stack across the call below
-    sw ra, 4(sp)
-    andi t2, t2, 1                           ; the set
-    addiu t3, zero, 1
-    sllv t3, t3, t2                          ; its attached bit
-    lw t8, global_nb_att(zero)
-    or t8, t8, t3
-    sw t8, global_nb_att(zero)               ; attached
-    sll t2, t2, 2                            ; the set's word in nb_wr / nb_hnd, held for the whole step
-    lw a0, global_nb_hnd(t2)                 ; handed so far (bytes from the area's start)
-nbh_try:
-    lw a1, global_nb_wr(t2)                  ; written so far
-    beq a0, a1, nbh_done                     ; everything handed
-    lw t1, global_rspqarg+4(zero)            ; (delay slot) the area, read on both ways: the handed way reads it no more
-    addu a1, t1, a1                          ; the list's end
-    jal rspqrdphand                          ; a0 = 1 handed, 0 a START pending
-    addu a0, t1, a0                          ; (delay slot) its start
-    bne a0, zero, nbh_handed
-    sw t2, 0(sp)                             ; (delay slot) the set's word kept across the status statement below
-  EndASM
-  nb_sig = rsp_cop0(4)                     ; SP_STATUS (a START is pending)
-  ASM
-    lw t2, 0(sp)                             ; the set's word back (the statement may take any of the pool)
-    lw t0, global_nb_sig(zero)
-    andi t0, t0, 0x100                       ; SP signal 1: the priority ring asks for its turn
-    beq t0, zero, nbh_try                    ; not set: try again
-    lw a0, global_nb_hnd(t2)                 ; (delay slot) handed so far again for the retry; dead on the other way
-    j rspqk_again                            ; set: this step again after the priority ring (nothing it did is undone
-    nop                                      ;   by running it again); nothing of this step may follow the jump
-nbh_handed:
-    lw t0, global_nb_wr(t2)
-    sw t0, global_nb_hnd(t2)                 ; handed
-nbh_done:
-    lw t2, global_rspqarg+8(zero)
-    andi t3, t2, 256
-    beq t3, zero, nbh_out                    ; not the frame's last: it stays attached
-    lw ra, 4(sp)                             ; (delay slot) ra back, on both ways
-    andi t2, t2, 1
-    addiu t3, zero, 1
-    sllv t3, t3, t2
-    nor t3, t3, zero
-    lw t8, global_nb_att(zero)
-    and t8, t8, t3
-    sw t8, global_nb_att(zero)               ; its frame detached: the set's next frame attaches it again
-nbh_out:
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
-  EndASM
+; word of it written and not yet handed is handed (RspqRdpHand), and with 256 the set is no longer attached after.
+; With a START pending it tries again, reading SP signal 1 meanwhile: set, it gives up its turn (Goto rspqk_again:
+; nothing it did is undone by running it again) and the priority ring runs first.
+; A COMPILED PROCEDURE. CONTRACT. IN: RspqArg 1 and 2 as above. OUT: nb_att, nb_hnd, and the RDP's DPC_START /
+; DPC_END through RspqRdpHand; it names no next step (the job ends). KEEPS sp and fp (its frame). USES what RspqRdpHand
+; uses and the allocator's pool. LEAVES by its return, or by Goto rspqk_again (the kernel puts its own sp back -
+; rspq_kernel.n64rsp - and runs the command, so this step, again from its start; nothing above it holds a value in a
+; saved register: the job is this one step).
+Procedure NesRspHand()
+  Protected s.l
+  s = RspqArg(2) & 1                                   ; the set
+  nb_att = nb_att | (1 << (s & 1))                     ; attached
+  While nb_hnd(s) <> nb_wr(s)                          ; written and not yet handed
+    If RspqRdpHand(RspqArg(1) + nb_hnd(s), RspqArg(1) + nb_wr(s))   ; 1 handed, 0 a START pending
+      nb_hnd(s) = nb_wr(s)                             ; handed
+    ElseIf rsp_cop0(4) & $100                          ; SP_STATUS signal 1: the priority ring asks for its turn
+      Goto rspqk_again                                 ; this step again after it
+    EndIf
+  Wend
+  If RspqArg(2) & 256                                  ; the frame's last: its set detached (its next frame attaches it)
+    nb_att = nb_att & ~(1 << (s & 1))
+  EndIf
 EndProcedure
 
 ; NesRspBandQ (code segment 7, design note N.60) - THE FRONT SPRITES UNDER THE PRIORITY RULE, then the band's end. Run
@@ -1304,7 +1264,7 @@ Procedure NesRspQRun()
     r = 0 : i = i - 1
   Wend
   nbflush()
-  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
+  PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
 EndProcedure
 
 Procedure NesRspBandQ()
@@ -1314,7 +1274,7 @@ Procedure NesRspBandQ()
     PokeL(RspqScratch(#NB_QI), 63) : PokeL(RspqScratch(#NB_QR), 0)
     NesRspQRun()
   Else
-    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_S) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
+    PokeL(RspqScratch(#NB_NEXT_SEG), #NES_RSP_SEG_E) : PokeL(RspqScratch(#NB_NEXT_PROC), @NesRspBandE)   ; the band's end
   EndIf
 EndProcedure
 

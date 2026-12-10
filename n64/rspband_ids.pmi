@@ -14,7 +14,8 @@
 #NES_RSP_SEG_SYNB = 4                  ; its pass B: the samples
 #NES_RSP_SEG_SYNC = 5                  ; its DMC pass (run between A and B): the DMC replica's level a sample
 #NES_RSP_SEG_SYNM5 = 10                ; its pass C (after B): the MMC5's two pulses and PCM (mapper modules 8p)
-#NES_RSP_SEG_S = 6                     ; a split line's background: its segments, and a band's end after segment 7 (N.60)
+#NES_RSP_SEG_S = 12                    ; a split line's background: its segments (N.60), with XS
+#NES_RSP_SEG_E = 6                     ; a band's end after segment 7 (N.60), and the hand step (N.62)
 #NES_RSP_SEG_Q = 7                     ; the front sprites under the priority rule (N.60)
 #NES_RSP_SEG_P = 8                     ; the sprites, behind (after A) and front (after B): the band's sprite step (8n)
 #NES_RSP_SEG_X = 9                     ; the MMC5's ExGraphics background (ExRAM mode 1) in B's place (mapper modules 8o)
