@@ -1765,36 +1765,17 @@ nbr_step:
         nop                                  ; (the branch tests the line before it)
       EndASM
     Case #NES_RSP_SYNJOB                   ; a synthesis job (the priority ring): its events, its DMC levels, its samples
-      ; THE PASSES (rspsyn.n64rsp), in assembly since mapper modules 8p: WHAT - each pass's code segment into IMEM, then
-      ; the pass: A (3), the DMC (5), B (4) and, while the state's word 252 is not 0 (an MMC5 cartridge with its sound on:
-      ; its state's address), pass C (10). HOW - rspqsegment (a0 the segment, set in the jal's delay slot) and the call,
-      ; as the band job's step loop above calls them; word 252 is read from the scratch, where pass B left the state.
-      ; WHY ASSEMBLY - the three compiled "If RspqSegment(n) : Pass() : EndIf" lines filled the resident code to its last
-      ; 16 bytes, and the fourth pass's needs more; written so, the four take less room than the three did. The
-      ; compiled If tested RspqSegment's result, which is always true for a segment of this program: no test is lost.
-      ; CONTRACT: runs inside RspqCommand's compiled frame (sp valid; the passes are ProcedureNaked and keep nothing
-      ; of the caller's but fp and sp - the header of rspsyn.n64rsp). USES a0, t0, ra and what RspqSegment uses.
+      ; THE PASSES (rspsyn.n64rsp) AS A CHAIN OF STEPS, the band job's loop above: pass A (segment 3) first; each pass
+      ; names the next in the scratch (#NB_NEXT_SEG / #NB_NEXT_PROC, free in the synthesis's layout) - A's parameters
+      ; (6), the DMC pass (5), B (4) and, while the state's word 252 is not 0 (an MMC5 cartridge with its sound on),
+      ; pass C (10); a pass that names none ends the job. So a pass can be split across segments with no resident
+      ; line (the four calls by name filled the resident code to its last 8 bytes). WHY ASSEMBLY: the loop's.
+      ; CONTRACT: as the band job's loop (the passes keep nothing of the caller's but fp and sp). USES a0, t0, ra.
       ASM
-        jal rspqsegment
-        addiu a0, zero, #NES_RSP_SEG_SYNA    ; (delay slot)
-        jal nesrspsynevents
-        nop                                  ; (the call is alone in its block)
-        jal rspqsegment
-        addiu a0, zero, #NES_RSP_SEG_SYNC    ; (delay slot)
-        jal nesrspsyndmc
-        nop                                  ; (the call is alone in its block)
-        jal rspqsegment
-        addiu a0, zero, #NES_RSP_SEG_SYNB    ; (delay slot)
-        jal nesrspsynsamples
-        nop                                  ; (the call is alone in its block)
-        lw t0, global_rspq_scratch+#NS_M5_STATE_ADDR(zero)   ; the MMC5's sound state (mapper modules 8p), 0: none
-        beq t0, zero, nbr_syn_done
-        nop                                  ; (the branch tests the line before it)
-        jal rspqsegment
-        addiu a0, zero, #NES_RSP_SEG_SYNM5   ; (delay slot)
-        jal nesrspsynm5
-        nop                                  ; (the call is alone in its block)
-nbr_syn_done:
+        addiu t0, zero, nesrspsynevents      ; pass A first ...
+        sw t0, global_rspq_scratch+#NB_NEXT_PROC(zero)
+        j nbr_step
+        addiu a0, zero, #NES_RSP_SEG_SYNA    ; (delay slot) ... in its segment
       EndASM
   EndSelect
 EndProcedure
