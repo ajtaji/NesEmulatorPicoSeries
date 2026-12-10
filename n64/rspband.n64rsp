@@ -74,7 +74,11 @@
 ;  new steps' (each says what it uses). SINCE 8o: NesRspBandX (segment 9) draws an ExGraphics band's background (the
 ;  MMC5's ExRAM mode 1, record +43 bit 0) in B's place, and NesRspBandXS (segment 12: the sprites' set again, the next
 ;  step - one step written as two since it is compiled) ends it: A, T, P, X, XS, P, E (A, T, P, X, XS, Q, E behind a
-;  blocker; A, T, B, X, XS, E with the sprites off - B's head names X).
+;  blocker; A, T, B, X, XS, E with the sprites off - B's head names X). THE SYNTHESIS JOB (rspsyn.n64rsp) is a chain
+;  of steps run by the same loop. THE SEGMENT MAP (15 windows of 1,792 bytes, #LPM_RSPQ_SEG_MAX): 1 A; 2 B; 3 the
+;  synthesis's pass A walk and pass B's end; 4 pass B; 5 the DMC pass and pass B's start; 6 E, the hand step,
+;  RspqRdpHand and pass A's parameters; 7 Q; 8 P and the set-up; 9 X; 10 pass C; 11 T; 12 XS and S; 13 QC; 14
+;  pass A's events applied; 15 free. A band step and a synthesis step never run together.
 ;
 ;  REGISTERS in every step: s6 / s7 the staging's write pointer and its half's end, from step A to step E in the
 ;  registers themselves (sreg_set in A: no compiled procedure keeps a local in them; between two steps only
@@ -88,7 +92,7 @@
 ;  the allocator's pool: t2, t3, t8, t9, v1 - which of them a statement takes is read in the listing - and the forms'
 ;  at (the DMA forms keep ra in it across their jal; rsp_dma_wait polls in it). THE ROUTINE KEEPS WHAT ITS CALLERS
 ;  HOLD: every register a statement takes that the routine's contract does not name as clobbered is saved before the
-;  statement and loaded after it (nbsend: t2, t3, v1; nsb_flush: the whole pool; the strided DMAs' sites:
+;  statement and loaded after it (nbsend: t2, t3, v1; the strided DMAs' sites:
 ;  what each one's comment names), and the routine's own values in the pool are read only after it. at is the
 ;  kernel's scratch: no routine holds a value in it.
 ;  The subroutines' contracts:
@@ -174,7 +178,7 @@ Global nb_nt.l, nb_mask.l, nb_rgb.l, nb_pair.l, nb_tlut.l, nb_tlutw.l, nb_out.l,
 Global Dim nb_keys.l[32]                ; the pair in each TMEM slot (-1 none)
 Global nb_next.l, nb_pinm.l, nb_rects.l, nb_qtiles.l, nb_pipe.l, nb_tiles.l, nb_tmem.l, nb_descs.l
 Global nb_over.l, nb_clk.l, nb_clk0.l, nb_odram.l, nb_idx.l, nb_h.l
-Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend, nsb_flush): the form
+Global nes_dma_dmem.l, nes_dma_rdram.l, nes_dma_bytes.l   ; an unwaited DMA's arguments (nbsend): the form
                                         ; takes expressions, and a naked procedure has no locals
 Global nb_keep2.l, nb_keep3.l, nb_keep1.l   ; nbsend's callers' t2 / t3 / v1 across its DMA form (the resident code has no room for
                                         ; a stack frame's two more instructions; nbsend calls nothing that calls it back)
