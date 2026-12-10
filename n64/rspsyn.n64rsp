@@ -76,11 +76,11 @@
 ;  parameters before the job's first event; the last is the end (its start the cycle after the job's last sample).
 ;  20 events a job at most: at the 21st the job ends before the sample that needs it. The events pass A recorded at
 ;  that sample before the 21st are consumed from the log but due at no sample of the job: the DMC pass and pass B take
-;  them at the job's end, in order, as the next sample would have (nsc_tail, nsb_done; design note N.65 - until then
+;  them at the job's end, in order, as the next sample would have (the DMC pass's last loop, nsb_done; design note N.65 - until then
 ;  they were lost, a $4010 among them desynchronised the DMC replica: the console's error 25 of 2026-11-26).
 ;
-;  REGISTERS: each pass is a ProcedureNaked called from RspqCommand (compiled), which holds nothing in s0-s7 (read in
-;  the resident code's listing), so a pass uses s0-s7 as its own and keeps none; fp (the caller's frame base) is never
+;  REGISTERS: each pass but the DMC pass (a compiled procedure, its locals the compiler's) is a ProcedureNaked called
+;  from RspqCommand (compiled), which holds nothing in s0-s7 (read in the resident code's listing), so a pass uses s0-s7 as its own and keeps none; fp (the caller's frame base) is never
 ;  written and gp (the kernel's scratch) never holds a value; ra goes on the stack across calls, in the subroutines
 ;  that call the same way; sp comes back as it was. The DMAs are the kernel's rspqk_dma_in / rspqk_dma_out (k0 DMEM,
 ;  k1 RDRAM, v0 the length - 1; gp and at scratch), waited; the output halves go out by nsb_flush's unwaited
@@ -152,6 +152,9 @@
 #NS_STATUS_OUT = 2496                   ; the status out: done, +4 jobs done
 #NS_DMC_CHUNK_FIRST = 2508              ; the DMC chunk's first entry
 #NS_DMC_CHUNK_COUNT = 2556              ;   and its count
+#NS_DC_BYTE = 2512                      ; the DMC pass: a DMC-log entry's byte (NesRspDcGet's second result)
+#NS_DC_REM = 2516                       ;   a quotient's remainder (NesRspDcDiv's)
+#NS_DC_CYC = 2520                       ;   the sample's cycle (NesRspDcDue's "never": 2^30 past it)
 ; PASS C (the MMC5's sound, mapper modules 8p), which runs after pass B:
 #NS_M5_STATE_ADDR = 252                 ; in the main state: the MMC5 sound state's address (0: no MMC5 sound)
 #NS_M5 = 256                            ; the MMC5 state while pass C runs (160 bytes, where passes A / B's tables sat):
@@ -635,338 +638,170 @@ EndProcedure
 ; value in byte 31): at each such record's start the replica's edges to the write's cycle, then the rate or the level
 ; (the twin's syn_apply: syn_dmc_to before syn_write). Other writes need no catch-up: the replica is lazy, its edges
 ; depend only on the rate and the DMC log, so running them later at the same rate gives the same levels.
-; Registers: s0 the next record, s2 the sample's cycle, s1 the sample, s3 the job's last sample + 1, a5 the cadence's
-; fraction, a6 the replica's due cycle, a7 the next level byte.
-; CONTRACT (ProcedureNaked: the body is its own entry and exit). IN: RspqArg 3 (the DMC log's head), the state block
-; and pass A's records / #NS_JOB_END in the scratch, the tables. OUT: the DMC replica's words of the state block
-; (#NS_DMC_EDGE .. #NS_DMC_LEVEL, #NS_DMC_TAIL, #NS_DMC_RATE), the levels at #NS_LEVELS, #NS_ERROR. The caller
-; (RspqCommand, compiled) holds nothing in s0-s7, so this pass uses them as its own and keeps none; it never writes
-; fp and holds nothing in gp; ra goes on the stack across its calls, and nsc_dmc / nsc_dget keep theirs the same way.
-; KEEPS fp, sp. USES s0-s3, a0-a7, t0-t3, t8, t9, k0, k1, v0, v1, at, gp. Its DMA is the kernel's rspqk_dma_in.
-ProcedureNaked NesRspSynDmc()
-  ASM
-    addiu sp, sp, -8
-    sw ra, 4(sp)                             ; ra on the stack across the calls below
-    lw s2, global_rspq_scratch+#NS_NEXT_CYCLE(zero)      ; the job's first sample's cycle
-    lw a5, global_rspq_scratch+#NS_FRAC(zero)      ; the cadence's fraction
-    lw s1, global_rspq_scratch+#NS_DONE(zero)      ; samples done
-    lw s3, global_rspq_scratch+#NS_JOB_END(zero)    ; the job's last sample + 1
-    addiu a7, zero, global_rspq_scratch+#NS_LEVELS
-    sw zero, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)  ; no DMC-log entry in the scratch yet
-    addiu s0, zero, global_rspq_scratch+#NS_RECORDS+32 ; record 1: the job's first event
-    jal nsc_due
-    nop
-    addu a6, v0, zero
-nsc_sample:
-    beq s1, s3, nsc_tail                     ; the job's samples done: the records left, then the end
-    nop
-nsc_ev:
-    lbu t1, 30(s0)
-    andi t0, t1, 8
-    bne t0, zero, nsc_ev_done                ; the end record: no event left
-    lw t2, 4(s0)                             ; (delay slot) its start
-    subu t3, s2, t2
-    bltz t3, nsc_ev_done                     ; not yet
-    andi t0, t1, 20                          ; (delay slot) a $4010 or $4011 write?
-    beq t0, zero, nsc_ev_next
-    nop
-    jal nsc_dmc                              ; the edges to the write's cycle first
-    lw a0, 0(s0)                             ; (delay slot)
-    lbu t1, 30(s0)
-    lbu t2, 31(s0)
-    andi t0, t1, 16
-    beq t0, zero, nsc_ev_lvl
-    nop
-    sw t2, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010: the rate
-nsc_ev_lvl:
-    andi t0, t1, 4
-    beq t0, zero, nsc_ev_due
-    nop
-    sw t2, global_rspq_scratch+#NS_DMC_LEVEL(zero)      ; $4011: the level
-nsc_ev_due:
-    jal nsc_due                              ; the due cycle again
-    nop
-    addu a6, v0, zero
-nsc_ev_next:
-    j nsc_ev
-    addiu s0, s0, 32                         ; (delay slot)
-nsc_ev_done:
-    subu t0, s2, a6
-    bltz t0, nsc_level                       ; the replica not due
-    nop
-    jal nsc_dmc                              ; its edges up to and including this sample's cycle
-    addu a0, s2, zero                        ; (delay slot)
-    addu a6, v0, zero
-nsc_level:
-    lw t0, global_rspq_scratch+#NS_DMC_LEVEL(zero)
-    sb t0, 0(a7)                             ; the DMC's level at this sample
-    addiu a7, a7, 1
-    lw t0, global_rspq_scratch+#NS_FRAC_STEP(zero)     ; the next sample's cycle (NesApuCount's cadence)
-    addu a5, a5, t0
-    lw t1, global_rspq_scratch+#NS_FRAC_DEN(zero)
-    slt t2, a5, t1
-    lw t3, global_rspq_scratch+#NS_SAMPLE_BASE(zero)
-    bne t2, zero, nsc_cad
-    addu s2, s2, t3                          ; (delay slot) the base interval ...
-    subu a5, a5, t1
-    addiu s2, s2, 1                          ; ... plus one when the fraction carries
-nsc_cad:
-    j nsc_sample
-    addiu s1, s1, 1                          ; (delay slot)
+; A COMPILED PROCEDURE, with NesRspDcGet (a DMC-log entry: its edge, its byte at #NS_DC_BYTE), NesRspDcDue (the
+; replica's due cycle), NesRspDcDiv (an unsigned quotient, the remainder at #NS_DC_REM), NesRspDcTo (the replica's
+; edges up to a cycle) and NesRspDcSet (a record's $4010 / $4011 write applied) in its segment. The three values the
+; routines hand each other are scratch words (#NS_DC_BYTE, #NS_DC_REM, #NS_DC_CYC the sample's cycle), not DMEM
+; globals: the synthesis keeps nothing of its own in the program's data but ns_clock0 / ns_clk. Cycles are compared by their
+; difference's sign bit, as the assembly did (bltz of a subu), so the comparison holds across the counter's wrap.
+; CONTRACT. IN: RspqArg 3 (the DMC log's head), the state block and pass A's records / #NS_JOB_END in the scratch, the
+; tables. OUT: the DMC replica's words of the state block (#NS_DMC_EDGE .. #NS_DMC_LEVEL, #NS_DMC_TAIL, #NS_DMC_RATE),
+; the levels at #NS_LEVELS, #NS_ERROR. KEEPS sp and fp (its frame). USES the allocator's pool; its DMA is the
+; language's waited rsp_dma_in.
+#RSP_SEGMENT_NesRspDcGet = 5
+#RSP_SEGMENT_NesRspDcDue = 5
+#RSP_SEGMENT_NesRspDcDiv = 5
+#RSP_SEGMENT_NesRspDcTo = 5
+#RSP_SEGMENT_NesRspDcSet = 5
 
-    ; ---- nsc_tail: THE RECORDS PASS A LEFT BEHIND THE JOB'S LAST SAMPLE (design note N.65) ----
-    ; WHAT: pass A ends a job BEFORE a sample when an event due at that sample finds no room for its record (the
-    ; 21st: nsa_full). The events it recorded at that same sample before it are consumed from the log already (the
-    ; main log's tail is past them), but no sample of this job reaches their start, so the walk above never meets
-    ; them - and the next job never sees them either. Before this, a $4010 among them was LOST: the replica kept the
-    ; old rate, its edges left the timing's, and at a later byte boundary the DMC log's entry was older than the edge
-    ; (error 25: the console's stop, 2026-11-26; a $4011 lost was a wrong level, without a stop).
-    ; HOW: every record left before the end record, in order, as the walk would have taken it at the next sample:
-    ; a $4010 / $4011 write - the replica's edges to the write's cycle first (nsc_dmc), then the rate or the level.
-    ; That is the same replica state the next sample's walk would have left: the replica is lazy (its edges depend
-    ; only on the rate and the DMC log), these writes are before every event of the next job, and the next job's
-    ; first sample walks its own records after them. The due cycle (a6) is not needed past the job's last sample.
-    ; At an ordinary end (the 512-sample limit, or n reached) the next record is the end record: nothing is done.
-    ; Registers: s0 the next record (kept by nsc_dmc); t0-t2 scratch; nsc_dmc clobbers its list (above).
-nsc_tail:
-    lbu t1, 30(s0)                           ; the record's flags
-    andi t0, t1, 8
-    bne t0, zero, nsc_end                    ; the end record: no record left
-    andi t0, t1, 20                          ; (delay slot) a $4010 or $4011 write?
-    beq t0, zero, nsc_tail_next              ; another event: nothing for the DMC
-    nop
-    jal nsc_dmc                              ; the edges to the write's cycle first
-    lw a0, 0(s0)                             ; (delay slot) its cycle
-    lbu t1, 30(s0)
-    lbu t2, 31(s0)                           ; the value written
-    andi t0, t1, 16
-    beq t0, zero, nsc_tail_lvl
-    nop
-    sw t2, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010: the rate
-nsc_tail_lvl:
-    andi t0, t1, 4
-    beq t0, zero, nsc_tail_next
-    nop
-    sw t2, global_rspq_scratch+#NS_DMC_LEVEL(zero)      ; $4011: the level
-nsc_tail_next:
-    j nsc_tail
-    addiu s0, s0, 32                         ; (delay slot) the next record
-nsc_end:
-    lw ra, 4(sp)
-    jr ra
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspDcGet: DMC-log entry e's edge (its cycle), its byte at #NS_DC_BYTE. The entries come in chunks of up to 32 (8 bytes
+; each: cycle >> 24, then cycle << 8 | byte) at #NS_DMC_CHUNK, not past the head nor the ring's 256 entries' end.
+Procedure.l NesRspDcGet(e.l)
+  Protected i.l, n.l
+  i = e - PeekL(RspqScratch(#NS_DMC_CHUNK_FIRST))      ; its place in the chunk
+  If (i & $80000000) Or i >= PeekL(RspqScratch(#NS_DMC_CHUNK_COUNT))   ; not in the scratch: a chunk comes in
+    n = RspqArg(3) - e : If n & $FFFFFFE0 : n = 32 : EndIf   ; head - entry, at most 32
+    i = 256 - (e & 255) : If i < n : n = i : EndIf     ; not past the ring's end
+    PokeL(RspqScratch(#NS_DMC_CHUNK_FIRST), e) : PokeL(RspqScratch(#NS_DMC_CHUNK_COUNT), n)
+    rsp_dma_in(RspqScratch(#NS_DMC_CHUNK), PeekL(RspqScratch(#NS_DMC_LOG)) + ((e & 255) << 3), n << 3)
+    i = 0                                              ; the entry is the chunk's first
+  EndIf
+  i = RspqScratch(#NS_DMC_CHUNK) + (i << 3)
+  PokeL(RspqScratch(#NS_DC_BYTE), PeekL(i + 4) & 255)
+  ProcedureReturn (PeekL(i) << 24) | ((PeekL(i + 4) >> 8) & $FFFFFF)
+EndProcedure
 
-    ; ==== nsc_due: v0 = the cycle from which the DMC replica must next run (the twin's syn_dmc_due) - its next edge
-    ; while it sounds; while silent the edge of the DMC log's next byte, or "never" (this sample + 2^30) with none in
-    ; this job's log (the job sees the log to its head; a later byte is past its last sample). CLOBBERS t0-t3, k0, k1,
-    ; v0, v1, at, a1 (nsc_dget). ====
-nsc_due:
-    lw t0, global_rspq_scratch+#NS_DMC_SILENT(zero)      ; silent?
-    bne t0, zero, nsc_due_s
-    nop
-    jr ra
-    lw v0, global_rspq_scratch+#NS_DMC_EDGE(zero)      ; (delay slot) sounding: the next edge
-nsc_due_s:
-    lw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)      ; the tail
-    lw t0, global_rspqarg+12(zero)           ; the head
-    bne a1, t0, nsc_dget                     ; a byte waiting: its edge (a tail call, v0)
-    nop
-    lui v0, 0x4000
-    jr ra
-    addu v0, v0, s2                          ; (delay slot) none: never in this job
+; NesRspDcDue: the replica's due cycle: its next edge sounding; silent, the edge of the next byte waiting, or never in
+; this job ($40000000 past the sample's cycle).
+Procedure.l NesRspDcDue()
+  Protected t.l
+  If PeekL(RspqScratch(#NS_DMC_SILENT)) = 0 : ProcedureReturn PeekL(RspqScratch(#NS_DMC_EDGE)) : EndIf
+  t = PeekL(RspqScratch(#NS_DMC_TAIL))
+  If t <> RspqArg(3) : ProcedureReturn NesRspDcGet(t) : EndIf
+  ProcedureReturn $40000000 + PeekL(RspqScratch(#NS_DC_CYC))
+EndProcedure
 
-    ; ==== nsc_dget: DMC-log entry a1 (an index; the caller knows it is below the head): v0 its edge's cycle (32 bits:
-    ; the entry is (cycle << 8) | byte, 64 bits), v1 the byte. A chunk of up to 32 entries comes into the scratch when
-    ; the entry is not there (one DMA, waited; ra on the stack across it). CLOBBERS t0-t3, k0, k1, v0, v1, at, gp. ====
-nsc_dget:
-    lw t0, global_rspq_scratch+#NS_DMC_CHUNK_FIRST(zero)    ; the chunk's first entry
-    lw t1, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)    ; and its count
-    subu t2, a1, t0
-    sltu t3, t2, t1
-    bne t3, zero, nsc_dg_have
-    sll t2, t2, 3                            ; (delay slot) its place in the chunk
-    addiu sp, sp, -8                         ; not in the scratch: a chunk comes in (ra kept across the DMA)
-    sw ra, 4(sp)
-    lw t1, global_rspqarg+12(zero)
-    subu t1, t1, a1                          ; head - entry
-    sltiu t2, t1, 32
-    bne t2, zero, nsc_dg1
-    nop
-    addiu t1, zero, 32
-nsc_dg1:
-    andi t2, a1, 255
-    addiu t0, zero, 256
-    subu t0, t0, t2                          ; entries before the ring's end
-    slt v0, t0, t1
-    beq v0, zero, nsc_dg2
-    nop
-    addu t1, t0, zero
-nsc_dg2:
-    sw a1, global_rspq_scratch+#NS_DMC_CHUNK_FIRST(zero)
-    sw t1, global_rspq_scratch+#NS_DMC_CHUNK_COUNT(zero)
-    sll t2, t2, 3
-    lw k1, global_rspq_scratch+#NS_DMC_LOG(zero)     ; the DMC log
-    addu k1, k1, t2
-    addiu k0, zero, global_rspq_scratch+#NS_DMC_CHUNK
-    sll v0, t1, 3
-    jal rspqk_dma_in                         ; the kernel's waited DMA (k0, k1, v0; gp and at scratch)
-    addiu v0, v0, -1                         ; (delay slot) the entries' bytes - 1
-    lw ra, 4(sp)
-    addiu sp, sp, 8
-    addu t2, zero, zero                      ; the entry is the chunk's first
-nsc_dg_have:
-    lw t0, global_rspq_scratch+#NS_DMC_CHUNK(t2)       ; the entry's high word: cycle >> 24
-    lw t1, global_rspq_scratch+#NS_DMC_CHUNK+4(t2)       ; its low word: (cycle << 8) | byte
-    sll t0, t0, 24
-    srl v0, t1, 8
-    or v0, v0, t0
-    jr ra
-    andi v1, t1, 255                         ; (delay slot)
+; NesRspDcDiv: n / d unsigned, by shift and subtract (the assembly's nsc_div: the divisor doubled while it is not
+; above the dividend, then halved back, a quotient bit each); the remainder at #NS_DC_REM. The compares are unsigned
+; (the sign bit flipped on both sides) and the halving logical, as the assembly's sltu and srl: a divisor doubled
+; past 2^31 stops the first loop as it did there.
+Procedure.l NesRspDcDiv(n.l, d.l)
+  Protected q.l, k.l
+  q = 0 : k = 0
+  While (n ! $80000000) >= (d ! $80000000) : d = d << 1 : k = k + 1 : Wend
+  While k
+    d = (d >> 1) & $7FFFFFFF : k = k - 1 : q = q << 1
+    If (n ! $80000000) >= (d ! $80000000) : n = n - d : q = q | 1 : EndIf
+  Wend
+  PokeL(RspqScratch(#NS_DC_REM), n)
+  ProcedureReturn q
+EndProcedure
 
-    ; ==== nsc_dmc: the DMC's output level up to cycle a0 (inclusive), the twin's syn_dmc_to on its replica: per edge,
-    ; unless silent, bit 0 of the shift register moves the level by 2 within 0-127; the register shifts; the bit count
-    ; down; at the byte's end the DMC log's next byte if its edge is this one, else silent (an OLDER byte: error 25).
-    ; The next edge is a period later - the period of the rate in force (state +92): a $4010 write is applied only after this ran
-    ; to its cycle. While silent the edges up to min(a0, the next byte's edge - 1) are done at once (the twin's closed form).
-    ; Out: v0 = the due cycle (nsc_due, a tail call). Replica in a1 tail, a2 shift, a3 silent, a4 level, k1 bits, t8
-    ; the next edge, t9 the period. ra on the stack across its calls. CLOBBERS t0-t3, a1-a4, k0, k1, t8, t9, v0, v1,
-    ; at, gp. ====
-nsc_dmc:
-    lw t8, global_rspq_scratch+#NS_DMC_EDGE(zero)      ; the next edge
-    subu t0, a0, t8
-    bltz t0, nsc_due                         ; no edge up to a0: the due cycle only
-    nop                                      ; (the branch tests the line before it)
-    addiu sp, sp, -8
-    sw ra, 4(sp)
-    lw t9, global_rspq_scratch+#NS_DMC_RATE(zero)      ; $4010 as the DMC pass has applied it
-    andi t9, t9, 15
-    sll t9, t9, 1
-    lhu t9, global_rspq_scratch+#NS_DMCTAB(t9)      ; its period (DmcTable)
-    lw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)
-    lw a2, global_rspq_scratch+#NS_DMC_SHIFT(zero)
-    lw a3, global_rspq_scratch+#NS_DMC_SILENT(zero)
-    lw a4, global_rspq_scratch+#NS_DMC_LEVEL(zero)
-    beq a3, zero, nsc_d_sound                ; sounding: edge by edge
-    nop
-    lw t0, global_rspqarg+12(zero)           ; silent: lim = a0, or the next byte's edge - 1 if that is earlier
-    beq a1, t0, nsc_d_lim0                   ; no byte waiting
-    nop
-    jal nsc_dget
-    nop
-    addiu v0, v0, -1
-    subu t0, v0, a0
-    bltz t0, nsc_d_lim                       ; E - 1 < a0: lim = E - 1
-    nop
-nsc_d_lim0:
-    addu v0, a0, zero                        ; lim = a0
-nsc_d_lim:
-    lw k1, global_rspq_scratch+#NS_DMC_BITS(zero)      ; the bit count
-    subu t0, v0, t8                          ; lim - next
-    bltz t0, nsc_d_skipped                   ; no edge up to lim
-    nop
-    jal nsc_div                              ; t2 = (lim - next) / period, t0 = the remainder
-    addu t1, t9, zero                        ; (delay slot)
-    addiu t2, t2, 1                          ; n, the edges up to lim
-    subu t8, v0, t0
-    addu t8, t8, t9                          ; next = lim - (lim - next) mod period + period
-    subu k1, k1, t2
-    addiu k1, k1, -1
-    andi k1, k1, 7
-    addiu k1, k1, 1                          ; bits = ((bits - 1 - n) & 7) + 1
-    sltiu t0, t2, 8
-    bne t0, zero, nsc_d_skipped
-    srlv a2, a2, t2                          ; (delay slot) the shift register by n ...
-    addu a2, zero, zero                      ; ... empty from 8 on (it holds at most 8 bits)
-nsc_d_skipped:
-    subu t0, a0, t8
-    bltz t0, nsc_d_store                     ; no edge left up to a0
-    nop
-    j nsc_d_edge
-    nop
-nsc_d_sound:
-    lw k1, global_rspq_scratch+#NS_DMC_BITS(zero)
-nsc_d_edge:
-    bne a3, zero, nsc_d_shift                ; silent: the level holds
-    andi t0, a2, 1                           ; (delay slot)
-    beq t0, zero, nsc_d_down
-    slti t0, a4, 126                         ; (delay slot)
-    beq t0, zero, nsc_d_shift
-    nop
-    j nsc_d_shift
-    addiu a4, a4, 2                          ; (delay slot) up by 2
-nsc_d_down:
-    slti t0, a4, 2
-    bne t0, zero, nsc_d_shift
-    nop
-    addiu a4, a4, -2                         ; down by 2
-nsc_d_shift:
-    srl a2, a2, 1
-    addiu k1, k1, -1
-    bne k1, zero, nsc_d_step
-    nop
-    addiu a3, zero, 1                        ; the byte's end: silent, unless a byte was loaded here
-    lw t0, global_rspqarg+12(zero)
-    beq a1, t0, nsc_d_b8                     ; no byte waiting
-    nop
-    jal nsc_dget                             ; v0 its edge, v1 the byte
-    nop
-    beq v0, t8, nsc_d_load
-    subu t0, v0, t8                          ; (delay slot)
-    bgez t0, nsc_d_b8                        ; a later byte: this boundary is silent
-    nop
-    addiu t0, zero, 25                       ; an older byte: the two clocks disagree - a loud stop
-    j nsc_d_b8
-    sw t0, global_rspq_scratch+#NS_ERROR(zero)     ; (delay slot)
-nsc_d_load:
-    addu a2, v1, zero                        ; the byte enters the shift register
-    addu a3, zero, zero
-    addiu a1, a1, 1
-nsc_d_b8:
-    addiu k1, zero, 8
-nsc_d_step:
-    addu t8, t8, t9                          ; the next edge
-    subu t0, a0, t8
-    bgez t0, nsc_d_edge
-    nop
-nsc_d_store:
-    sw t8, global_rspq_scratch+#NS_DMC_EDGE(zero)
-    sw k1, global_rspq_scratch+#NS_DMC_BITS(zero)
-    sw a2, global_rspq_scratch+#NS_DMC_SHIFT(zero)
-    sw a3, global_rspq_scratch+#NS_DMC_SILENT(zero)
-    sw a4, global_rspq_scratch+#NS_DMC_LEVEL(zero)
-    sw a1, global_rspq_scratch+#NS_DMC_TAIL(zero)
-    lw ra, 4(sp)
-    j nsc_due                                ; v0 = the due cycle (it returns to the caller)
-    addiu sp, sp, 8                          ; (delay slot) the stack back
+; NesRspDcTo: the replica's edges up to and including cycle a; then its due cycle. Silent, the edges up to the next
+; byte's (or a) are skipped at once: their count n from one division, the bit count and the shift register moved by n.
+; Then edge by edge: sounding, the level up or down by 2 by the shift register's bit (held in 0 .. 127); at a byte's
+; end silent unless the log's next byte has its edge here (it enters the shift register); an older byte is a loud
+; stop (#NS_ERROR 25: the two clocks disagree).
+Procedure.l NesRspDcTo(a.l)
+  Protected edge.l, per.l, sh.l, bits.l, e.l, sil.l, lvl.l, tail.l
+  edge = PeekL(RspqScratch(#NS_DMC_EDGE))
+  If (a - edge) & $80000000 : ProcedureReturn NesRspDcDue() : EndIf   ; no edge up to a: the due cycle only
+  per = PeekU(RspqScratch(#NS_DMCTAB) + ((PeekL(RspqScratch(#NS_DMC_RATE)) & 15) << 1))   ; the period (DmcTable)
+  tail = PeekL(RspqScratch(#NS_DMC_TAIL)) : sh = PeekL(RspqScratch(#NS_DMC_SHIFT))
+  sil = PeekL(RspqScratch(#NS_DMC_SILENT)) : lvl = PeekL(RspqScratch(#NS_DMC_LEVEL))
+  bits = PeekL(RspqScratch(#NS_DMC_BITS))
+  If sil                                               ; silent: lim = a, or the next byte's edge - 1 if earlier
+    e = a
+    If tail <> RspqArg(3)
+      e = NesRspDcGet(tail) - 1
+      If ((e - a) & $80000000) = 0 : e = a : EndIf
+    EndIf
+    If ((e - edge) & $80000000) = 0                    ; n = (lim - next) / period + 1 edges up to lim
+      edge = NesRspDcDiv(e - edge, per) + 1           ; n (edge is lim - next's dividend here)
+      bits = ((bits - 1 - edge) & 7) + 1               ; bits = ((bits - 1 - n) & 7) + 1
+      If edge < 8 : sh = sh >> (edge & 31) : Else : sh = 0 : EndIf   ; the shift register by n: empty from 8 on
+      edge = e - PeekL(RspqScratch(#NS_DC_REM)) + per                         ; next = lim - (lim - next) mod period + period
+    EndIf
+  EndIf
+  If ((a - edge) & $80000000) = 0
+    Repeat
+      If sil = 0                                       ; sounding: the level by the bit
+        If sh & 1
+          If lvl < 126 : lvl = lvl + 2 : EndIf
+        ElseIf lvl >= 2
+          lvl = lvl - 2
+        EndIf
+      EndIf
+      sh = sh >> 1 : bits = bits - 1
+      If bits = 0                                      ; the byte's end: silent, unless a byte was loaded here
+        sil = 1
+        If tail <> RspqArg(3)
+          e = NesRspDcGet(tail)
+          If e = edge                                  ; the byte enters the shift register
+            sh = PeekL(RspqScratch(#NS_DC_BYTE)) : sil = 0 : tail = tail + 1
+          ElseIf (e - edge) & $80000000                ; an older byte: a loud stop
+            PokeL(RspqScratch(#NS_ERROR), 25)
+          EndIf
+        EndIf
+        bits = 8
+      EndIf
+      edge = edge + per                                ; the next edge
+    Until (a - edge) & $80000000
+  EndIf
+  PokeL(RspqScratch(#NS_DMC_EDGE), edge) : PokeL(RspqScratch(#NS_DMC_BITS), bits)
+  PokeL(RspqScratch(#NS_DMC_SHIFT), sh) : PokeL(RspqScratch(#NS_DMC_SILENT), sil)
+  PokeL(RspqScratch(#NS_DMC_LEVEL), lvl) : PokeL(RspqScratch(#NS_DMC_TAIL), tail)
+  ProcedureReturn NesRspDcDue()
+EndProcedure
 
-    ; ==== nsc_div: t2 = t0 / t1, t0 = the remainder (t0 >= 0 below 2^31, t1 >= 1): shift and subtract - the divisor is
-    ; doubled while it is not above the dividend, then halved back step by step, a quotient bit each (~20 iterations
-    ; for a silent DMC stretch of seconds). CLOBBERS t3, k0, v1. (nsb_div is the same for pass B's segment.) ====
-nsc_div:
-    addu t3, t1, zero                        ; the divisor, shifted
-    addu k0, zero, zero                      ; the shifts (k0: a DMA argument, dead here)
-nsc_div_up:
-    sltu v1, t0, t3
-    bne v1, zero, nsc_div_dn                 ; above the dividend
-    addu t2, zero, zero                      ; (delay slot) the quotient from 0
-    sll t3, t3, 1
-    j nsc_div_up
-    addiu k0, k0, 1                          ; (delay slot)
-nsc_div_dn:
-    beq k0, zero, nsc_div_ret
-    nop                                      ; (the branch tests the shift count the loop left)
-    srl t3, t3, 1
-    addiu k0, k0, -1
-    sltu v1, t0, t3
-    bne v1, zero, nsc_div_dn                 ; this bit 0
-    sll t2, t2, 1                            ; (delay slot)
-    subu t0, t0, t3                          ; this bit 1
-    j nsc_div_dn
-    ori t2, t2, 1                            ; (delay slot)
-nsc_div_ret:
-    jr ra
-    nop                                      ; (the return is alone in its block)
-  EndASM
+; NesRspDcSet: record r's write applied: $4010 (flag 16) the rate, $4011 (flag 4) the level; the value in byte 31.
+Procedure NesRspDcSet(r.l)
+  If PeekA(r + 30) & 16 : PokeL(RspqScratch(#NS_DMC_RATE), PeekA(r + 31)) : EndIf
+  If PeekA(r + 30) & 4 : PokeL(RspqScratch(#NS_DMC_LEVEL), PeekA(r + 31)) : EndIf
+EndProcedure
+
+Procedure NesRspSynDmc()
+  Protected r.l, lp.l, frac.l, done.l, due.l, cyc.l
+  cyc = PeekL(RspqScratch(#NS_NEXT_CYCLE))             ; the job's first sample's cycle (at #NS_DC_CYC for NesRspDcDue)
+  PokeL(RspqScratch(#NS_DC_CYC), cyc)
+  frac = PeekL(RspqScratch(#NS_FRAC))                  ; the cadence's fraction
+  done = PeekL(RspqScratch(#NS_DONE))                  ; samples done
+  lp = RspqScratch(#NS_LEVELS)
+  PokeL(RspqScratch(#NS_DMC_CHUNK_COUNT), 0)           ; no DMC-log entry in the scratch yet
+  r = RspqScratch(#NS_RECORDS + 32)                    ; record 1: the job's first event
+  due = NesRspDcDue()
+  While done <> PeekL(RspqScratch(#NS_JOB_END))        ; to the job's last sample + 1
+    ; the records started by this sample's cycle (not the end record): a $4010 / $4011 write's edges first
+    While (PeekA(r + 30) & 8) = 0 And ((cyc - PeekL(r + 4)) & $80000000) = 0
+      If PeekA(r + 30) & 20
+        NesRspDcTo(PeekL(r)) : NesRspDcSet(r) : due = NesRspDcDue()
+      EndIf
+      r = r + 32
+    Wend
+    If ((cyc - due) & $80000000) = 0 : due = NesRspDcTo(cyc) : EndIf   ; its edges up to this sample's cycle
+    PokeA(lp, PeekL(RspqScratch(#NS_DMC_LEVEL))) : lp = lp + 1   ; the DMC's level at this sample
+    frac = frac + PeekL(RspqScratch(#NS_FRAC_STEP))    ; the next sample's cycle (NesApuCount's cadence)
+    cyc = cyc + PeekL(RspqScratch(#NS_SAMPLE_BASE))
+    If frac >= PeekL(RspqScratch(#NS_FRAC_DEN)) : frac = frac - PeekL(RspqScratch(#NS_FRAC_DEN)) : cyc = cyc + 1 : EndIf
+    PokeL(RspqScratch(#NS_DC_CYC), cyc)
+    done = done + 1
+  Wend
+  ; THE RECORDS PASS A LEFT BEHIND THE JOB'S LAST SAMPLE (design note N.65). WHAT: pass A ends a job BEFORE a sample
+  ; when an event due at that sample finds no room for its record (the 21st: nsa_full). The events it recorded at
+  ; that same sample before it are consumed from the log already (the main log's tail is past them), but no sample of
+  ; this job reaches their start, so the walk above never meets them - and the next job never sees them either.
+  ; Before this, a $4010 among them was LOST: the replica kept the old rate, its edges left the timing's, and at a
+  ; later byte boundary the DMC log's entry was older than the edge (error 25: the console's stop, 2026-11-26; a $4011
+  ; lost was a wrong level, without a stop). HOW: every record left before the end record, in order, as the walk would
+  ; have taken it at the next sample: a $4010 / $4011 write - the replica's edges to the write's cycle first, then
+  ; the rate or the level. That is the same replica state the next sample's walk would have left: the replica is lazy
+  ; (its edges depend only on the rate and the DMC log), these writes are before every event of the next job, and the
+  ; next job's first sample walks its own records after them. The due cycle is not needed past the job's last
+  ; sample. At an ordinary end (the 512-sample limit, or n reached) the next record is the end record: nothing is done.
+  While (PeekA(r + 30) & 8) = 0                        ; the records left: their writes, edges first
+    If PeekA(r + 30) & 20 : NesRspDcTo(PeekL(r)) : NesRspDcSet(r) : EndIf
+    r = r + 32
+  Wend
 EndProcedure
 
 ; ---- PASS B (segment 4): the oscillators, the mix, the output ----
@@ -1219,8 +1054,8 @@ nsb_d_regs:                                  ; (an MMC5 job: pass C sends the st
     ; of 32). The DMA is the language's unwaited form (rsp_dma_out_async) after rsp_dma_wait. THE DMEM RULE: the half
     ; sent is not written again until the next flush's wait has returned, which is before any sample goes into it (the
     ; other half is filled meanwhile). The transfer's three arguments go through the globals nes_dma_dmem /
-    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t3, t9, t2
-    ; in the listing since step Q was compiled: the pool's choice moves with the code before
+    ; nes_dma_rdram / nes_dma_bytes (rspband.n64rsp); the compiler reads them into registers of its pool (t3, t8, t2
+    ; in the listing since the DMC pass was compiled: the pool's choice moves with the code before
     ; it), none of which the contract names: the whole pool - t2, t3, t8, t9, v1 - is kept on the stack around the
     ; form, whatever the listing names (THE ROUTINE KEEPS WHAT ITS CALLERS HOLD, the file's header). CLOBBERS t0, t1,
     ; k0, k1, v0 and the forms' at. ====
