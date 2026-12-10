@@ -327,14 +327,17 @@ EndProcedure
 ; Each line's count is a halfword for lines 0-287 at #NB_Q: 8 outside [first, end) - so "count below 8" alone decides
 ; a row, as the twin's in-band test and count do together - and 0 in the band; a sprite's 8 rows are decided and
 ; counted at once, eight lanes (16: twice).
+; ITS FRAME is the deepest of step T's chain (THE STACK AGAINST THE DATA, Help/RSP.txt): it calls nothing, so it keeps
+; p, e, rows and c in pool registers and saves no s register; it has no vector local (a count is 8 at most, so
+; "v < 8: v + 1" is vmin(v + 1, 8), and 8 and 1 are made where they are read), and the row's bits are made into e
+; before they are or-ed into rows (rows | (vmask(..) << c) pushed rows across the vector part).
 Procedure NesRspSelect()
-  Protected i.l, p.l, e.l, rows.l, c.l, v.v, eight.v, one.v
-  eight = vsplat(8) : one = vsplat(1)
+  Protected i.l, p.l, e.l, rows.l, c.l
   nb_h = 8
   If nb_bs(2) & 32 : nb_h = 16 : EndIf                 ; 8 x 16
   p = RspqScratch(#NB_Q)
   Repeat
-    vstore(p, eight) : p = p + 16                      ; 8 in every line's count
+    vstore(p, vsplat(8)) : p = p + 16                  ; 8 in every line's count
   Until p = RspqScratch(#NB_Q + 576)
   p = RspqScratch(#NB_Q) + (nb_bs(0) << 1)             ; the count of line first ...
   e = RspqScratch(#NB_Q) + (nb_bs(1) << 1)             ; ... and of line end
@@ -358,9 +361,9 @@ Procedure NesRspSelect()
       p = RspqScratch(#NB_Q + 2) + (e << 1)            ; the count of line y + 1: lines y + 1 .. y + 8, then y + 9 ..
       c = 0
       Repeat
-        v = vload(p)
-        rows = rows | (vmask(v < eight) << c)          ; the rows whose line has fewer than 8 ...
-        vstore(p, vsel(v < eight, v + one, v))         ; ... and their counts + 1
+        e = vmask(vload(p) < vsplat(8)) << (c & 31)    ; the rows whose line has fewer than 8 ...
+        rows = rows | e
+        vstore(p, vmin(vload(p) + vsplat(1), vsplat(8)))          ; ... and their counts + 1 (a count is 8 at most)
         p = p + 16 : c = c + 8
       Until c = nb_h
     EndIf
