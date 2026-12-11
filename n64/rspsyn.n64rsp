@@ -705,9 +705,13 @@ EndProcedure
 ; NesRspSynOsc: one oscillator tick by a cycles (the twin's nes_syn_osc: the pulses' and the triangle's timers with
 ; their quotient form, the triangle's step only while its gate is open, the noise register eight clocks at a time when
 ; it can) on the state, with record r's periods. A LEAF (it calls nothing: the quotient is its own loop, the unsigned
-; shift-and-subtract of the DMC pass's NesRspDcDiv) so its frame is small and its locals mostly in registers. The
-; assembly's two shortcuts - a pulse period of two (the quotient a shift) and a triangle period of one (n + 2 steps) -
-; are the quotient's own results (x / 2 = x >> 1 with the remainder x & 1; x / 1 = x with none): the loop gives them.
+; shift-and-subtract of the DMC pass's NesRspDcDiv) so its frame is small and its locals mostly in registers. THE TWO
+; SHORTCUTS (the assembly's, kept): a pulse period of two (the quotient a shift: x / 2 = x >> 1, the remainder x & 1)
+; and a triangle period of one (n + 2 steps, no remainder). They are the quotient's own results, but not its cost: a
+; channel left at its power-on period (P = 0) has an edge every sample with -t about a sample's 89 cycles, and the
+; loop's ~7 doublings and ~7 halvings for each of three channels a sample doubled passes A / B's RSP time on a game
+; that leaves them so (Nobunaga's Ambition 2: 334 -> 655 DPC clocks a sample, the synthesis behind the AI from frame
+; 41, the AI ring overrun, the checkpoint's drain waiting for samples never sent).
 Procedure NesRspSynOsc(a.l, r.l)
   Protected o.l, t.l, d.l, n.l, q.l, k.l
   o = 0                                                ; the channel's word offset: pulse 0, pulse 1, the triangle
@@ -718,13 +722,20 @@ Procedure NesRspSynOsc(a.l, r.l)
       If o < 8 : d = d << 1 : EndIf                    ; ... a pulse's twice that
       t = t + d : n = 1                                ; one step ...
       If t <= 0                                        ; ... or more: (-t) / d + 2 steps, the timer d - the remainder
-        t = -t : q = 0 : k = 0                         ; (the unsigned quotient, NesRspDcDiv's loop)
-        While (t ! $80000000) >= (d ! $80000000) : d = d << 1 : k = k + 1 : Wend
-        While k
-          d = (d >> 1) & $7FFFFFFF : k = k - 1 : q = q << 1
-          If (t ! $80000000) >= (d ! $80000000) : t = t - d : q = q | 1 : EndIf
-        Wend
-        n = q + 2 : t = d - t
+        t = -t
+        If d = 2                                       ; a period of two (a pulse at P = 0): the quotient a shift
+          n = ((t >> 1) & $7FFFFFFF) + 2 : t = 2 - (t & 1)
+        ElseIf d = 1                                   ; a period of one (the triangle at P = 0): n + 2 steps
+          n = t + 2 : t = 1
+        Else
+          q = 0 : k = 0                                ; (the unsigned quotient, NesRspDcDiv's loop)
+          While (t ! $80000000) >= (d ! $80000000) : d = d << 1 : k = k + 1 : Wend
+          While k
+            d = (d >> 1) & $7FFFFFFF : k = k - 1 : q = q << 1
+            If (t ! $80000000) >= (d ! $80000000) : t = t - d : q = q | 1 : EndIf
+          Wend
+          n = q + 2 : t = d - t
+        EndIf
       EndIf
       If o < 8
         q = RspqScratch(#NS_STEP) + o : PokeL(q, (PeekL(q) + n) & 7)   ; a pulse's step
@@ -883,7 +894,9 @@ EndProcedure
 ; ADVANCE (NesRspM5Adv, a span d of cycles inside one sample, so d < 2^8 and every product below is small): per pulse, the
 ; reference's two branches - (a) the length 0 or the period below 4: when the length runs, the ultrasonic mean
 ; (ticks = carry + volume x eighths(duty) x d; area + ticks >> 3; carry = ticks & 7); the timer counts d down and on
-; reaching 0 or below takes 1 + (-timer) / period steps (timer + steps x period, the step - steps, & 7); (b) else the
+; reaching 0 or below takes 1 + (-timer) / period steps (timer + steps x period, the step - steps, & 7: at the power-on
+; period, 2, the quotient a shift; else the shift-and-subtract quotient, a step a quotient bit - counted by repeated
+; subtraction it was -timer / 2, ~44 a channel a sample at P = 0, the pass's largest cost); (b) else the
 ; exact segments: while d: chunk = min(d, timer); a high step (duty mask bit at the step) adds volume x chunk; the timer
 ; and d less chunk; a timer at 0 steps back one (& 7) and reloads the period (2 x (P + 1)). Volume = $5000 bit 4 ?
 ; bits 0-3 : the envelope's decay. The PCM: area + value x d. The scalar unit has no multiply or divide: products by
@@ -983,9 +996,18 @@ Procedure NesRspM5Adv(d.l)
         EndIf
         t = PeekL(m + 24) - d                          ; the timer of (a): down by d
         If t <= 0                                      ; at 0 or below: 1 + (-timer) / period steps
-          t = -t : k = 1
-          While t >= p : t = t - p : k = k + 1 : Wend
-          t = p - t                                    ; the period less the remainder
+          t = -t
+          If p = 2                                     ; the power-on period (P = 0): the quotient a shift
+            k = ((t >> 1) & $7FFFFFFF) + 1 : t = 2 - (t & 1)
+          Else                                         ; the unsigned quotient by shift and subtract (pass B's form):
+            u = p : l = 0 : k = 0                      ; the divisor doubled while not above -timer, then halved back
+            While (t ! $80000000) >= (u ! $80000000) : u = u << 1 : l = l + 1 : Wend
+            While l
+              u = (u >> 1) & $7FFFFFFF : l = l - 1 : k = k << 1
+              If (t ! $80000000) >= (u ! $80000000) : t = t - u : k = k | 1 : EndIf
+            Wend
+            k = k + 1 : t = p - t                      ; the steps; the period less the remainder
+          EndIf
           PokeL(m + 32, (PeekL(m + 32) - k) & 7)
         EndIf
       EndIf
