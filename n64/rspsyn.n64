@@ -680,14 +680,23 @@ nes_syn_room_ret:
   EndASM
 EndProcedure
 
-; ---- NesSynFinish: every sample ApuProduced has counted rendered now (the oracle's end, HostDrainCapture).
-; IN: nothing. OUT: nothing. KEEPS ra's caller frame (saved).
+; ---- NesSynFinish: every sample the ring has room for rendered now - all ApuProduced has counted, at most
+; HostPcmRead + #NES_SYN_CAP (the poll's bound: the blocks the AI still holds are not written over). The job outstanding
+; is waited for, then jobs are sent one at a time, each waited for and its end taken, until the done count is there: ONE
+; JOB IS NOT ENOUGH, it renders at most 512 samples and ends sooner at its 21st event (rspsyn.n64rsp, NesRspSynEvents).
+; It ends: a job renders a sample or consumes at least 20 of the main log's entries, and the guest has stopped, so both
+; are finite. The caller (HostDrainCapture, the oracle's end) queues blocks and calls again until nothing is owed.
+; IN: nothing. OUT: nothing. KEEPS s0 (saved).
 ; THE PLAIN TWIN:
+;   Protected n.i, x.i
 ;   If NesSynRspK1 = 0 : ProcedureReturn : EndIf
 ;   If NesSynOut : LpmRspqPriSync() : NesSynSeen() : EndIf
-;   If ApuProduced > NesSynDone
-;     NesSynSend(ApuProduced, NesApuLastAt) : LpmRspqPriSync() : NesSynSeen()
-;   EndIf
+;   n = ApuProduced
+;   If n > HostPcmRead + #NES_SYN_CAP : n = HostPcmRead + #NES_SYN_CAP : EndIf
+;   While NesSynDone < n
+;     If n = ApuProduced : x = NesApuLastAt : Else : x = NesSynCycleOf(n - 1) : EndIf
+;     NesSynSend(n, x) : LpmRspqPriSync() : NesSynSeen()
+;   Wend
 ProcedureNaked NesSynFinish()
   ASM
     la t0, global_nessynrspk1
@@ -696,31 +705,54 @@ ProcedureNaked NesSynFinish()
     nop
     daddiu sp, sp, -16
     sd ra, 0(sp)
+    sd s0, 8(sp)
     la t0, global_nessynout
     ld t0, 0(t0)
     beqz t0, nes_syn_fin_rest
     nop
-    jal lpmrspqprisync
+    jal lpmrspqprisync              ; the job outstanding: waited for, its end taken
     nop
     jal nessynseen
     nop
 nes_syn_fin_rest:
     la t0, global_apuproduced
-    ld a0, 0(t0)
+    ld s0, 0(t0)                    ; s0 = n = ApuProduced ...
+    la t0, global_hostpcmread
+    ld t1, 0(t0)
+    daddiu t1, t1, #NES_SYN_CAP     ; ... at most HostPcmRead + the cap
+    slt t2, t1, s0
+    beqz t2, nes_syn_fin_job
+    nop
+    move s0, t1
+nes_syn_fin_job:
     la t0, global_nessyndone
     ld t1, 0(t0)
-    slt t1, t1, a0
-    beqz t1, nes_syn_fin_done
+    slt t1, t1, s0
+    beqz t1, nes_syn_fin_done       ; done >= n: nothing owed within the bound
+    nop
+    la t0, global_apuproduced
+    ld t1, 0(t0)
+    bne s0, t1, nes_syn_fin_cyc     ; capped: the cycle of sample n - 1 from the RSP's cadence
     nop
     la t0, global_nesapulastat
-    jal nessynsend                  ; NesSynSend(ApuProduced, NesApuLastAt), waited for, its end taken
-    ld a1, 0(t0)
+    b nes_syn_fin_send
+    ld a1, 0(t0)                    ; (delay slot) x = the last sample counted's cycle
+nes_syn_fin_cyc:
+    jal nessyncycleof
+    daddiu a0, s0, -1
+    move a1, a0
+nes_syn_fin_send:
+    jal nessynsend                  ; NesSynSend(n, x), waited for, its end taken (the done count moves)
+    move a0, s0                     ; (delay slot)
     jal lpmrspqprisync
     nop
     jal nessynseen
     nop
+    b nes_syn_fin_job               ; the next job, until done = n
+    nop
 nes_syn_fin_done:
     ld ra, 0(sp)
+    ld s0, 8(sp)
     daddiu sp, sp, 16
 nes_syn_fin_ret:
     jr ra

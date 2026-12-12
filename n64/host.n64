@@ -344,11 +344,20 @@ Procedure HostDrainCapture()
   ; The guest has stopped. Submit complete blocks still in the software ring.
   HostAudioReady=1
   CompilerIf #NES_RSP_SYN
-    NesSynFinish()                      ; every counted sample rendered by the RSP first (rspsyn.n64)
+    ; The RSP's ring: no poll runs here, so the drain itself has every sample owed rendered. The finish renders what the
+    ; ring has room for (ApuProduced, at most HostPcmRead + #NES_SYN_CAP: a block at least here), the rendered blocks
+    ; are queued as the AI takes them, which makes the room for the next. HostQueueAudio is given the RENDERED count:
+    ; at most #NES_SYN_CAP past HostPcmRead, so its 4,096 drop (the live game's bound on the lag) never takes a sample here.
+    While ApuProduced-HostPcmRead>=#HOST_AUDIO_FRAMES
+      NesSynFinish()
+      HostQueueAudio(NesSynDone)
+    Wend
+    NesSynFinish()                      ; the samples past the last whole block (the half descriptor below)
+  CompilerElse
+    While ApuProduced-HostPcmRead>=#HOST_AUDIO_FRAMES
+      HostQueueAudio(ApuProduced)
+    Wend
   CompilerEndIf
-  While ApuProduced-HostPcmRead>=#HOST_AUDIO_FRAMES
-    HostQueueAudio(ApuProduced)
-  Wend
   CompilerIf #NES_AUDIO_RATE=20000
     ; The previous 20 kHz capture included every complete 256-pair block.
     ; A remaining half descriptor starts at a 512-pair-aligned ring address.
