@@ -16,7 +16,7 @@
 #NB_CX=214 : #NB_CW=90        ; the cartridge / the letter pad: left, width
 #NB_DEAD=10                   ; the stick's dead zone
 
-Global NbFont.i, NbSmall.i, NbHead.i, NbHuge.i
+Global NbFont.i, NbSmall.i, NbHead.i, NbHuge.i, NbLabel.i
 Global NbCount.i, NbCursor.i, NbPos.i, NbTick.i, NbFast.i, NbSpeed.i
 Global NbMode.i               ; 0 the list, 1 FIND, 2 the settings
 Global NbQuery.s, NbKeyAt.i, NbNext.i, NbSetAt.i
@@ -28,7 +28,7 @@ Global Dim NbView.l[#NES_LIB_LIMIT]
 Global Dim NbKeys.a[#NES_LIB_LIMIT*#NB_KEY]
 Global Dim NbFirst.i[27]      ; the first place in NbView of each letter (0: digits and signs, 1-26: A-Z), or -1
 Global Dim NbFontRoom.q[#NB_FONT_ROOM]  ; the fonts (cores.pmi has their size)
-Global Dim NbFontSet.i[4]
+Global Dim NbFontSet.i[5]
 Global NbPadHeld.i
 ; TEXT LAID OUT ONCE: a title or a letter is laid out when it first shows and drawn from that layout after. Every text
 ; made anew each picture took the CPU more than a picture's time.
@@ -368,8 +368,8 @@ Procedure NbCartridge()
   NbText(NbSmall,x+21,y+5,"^5NES")
   title=NesLibNames[item] : cut=FindString(title," (",1)
   If cut : title=Left(title,cut-1) : EndIf
-  NbTextBox(59,62,#LPM_TEXT_CENTER,#LPM_TEXT_MIDDLE,#LPM_TEXT_WRAP_WORD,0)
-  NbText(NbSmall,x+23,y+21,"^6"+NbPlain(title))
+  NbTextBox(62,62,#LPM_TEXT_CENTER,#LPM_TEXT_MIDDLE,#LPM_TEXT_WRAP_WORD,0)
+  NbText(NbLabel,x+22,y+21,"^6"+NbPlain(title))
   LpmRdpModeFlat(60,60,60,255)
   LpmRdpTriangle((x+38)*2,y+88,(x+52)*2,y+88,(x+45)*2,y+96)
   NbTextBox(#NB_CW,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
@@ -396,8 +396,10 @@ Procedure NbPad()                            ; FIND: what is typed, and the lett
   For i=0 To 38
     x=#NB_CX+(i%6)*15 : y=79+(i/6)*17 : w=14
     on=(NbNext>>i)&1
-    If i>=36 : x=#NB_CX+(i-36)*30 : y=181 : w=29 : on=1 : EndIf
-    If i=36 : on=(NbNext>>36)&1 : EndIf
+    If i>=36 : y=181 : on=1 : EndIf
+    If i=36 : x=#NB_CX : w=33 : on=(NbNext>>36)&1 : EndIf
+    If i=37 : x=#NB_CX+34 : w=23 : EndIf
+    If i=38 : x=#NB_CX+58 : w=31 : EndIf
     If i=NbKeyAt
       NbRect(x-1,y-1,x+w+1,y+16,$FFFFFFFF) : NbRect(x,y,x+w,y+15,$E4262BFF)
     ElseIf on
@@ -410,9 +412,10 @@ Procedure NbPad()                            ; FIND: what is typed, and the lett
     char=65+i : If i>25 : char=22+i : EndIf
     NbKeyDraw(char,(#NB_CX+(i%6)*15)*2+14,80+(i/6)*17,style)
   Next
-  NbTextBox(29,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbTextBox(33,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
   If (NbNext>>36)&1 Or NbKeyAt=36 : NbText(NbSmall,#NB_CX,182,"^0space") : Else : NbText(NbSmall,#NB_CX,182,"^3space") : EndIf
-  NbText(NbSmall,#NB_CX+30,182,"^0del") : NbText(NbSmall,#NB_CX+60,182,"^0done")
+  NbTextBox(23,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0) : NbText(NbSmall,#NB_CX+34,182,"^0del")
+  NbTextBox(31,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0) : NbText(NbSmall,#NB_CX+58,182,"^0done")
 EndProcedure
 
 Procedure NbSwitch(y.i,row.i,name.s,what.s,on.i)
@@ -594,14 +597,14 @@ EndProcedure
 Procedure.i NbFonts()
   Protected at.i=(@NbFontRoom[0]+7)&~7, n.i, i.i, k.i, src.i
   src=?NbFontData
-  For k=0 To 3
+  For k=0 To 4
     n=PeekL(src) : src+4
     For i=0 To n-4 Step 4 : PokeL(at+i,PeekL(src+i)) : Next
     NbFontSet[k]=LpmFontLoad(at,n)
     If NbFontSet[k]=0 : ProcedureReturn 0 : EndIf
     src+n : at=(at+n+7)&~7
   Next
-  NbSmall=NbFontSet[0] : NbFont=NbFontSet[1] : NbHead=NbFontSet[2] : NbHuge=NbFontSet[3]
+  NbSmall=NbFontSet[0] : NbFont=NbFontSet[1] : NbHead=NbFontSet[2] : NbHuge=NbFontSet[3] : NbLabel=NbFontSet[4]
   ProcedureReturn 1
 EndProcedure
 

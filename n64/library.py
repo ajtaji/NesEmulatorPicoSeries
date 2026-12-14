@@ -62,8 +62,9 @@ def relocate_core(data, offset):
     return image, PI_BASE + offset + directory
 
 
-# small, list, heading, large: the size, the rows of a small letter and of a capital, the characters
-MENU_FONTS = ((11, 6, 8, "0x20-0x7E"), (13, 7, 10, "0x20-0x7E"), (20, 10, 14, "0x20-0x7E"), (44, 22, 32, "0x23-0x23,0x41-0x5A"))
+# small, list, heading, large, the cartridge's label: the size, the width (2: the letter's own), the rows of a small letter and of a capital, the pixels of an upright, the characters
+MENU_FONTS = ((11, 2, 6, 8, 3, "0x20-0x7E"), (13, 2, 7, 10, 3, "0x20-0x7E"), (20, 2, 10, 14, 4, "0x20-0x7E"),
+              (44, 2, 22, 32, 8, "0x23-0x23,0x41-0x5A"), (11, 1.6, 6, 8, 2, "0x20-0x7E"))
 MENU_STYLES = ("0=FFFFFFFF", "1=D8DCE8FF", "2=A0A6BCFF", "3=646A82FF", "4=FFC8C8FF", "5=FF4A50FF",
                "6=FFFFFFFF,SHADOW=00000090,2,1", "7=FFD250FF")
 
@@ -74,11 +75,11 @@ def stage_menu(sdk, folder):
     shutil.copytree(ROOT / "n64" / "library", folder)
     (folder / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
     lines, room = ["DataSection", "NbFontData:"], 8
-    for size, small, capital, characters in MENU_FONTS:
-        font = folder / f"lato{size}.pmft"
+    for number, (size, across, small, capital, upright, characters) in enumerate(MENU_FONTS):
+        font = folder / f"font{number}.pmft"
         subprocess.run([sys.executable, "-I", str(ROOT / "n64" / "menu_font.py"), str(sdk / "tools" / "pmfont.py"),
-                        str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), str(size), str(small),
-                        str(capital), characters, *MENU_STYLES],
+                        str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), str(size), str(across), str(small),
+                        str(capital), str(upright), characters, *MENU_STYLES],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
         data = font.read_bytes()
         data += bytes(-len(data) % 4)
