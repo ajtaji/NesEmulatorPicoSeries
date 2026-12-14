@@ -1,0 +1,572 @@
+; library/browser.n64 - the game browser's picture and controls (menu.n64 holds the SD card, the settings record and
+; the launch). Everything is drawn by the RDP, one picture a field; nothing here reads the SD card but NbInfoLoad.
+;
+; THE LIST: NesLibNames / NesLibClusters / NesLibBytes hold the games in the card's order. NbOrder is that list sorted
+; by title; NbView the games shown now (all, or those FIND matches), in that order. NbCursor is a place in NbView.
+; NbPos is where the picture is, in 1/256 rows: it runs after the cursor, so every move is a slide.
+; NbKeys holds each title as #NB_KEY bytes: capital letters, digits and single spaces, ended by 0. Sorting, FIND and
+; the letters use it, never the string.
+
+#NB_KEY=64
+#NB_ROW=17                    ; a row's height
+#NB_LX=16 : #NB_LW=188        ; the list: left, width
+#NB_LY=58 : #NB_LH=140        ;   top, height
+#NB_BAR=120                   ; the chosen row's top
+#NB_CX=214 : #NB_CW=90        ; the cartridge / the letter pad: left, width
+#NB_DEAD=10                   ; the stick's dead zone
+
+Global NbFont.i, NbSmall.i, NbHead.i, NbHuge.i
+Global NbCount.i, NbCursor.i, NbPos.i, NbTick.i, NbFast.i, NbSpeed.i
+Global NbMode.i               ; 0 the list, 1 FIND, 2 the settings
+Global NbQuery.s, NbKeyAt.i, NbNext.i, NbSetAt.i
+Global NbPillX.i, NbHeldV.i, NbHeldH.i, NbHeldP.i
+Global NbInfoItem.i=-1, NbInfoRest.i, NbInfoOk.i, NbInfoMapper.i, NbInfoPrg.i, NbInfoChr.i, NbInfoSave.i
+Global NbToast.s, NbToastLeft.i
+Global Dim NbOrder.l[#NES_LIB_LIMIT]
+Global Dim NbView.l[#NES_LIB_LIMIT]
+Global Dim NbKeys.a[#NES_LIB_LIMIT*#NB_KEY]
+Global Dim NbFirst.i[27]      ; the first place in NbView of each letter (0: digits and signs, 1-26: A-Z), or -1
+Global Dim NbFontRoom.q[14000]
+Global Dim NbFontSet.i[4]
+Global NbPadHeld.i
+
+; ---------------------------------------------------------------------- the titles
+Procedure NbKeyMake(item.i)
+  Protected name.s=NesLibNames[item], p.i=@NbKeys[item*#NB_KEY], s.i, n.i, c.i, gap.i
+  c=FindString(name," (",1)
+  If c>1 : name=Left(name,c-1) : EndIf       ; without the region and revision tags: "Lolo (U)" comes before "Lolo 2 (U)"
+  s=@name
+  If s
+    Repeat
+      c=PeekA(s) : s+1
+      If c=0 : Break : EndIf
+      If c>=97 And c<=122 : c-32 : EndIf
+      If (c>=65 And c<=90) Or (c>=48 And c<=57)
+        If gap And n>0 And n<#NB_KEY-2 : PokeA(p+n,32) : n+1 : EndIf
+        gap=0
+        If n<#NB_KEY-1 : PokeA(p+n,c) : n+1 : EndIf
+      ElseIf c<>39                           ; an apostrophe joins: "Dracula's" is DRACULAS
+        gap=1
+      EndIf
+    ForEver
+  EndIf
+  PokeA(p+n,0)
+EndProcedure
+
+Procedure.i NbLetter(item.i)
+  Protected c.i=PeekA(@NbKeys[item*#NB_KEY])
+  If c>=65 And c<=90 : ProcedureReturn c-64 : EndIf
+  ProcedureReturn 0
+EndProcedure
+
+Procedure.i NbAfter(a.i,b.i)                 ; title a after title b
+  Protected p.i=@NbKeys[a*#NB_KEY], q.i=@NbKeys[b*#NB_KEY], i.i, d.i, x.s, y.s
+  For i=0 To #NB_KEY-1
+    d=PeekA(p+i)-PeekA(q+i)
+    If d : ProcedureReturn Bool(d>0) : EndIf
+    If PeekA(p+i)=0 : Break : EndIf
+  Next
+  x=NesLibNames[a] : y=NesLibNames[b] : p=@x : q=@y    ; one title: its revisions by their tags
+  Repeat
+    d=PeekA(p)-PeekA(q)
+    If d Or PeekA(p)=0 : ProcedureReturn Bool(d>0) : EndIf
+    p+1 : q+1
+  ForEver
+EndProcedure
+
+Procedure NbSort()                           ; shell sort; a card copied in order is one pass a gap
+  Protected gap.i=NesLibCount/2, i.i, j.i, item.i
+  For i=0 To NesLibCount-1 : NbOrder[i]=i : NbKeyMake(i) : Next
+  While gap>0
+    For i=gap To NesLibCount-1
+      item=NbOrder[i] : j=i
+      While j>=gap
+        If NbAfter(NbOrder[j-gap],item)=0 : Break : EndIf
+        NbOrder[j]=NbOrder[j-gap] : j-gap
+      Wend
+      NbOrder[j]=item
+    Next
+    gap/2
+  Wend
+EndProcedure
+
+; A word of title k that starts with w (n bytes); for the last word typed (mark) the characters that follow it join NbNext:
+; bits 0-25 A-Z, 26-35 0-9, 36 a space.
+Procedure.i NbWordIn(k.i,w.i,n.i,mark.i)
+  Protected i.i, c.i, found.i, start.i=1
+  While PeekA(k)
+    i=-1
+    If start
+      For i=0 To n-1
+        If PeekA(k+i)<>PeekA(w+i) : Break : EndIf
+      Next
+    EndIf
+    If i=n
+      found=1
+      If mark=0 : ProcedureReturn 1 : EndIf
+      c=PeekA(k+n)
+      If c>=65 : NbNext|(1<<(c-65)) : ElseIf c>=48 : NbNext|(1<<(c-22)) : Else : NbNext|(1<<36) : EndIf
+    EndIf
+    start=Bool(PeekA(k)=32) : k+1
+  Wend
+  ProcedureReturn found
+EndProcedure
+
+Procedure NbFilter(keep.i)                   ; NbView from NbQuery; the cursor on game keep (-1: the first)
+  Protected i.i, item.i, k.i, q.i=@NbQuery, n.i=Len(NbQuery), at.i, e.i, ok.i, last.i, all.i
+  NbCount=0 : NbNext=0 : NbCursor=0 : all=1   ; all: a new word is to come: any word of a title can be it
+  If n : all=Bool(PeekA(q+n-1)=32) : EndIf
+  For i=0 To 26 : NbFirst[i]=-1 : Next
+  For i=0 To NesLibCount-1
+    item=NbOrder[i] : k=@NbKeys[item*#NB_KEY] : ok=1 : at=0
+    While at<n
+      If PeekA(q+at)=32 : at+1 : Continue : EndIf
+      e=at : While e<n And PeekA(q+e)<>32 : e+1 : Wend
+      If NbWordIn(k,q+at,e-at,0)=0 : ok=0 : Break : EndIf
+      at=e
+    Wend
+    If ok
+      If all
+        NbWordIn(k,q,0,1)
+      Else
+        last=n : While last>0 And PeekA(q+last-1)<>32 : last-1 : Wend
+        NbWordIn(k,q+last,n-last,1)
+      EndIf
+      NbView[NbCount]=item
+      If NbFirst[NbLetter(item)]<0 : NbFirst[NbLetter(item)]=NbCount : EndIf
+      If item=keep : NbCursor=NbCount : EndIf
+      NbCount+1
+    EndIf
+  Next
+  If all : NbNext&~(1<<36) : Else : NbNext|(1<<36) : EndIf
+EndProcedure
+
+; ---------------------------------------------------------------------- drawing
+Procedure NbRect(x0.i,y0.i,x1.i,y1.i,c.i)    ; c: $RRGGBBAA
+  LpmRdpModeFlat((c>>24)&255,(c>>16)&255,(c>>8)&255,c&255)
+  LpmRdpFillRect(x0,y0,x1,y1)
+EndProcedure
+
+Procedure NbGrad(x0.i,y0.i,x1.i,y1.i,top.i,bottom.i)    ; $RRGGBB down to $RRGGBB
+  LpmRdpModeShade()
+  LpmRdpShadeTriangle(x0,y0,top,x1,y0,top,x1,y1,bottom)
+  LpmRdpShadeTriangle(x0,y0,top,x1,y1,bottom,x0,y1,bottom)
+EndProcedure
+
+Procedure NbText(font.i,x.i,y.i,text.s)
+  LpmTextMode()
+  LpmTextPrint(font,x,y,text)
+EndProcedure
+
+Procedure.s NbPlain(text.s)                  ; ^ and $ are the text library's escapes
+  ProcedureReturn ReplaceString(ReplaceString(text,"^","^^"),"$","$$")
+EndProcedure
+
+Procedure.s NbRowText(item.i,bright.i,tags.i)
+  Protected title.s=NesLibTitle(item), cut.i=FindString(title," (",1)
+  If cut=0 : ProcedureReturn "^"+Str(bright)+NbPlain(title) : EndIf
+  ProcedureReturn "^"+Str(bright)+NbPlain(Left(title,cut-1))+"^"+Str(tags)+NbPlain(Mid(title,cut))
+EndProcedure
+
+Procedure NbBack()
+  Protected i.i, x.i, y.i, s.i
+  NbGrad(0,0,320,240,$0A0C1E,$2A1030)
+  For i=0 To 35                              ; square pixels drifting up, three depths
+    s=1+i%3
+    x=(i*83+(NbTick*s)/6)%328-4
+    y=239-((i*57+(NbTick*s)/3)%244)
+    NbRect(x,y,x+s+1,y+s+1,$8090FF00|(20+s*22))
+  Next
+EndProcedure
+
+Procedure NbButton(x.i,y.i,name.s,c.i)       ; a button's cap, 13 high; its letter centred
+  Protected w.i=13
+  If Len(name)>1 : w=8+Len(name)*6 : EndIf
+  NbRect(x+1,y,x+w-1,y+13,c) : NbRect(x,y+1,x+w,y+12,c)
+  NbRect(x+1,y+10,x+w-1,y+12,$00000050)
+  LpmTextParams(w,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,x,y,"^0"+name)
+EndProcedure
+
+Procedure NbHint(x.i,name.s,c.i,what.s)
+  Protected w.i=13
+  If Len(name)>1 : w=8+Len(name)*6 : EndIf
+  NbButton(x,209,name,c)
+  LpmTextParams(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,x+w+4,209,"^1"+what)
+EndProcedure
+
+Procedure NbHeader()
+  Protected label.s="^5NES ^0LIBRARY", count.s
+  If NbMode=2 : label="^5NES ^0SETTINGS" : EndIf
+  LpmTextParams(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbHead,16,10,label)
+  If NbMode=2 : ProcedureReturn : EndIf
+  count=Str(NbCursor+1)+" ^2of "+Str(NbCount)
+  If NbCount=0 : count="^2no game" : EndIf
+  LpmTextParams(150,0,#LPM_TEXT_RIGHT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbFont,154,13,"^0"+count)
+EndProcedure
+
+Procedure NbRibbon()                         ; the letters, the present one on a pill that slides to it
+  Protected i.i, x.i, at.i, style.i, want.i
+  NbRect(16,36,304,52,$FFFFFF14)
+  If NbCount=0 : ProcedureReturn : EndIf
+  at=NbLetter(NbView[NbCursor])
+  want=(17+(at*286)/27)*16
+  NbPillX+(want-NbPillX)/3
+  If Abs(want-NbPillX)<16 : NbPillX=want : EndIf
+  x=NbPillX>>4
+  NbRect(x,35,x+11,53,$E4262BFF) : NbRect(x-1,36,x+12,52,$E4262BFF)
+  LpmTextParams(11,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  For i=0 To 26
+    style=1
+    If NbFirst[i]<0 : style=3 : EndIf
+    If i=at : style=0 : EndIf
+    If i : NbText(NbSmall,17+(i*286)/27,38,"^"+Str(style)+Chr(64+i)) : Else : NbText(NbSmall,17,38,"^"+Str(style)+"#") : EndIf
+  Next
+EndProcedure
+
+Procedure NbList()
+  Protected i.i, first.i, y.i, d.i, style.i, shine.i, size.i, top.i
+  LpmRdpScissor(#NB_LX,#NB_LY,#NB_LX+#NB_LW+6,#NB_LY+#NB_LH)
+  NbRect(#NB_LX,#NB_LY,#NB_LX+#NB_LW,#NB_LY+#NB_LH,$00000058)
+  If NbCount=0
+    LpmTextParams(#NB_LW-16,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_WORD,2)
+    If NbQuery<>"" : NbText(NbFont,#NB_LX+8,116,"^0No game has those letters.") : Else : NbText(NbFont,#NB_LX+8,108,"^0"+NesLibError) : EndIf
+    LpmRdpScissor(0,0,320,240)
+    ProcedureReturn
+  EndIf
+  NbGrad(#NB_LX,#NB_BAR,#NB_LX+#NB_LW,#NB_BAR+#NB_ROW,$F0343A,$A8141C)
+  NbRect(#NB_LX,#NB_BAR,#NB_LX+#NB_LW,#NB_BAR+1,$FFFFFF60)
+  shine=(NbTick*3)%420-40                    ; a light that crosses the bar now and then
+  If shine<#NB_LW : NbRect(#NB_LX+shine,#NB_BAR,#NB_LX+shine+14,#NB_BAR+#NB_ROW,$FFFFFF38) : NbRect(#NB_LX+shine+5,#NB_BAR,#NB_LX+shine+9,#NB_BAR+#NB_ROW,$FFFFFF38) : EndIf
+  LpmTextParams(#NB_LW-10,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_ELLIPSIS,0)
+  first=(NbPos>>8)-5
+  For i=first To first+11
+    If i>=0 And i<NbCount
+      y=#NB_BAR+((i*256-NbPos)*#NB_ROW)/256
+      If y>#NB_LY-#NB_ROW And y<#NB_LY+#NB_LH
+        d=Abs(y-#NB_BAR)
+        style=1
+        If d>30 : style=2 : EndIf
+        If d>54 : style=3 : EndIf
+        If d<9 : NbText(NbFont,#NB_LX+6,y,NbRowText(NbView[i],0,4)) : Else : NbText(NbFont,#NB_LX+6,y,NbRowText(NbView[i],style,3)) : EndIf
+      EndIf
+    EndIf
+  Next
+  If NbCount>8                               ; the scroll bar
+    size=(#NB_LH*8)/NbCount : If size<10 : size=10 : EndIf
+    top=#NB_LY+((#NB_LH-size)*(NbPos>>4))/((NbCount-1)*16)
+    If top<#NB_LY : top=#NB_LY : EndIf
+    If top>#NB_LY+#NB_LH-size : top=#NB_LY+#NB_LH-size : EndIf
+    NbRect(#NB_LX+#NB_LW+2,#NB_LY,#NB_LX+#NB_LW+5,#NB_LY+#NB_LH,$FFFFFF18)
+    NbRect(#NB_LX+#NB_LW+2,top,#NB_LX+#NB_LW+5,top+size,$F0343AFF)
+  EndIf
+  If NbFast>0                                ; moving fast: the letter passing, large
+    i=NbFast*16 : If i>215 : i=215 : EndIf
+    NbRect(80,96,140,160,$08081000|i) : NbRect(80,96,140,98,$F0343A00|i)
+    i=NbLetter(NbView[NbCursor])
+    LpmTextParams(60,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+    If i : NbText(NbHuge,80,102,"^0"+Chr(64+i)) : Else : NbText(NbHuge,80,102,"^0#") : EndIf
+  EndIf
+  LpmRdpScissor(0,0,320,240)
+EndProcedure
+
+Procedure.i NbLabelColour(item.i,dark.i)     ; a colour a title keeps: eight, light or dark
+  Protected p.i=@NbKeys[item*#NB_KEY], h.i=7
+  While PeekA(p) : h=(h*33+PeekA(p))&$FFFFFF : p+1 : Wend
+  h=(h>>2)&7
+  If dark : ProcedureReturn PeekL(?NbLabelDark+h*4)&$FFFFFF : EndIf
+  ProcedureReturn PeekL(?NbLabelLight+h*4)&$FFFFFF
+EndProcedure
+
+Procedure.s NbBoard(mapper.i)
+  Select mapper
+    Case 0 : ProcedureReturn "NROM"
+    Case 1 : ProcedureReturn "MMC1"
+    Case 2 : ProcedureReturn "UxROM"
+    Case 3 : ProcedureReturn "CNROM"
+    Case 4 : ProcedureReturn "MMC3"
+    Case 5 : ProcedureReturn "MMC5"
+    Case 7 : ProcedureReturn "AxROM"
+    Case 9 : ProcedureReturn "MMC2"
+    Case 66 : ProcedureReturn "GxROM"
+    Case 69 : ProcedureReturn "FME-7"
+    Case 118 : ProcedureReturn "TxSROM"
+    Case 119 : ProcedureReturn "TQROM"
+  EndSelect
+  ProcedureReturn "Mapper "+Str(mapper)
+EndProcedure
+
+Procedure NbInfoLoad(item.i)                 ; the header of the game the list rests on
+  Protected b.i=NesFatBufferAddress()
+  NbInfoItem=item : NbInfoOk=0
+  If NesFatReadSector(NesFatFileSector(NesLibClusters[item]))=0 : ProcedureReturn : EndIf
+  NesRomClean(b)
+  NbInfoMapper=NesRomMapper(b) : NbInfoPrg=PeekA(b+4)*16 : NbInfoChr=PeekA(b+5)*8
+  NbInfoSave=Bool(NesRomSaveBytes(b,NbInfoMapper)<>0)
+  NbInfoOk=1
+  If NesRomSize(b)=0 : NbInfoOk=2 : EndIf
+EndProcedure
+
+Procedure NbCartridge()
+  Protected item.i, x.i=#NB_CX, y.i, i.i, title.s, cut.i, text.s
+  If NbCount=0 : ProcedureReturn : EndIf
+  item=NbView[NbCursor]
+  y=60 : If NbInfoRest<8 : y=60+(8-NbInfoRest) : EndIf      ; a small settle when the list stops
+  NbRect(x+3,y+4,x+#NB_CW+3,y+104,$00000060)
+  NbGrad(x,y,x+#NB_CW,y+100,$A9A8A6,$7C7B7A)
+  NbRect(x,y,x+#NB_CW,y+2,$FFFFFF50) : NbRect(x,y,x+2,y+100,$FFFFFF38) : NbRect(x+#NB_CW-2,y,x+#NB_CW,y+100,$00000040)
+  For i=0 To 5 : NbRect(x+6,y+8+i*13,x+17,y+11+i*13,$00000048) : NbRect(x+6,y+11+i*13,x+17,y+12+i*13,$FFFFFF40) : Next    ; the grip
+  NbRect(x+20,y+5,x+85,y+84,$00000050)
+  NbGrad(x+21,y+6,x+84,y+83,NbLabelColour(item,0),NbLabelColour(item,1))
+  NbRect(x+21,y+6,x+84,y+19,$00000070) : NbRect(x+21,y+19,x+84,y+20,$FFFFFF50)
+  LpmTextParams(63,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,x+21,y+5,"^5NES")
+  title=NesLibNames[item] : cut=FindString(title," (",1)
+  If cut : title=Left(title,cut-1) : EndIf
+  LpmTextParams(59,62,#LPM_TEXT_CENTER,#LPM_TEXT_MIDDLE,#LPM_TEXT_WRAP_WORD,0)
+  NbText(NbSmall,x+23,y+21,"^6"+NbPlain(title))
+  LpmRdpModeFlat(60,60,60,255)
+  LpmRdpTriangle(x+38,y+88,x+52,y+88,x+45,y+96)
+  LpmTextParams(#NB_CW,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  If NbInfoItem<>item Or NbInfoOk=0 : ProcedureReturn : EndIf
+  If NbInfoOk=2
+    NbText(NbSmall,x,167,"^5"+NbBoard(NbInfoMapper)) : NbText(NbSmall,x,180,"^5not supported")
+    ProcedureReturn
+  EndIf
+  text="^0"+NbBoard(NbInfoMapper)
+  If NbInfoSave : text+"  ^7SAVES" : EndIf
+  NbText(NbSmall,x,167,text)
+  text="^2"+Str(NbInfoPrg)+"K"
+  If NbInfoChr : text+" + "+Str(NbInfoChr)+"K" : EndIf
+  NbText(NbSmall,x,180,text)
+EndProcedure
+
+Procedure NbPad()                            ; FIND: what is typed, and the letters
+  Protected i.i, x.i, y.i, w.i, on.i, name.s, text.s=NbQuery
+  NbRect(#NB_CX,58,#NB_CX+#NB_CW,76,$FFFFFF20) : NbRect(#NB_CX,75,#NB_CX+#NB_CW,76,$F0343AFF)
+  If (NbTick>>4)&1 : text+"|" : EndIf
+  LpmTextParams(#NB_CW-6,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  If NbQuery="" : text="^2find... "+text : Else : text="^0"+text : EndIf
+  NbText(NbSmall,#NB_CX+4,60,text)
+  For i=0 To 38
+    x=#NB_CX+(i%6)*15 : y=79+(i/6)*17 : w=14 : name=Chr(65+i)
+    If i>25 : name=Chr(22+i) : EndIf
+    on=(NbNext>>i)&1
+    If i>=36
+      x=#NB_CX+(i-36)*30 : y=181 : w=29 : on=1
+      Select i
+        Case 36 : name="space" : on=(NbNext>>36)&1
+        Case 37 : name="del"
+        Case 38 : name="done"
+      EndSelect
+    EndIf
+    If i=NbKeyAt
+      NbRect(x-1,y-1,x+w+1,y+16,$FFFFFFFF) : NbRect(x,y,x+w,y+15,$E4262BFF)
+    ElseIf on
+      NbRect(x,y,x+w,y+15,$FFFFFF24)
+    EndIf
+    LpmTextParams(w,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+    If on Or i=NbKeyAt : NbText(NbSmall,x,y+1,"^0"+name) : Else : NbText(NbSmall,x,y+1,"^3"+name) : EndIf
+  Next
+EndProcedure
+
+Procedure NbSwitch(y.i,row.i,name.s,what.s,on.i)
+  Protected x.i=262
+  If row=NbSetAt : NbGrad(16,y,304,y+36,$F0343A,$A8141C) : Else : NbRect(16,y,304,y+36,$00000058) : EndIf
+  LpmTextParams(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbFont,26,y+2,"^0"+name) : NbText(NbSmall,26,y+19,"^4"+what)
+  NbRect(x,y+11,x+30,y+25,$00000080)
+  If on : NbRect(x+1,y+12,x+29,y+24,$3CC060FF) : NbRect(x+17,y+10,x+31,y+26,$FFFFFFFF) : Else : NbRect(x-1,y+10,x+13,y+26,$B0B0B8FF) : EndIf
+EndProcedure
+
+Procedure NbSettings()
+  NbSwitch(58,0,"Region and revision tags","(U), (PRG 1) after the titles",NesLibShowTags)
+  NbSwitch(100,1,"Expansion audio","the cartridge's own sound channels",NesLibExpAudio)
+  LpmTextParams(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,26,146,"^2"+NesLibSettingsNote)
+  NbText(NbSmall,26,160,"^2"+Str(NesLibCount)+" games on the card")
+EndProcedure
+
+Procedure NbDraw(loading.i)
+  Protected fb.i=LpmDisplayGet(), w.i
+  LpmRdpAttach(fb)
+  NbBack() : NbHeader()
+  If NbMode=2
+    NbSettings()
+    NbHint(16,"A",$3868E0FF,"Change") : NbHint(90,"B",$30A048FF,"Back")
+  Else
+    NbRibbon() : NbList()
+    If NbMode=1
+      NbPad()
+      NbHint(16,"A",$3868E0FF,"Type") : NbHint(66,"B",$30A048FF,"Delete") : NbHint(128,"Z",$707078FF,"Done") : NbHint(184,"STICK",$707078FF,"Scroll list")
+    Else
+      NbCartridge()
+      NbHint(16,"A",$3868E0FF,"Play") : NbHint(66,"Z",$707078FF,"Find")
+      If NbQuery<>"" : NbHint(116,"B",$30A048FF,"All games") : Else : NbHint(116,"L",$707078FF,"") : NbButton(131,209,"R",$707078FF) : LpmTextParams(0,0,0,0,0,0) : NbText(NbSmall,148,209,"^1Page") : EndIf
+      NbHint(206,"START",$C02830FF,"Settings")
+    EndIf
+  EndIf
+  If loading
+    NbRect(0,0,320,240,$00000090)
+    NbRect(60,98,260,142,$14142CFF) : NbRect(60,98,260,100,$F0343AFF)
+    LpmTextParams(188,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_ELLIPSIS,0)
+    NbText(NbSmall,66,104,"^2Loading") : NbText(NbFont,66,118,"^0"+NbPlain(NesLibTitle(NbView[NbCursor])))
+  ElseIf NbToastLeft>0
+    NbToastLeft-1
+    NbRect(24,178,296,200,$C02830F0)
+    LpmTextParams(264,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_ELLIPSIS,0)
+    NbText(NbSmall,28,182,"^0"+NbPlain(NbToast))
+  EndIf
+  LpmRdpDetachShow(fb)
+  NbTick+1
+EndProcedure
+
+; ---------------------------------------------------------------------- moving
+Procedure NbMove(by.i)
+  NbCursor+by
+  If NbCursor<0 : NbCursor=0 : EndIf
+  If NbCursor>=NbCount : NbCursor=NbCount-1 : EndIf
+  If NbCursor<0 : NbCursor=0 : EndIf
+EndProcedure
+
+Procedure NbLetterGo(direction.i)
+  Protected at.i
+  If NbCount=0 : ProcedureReturn : EndIf
+  at=NbLetter(NbView[NbCursor])
+  If direction<0 And NbCursor>NbFirst[at] : NbCursor=NbFirst[at] : ProcedureReturn : EndIf
+  at+direction
+  While at>=0 And at<=26
+    If NbFirst[at]>=0 : NbCursor=NbFirst[at] : ProcedureReturn : EndIf
+    at+direction
+  Wend
+EndProcedure
+
+Procedure NbStick()                          ; the list by the stick; its speed is the tilt squared
+  Protected y.i=-LpmPadStickY(0), t.i=Abs(y)-#NB_DEAD, was.i=NbCursor
+  NbSpeed=0
+  If t<=0 Or NbCount=0 : ProcedureReturn : EndIf
+  If t>66 : t=66 : EndIf
+  NbSpeed=8+(t*t)/4
+  If y<0 : NbPos-NbSpeed : Else : NbPos+NbSpeed : EndIf
+  If NbPos<0 : NbPos=0 : EndIf
+  If NbPos>(NbCount-1)*256 : NbPos=(NbCount-1)*256 : EndIf
+  NbCursor=(NbPos+128)>>8
+EndProcedure
+
+Procedure NbSlide()                          ; the picture after the cursor, and what depends on the list at rest
+  Protected want.i=NbCursor*256, d.i
+  If NbSpeed=0
+    d=want-NbPos
+    If d>3072 : NbPos=want-3072 : EndIf
+    If d<-3072 : NbPos=want+3072 : EndIf
+    d=want-NbPos
+    If Abs(d)<8 : NbPos=want : Else : NbPos+d/4 : EndIf
+  EndIf
+  If NbSpeed>300 Or NbHeldV>80 : NbFast+3 : If NbFast>24 : NbFast=24 : EndIf : ElseIf NbFast>0 : NbFast-1 : EndIf
+  If Abs(want-NbPos)<64 And NbSpeed=0 : NbInfoRest+1 : Else : NbInfoRest=0 : EndIf
+  If NbInfoRest=10 And NbCount>0 : If NbInfoItem<>NbView[NbCursor] : NbInfoLoad(NbView[NbCursor]) : EndIf : EndIf
+EndProcedure
+
+Procedure.i NbRepeat(held.i,first.i,every.i)  ; a held button: at once, then after first pictures every every-th
+  If held=1 : ProcedureReturn 1 : EndIf
+  ProcedureReturn Bool(held>first And (held-first)%every=0)
+EndProcedure
+
+Procedure NbListKeys(now.i,fresh.i,padKeys.i)  ; up / down, letters and pages; padKeys 0: the D-pad is the letter pad's
+  Protected v.i, h.i, p.i, step.i=1, every.i=4
+  If padKeys
+    v=Bool(now&#LPM_PAD_DOWN)-Bool(now&#LPM_PAD_UP)
+    h=Bool(now&(#LPM_PAD_RIGHT|#LPM_PAD_C_RIGHT))-Bool(now&(#LPM_PAD_LEFT|#LPM_PAD_C_LEFT))
+  Else
+    v=Bool(now&#LPM_PAD_C_DOWN)-Bool(now&#LPM_PAD_C_UP)
+    h=Bool(now&#LPM_PAD_C_RIGHT)-Bool(now&#LPM_PAD_C_LEFT)
+  EndIf
+  p=Bool(now&#LPM_PAD_R)-Bool(now&#LPM_PAD_L)
+  If v : NbHeldV+1 : Else : NbHeldV=0 : EndIf
+  If h : NbHeldH+1 : Else : NbHeldH=0 : EndIf
+  If p : NbHeldP+1 : Else : NbHeldP=0 : EndIf
+  If v
+    If NbHeldV=1 And v<0 And NbCursor=0
+      NbCursor=NbCount-1 : If NbCursor<0 : NbCursor=0 : EndIf
+    ElseIf NbHeldV=1 And v>0 And NbCursor>=NbCount-1
+      NbCursor=0
+    Else
+      If NbHeldV>45 : every=2 : EndIf
+      If NbHeldV>80 : every=1 : EndIf
+      If NbHeldV>140 : step=3 : EndIf
+      If NbRepeat(NbHeldV,15,every) : NbMove(v*step) : EndIf
+    EndIf
+  EndIf
+  If h : If NbRepeat(NbHeldH,20,7) : NbLetterGo(h) : EndIf : EndIf
+  If p : If NbRepeat(NbHeldP,18,5) : NbMove(p*8) : EndIf : EndIf
+  NbStick()
+EndProcedure
+
+Procedure NbPadStep(dx.i,dy.i)               ; the next letter that fits, that way (wrapping); the last row has three keys
+  Protected col.i, row.i, tries.i, key.i
+  key=NbKeyAt
+  col=key%6 : row=key/6 : If key>=36 : row=6 : col=(key-36)*2 : EndIf
+  For tries=0 To 7
+    If row=6 And dx : col+dx*2 : Else : col+dx : EndIf
+    row+dy
+    If col<0 : col+6 : EndIf
+    If col>5 : col-6 : EndIf
+    If row<0 : row=6 : EndIf
+    If row>6 : row=0 : EndIf
+    key=row*6+col : If row=6 : key=36+col/2 : EndIf
+    If key=37 Or key=38 : NbKeyAt=key : ProcedureReturn : EndIf
+    If (NbNext>>key)&1 : NbKeyAt=key : ProcedureReturn : EndIf
+  Next
+  If dy And row<>6 : NbKeyAt=38 : EndIf
+EndProcedure
+
+Procedure NbType(key.i)
+  Protected keep.i=-1
+  If NbCount : keep=NbView[NbCursor] : EndIf
+  If key=38 : NbMode=0 : ProcedureReturn : EndIf
+  If key=37
+    If NbQuery="" : NbMode=0 : ProcedureReturn : EndIf
+    NbQuery=Left(NbQuery,Len(NbQuery)-1)
+    NbFilter(keep) : NbPos=NbCursor*256
+    ProcedureReturn
+  EndIf
+  If ((NbNext>>key)&1)=0 Or Len(NbQuery)>=12 : ProcedureReturn : EndIf
+  If key=36 : NbQuery+" " : ElseIf key>25 : NbQuery+Chr(22+key) : Else : NbQuery+Chr(65+key) : EndIf
+  NbFilter(-1) : NbPos=0
+EndProcedure
+
+Procedure NbFindKeys(now.i,fresh.i)
+  Protected dx.i, dy.i, held.i
+  dx=Bool(now&#LPM_PAD_RIGHT)-Bool(now&#LPM_PAD_LEFT) : dy=Bool(now&#LPM_PAD_DOWN)-Bool(now&#LPM_PAD_UP)
+  If dx Or dy : NbPadHeld+1 : Else : NbPadHeld=0 : EndIf
+  If dx Or dy : If NbRepeat(NbPadHeld,14,5) : NbPadStep(dx,dy) : EndIf : EndIf
+  If fresh&#LPM_PAD_A : NbType(NbKeyAt) : EndIf
+  If fresh&#LPM_PAD_B : NbType(37) : EndIf
+  If fresh&(#LPM_PAD_Z|#LPM_PAD_START) : NbMode=0 : EndIf
+  If NbMode=1 : NbListKeys(now,fresh,0) : EndIf
+EndProcedure
+
+Procedure.i NbFonts()
+  Protected at.i=(@NbFontRoom[0]+7)&~7, n.i, i.i, k.i, src.i
+  src=?NbFontData
+  For k=0 To 3
+    n=PeekL(src) : src+4
+    For i=0 To n-4 Step 4 : PokeL(at+i,PeekL(src+i)) : Next
+    NbFontSet[k]=LpmFontLoad(at,n)
+    If NbFontSet[k]=0 : ProcedureReturn 0 : EndIf
+    src+n : at=(at+n+7)&~7
+  Next
+  NbSmall=NbFontSet[0] : NbFont=NbFontSet[1] : NbHead=NbFontSet[2] : NbHuge=NbFontSet[3]
+  ProcedureReturn 1
+EndProcedure
+
+DataSection
+NbLabelLight:
+  Data.l $E05048,$3C84D8,$48A860,$C88030,$9858C8,$C84888,$389898,$788098
+NbLabelDark:
+  Data.l $701820,$183868,$185028,$683810,$482068,$682040,$184848,$303848
+EndDataSection
+XIncludeFile "fonts.pmi"                     ; NbFontData: each font's length and its bytes (library.py, tools/pmfont.py)

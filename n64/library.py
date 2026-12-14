@@ -62,17 +62,47 @@ def relocate_core(data, offset):
     return image, PI_BASE + offset + directory
 
 
-def build_library(sdk, output, audio_rate):
+MENU_FONTS = ((11, "0x20-0x7E"), (13, "0x20-0x7E"), (20, "0x20-0x7E"), (44, "0x23-0x5A"))     # small, list, heading, large
+MENU_STYLES = ("0=FFFFFFFF", "1=D8DCE8FF", "2=A0A6BCFF", "3=646A82FF", "4=FFC8C8FF", "5=FF4A50FF",
+               "6=FFFFFFFF,SHADOW=00000090,1,1", "7=FFD250FF")
+
+
+def stage_menu(sdk, folder):
+    """The menu's sources and its generated includes: the emulator's mappers, its place, and the fonts as data (a program
+    finds cartridge files through the header's one directory, which is the emulator's)."""
+    shutil.copytree(ROOT / "n64" / "library", folder)
+    (folder / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
+    (folder / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n", encoding="ascii")
+    lines = ["DataSection", "NbFontData:"]
+    for size, characters in MENU_FONTS:
+        font = folder / f"lato{size}.pmft"
+        subprocess.run([sys.executable, "-I", str(sdk / "tools" / "pmfont.py"),
+                        str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), "--size", str(size),
+                        "--range", characters, *(part for style in MENU_STYLES for part in ("--style", style))],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+        data = font.read_bytes()
+        data += bytes(-len(data) % 4)
+        words = struct.unpack(f">{len(data) // 4}I", data)
+        lines.append(f"  Data.l {len(data)}")
+        lines += ["  Data.l " + ",".join(f"${value:X}" for value in words[at:at + 16]) for at in range(0, len(words), 16)]
+    (folder / "fonts.pmi").write_text("\n".join([*lines, "EndDataSection", ""]), encoding="ascii")
+
+
+def build_library(sdk, output, audio_rate, emulator_from=None):
     sdk = sdk.resolve()
     with tempfile.TemporaryDirectory(prefix="nes-n64-library-") as scratch:
         work = Path(scratch)
-        core = work / "emulator.z64"
-        build(argparse.Namespace(sdk=sdk, out=core, runtime=True, runtime_mapper=CORE_MAPPER,
-                                 runtime_chr_ram=False, audio_rate=audio_rate, check_frame=0))
-        emulator, directory = relocate_core(core.read_bytes(), CORE_BASE)
-        shutil.copytree(ROOT / "n64" / "library", work / "menu")
-        (work / "menu" / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
-        (work / "menu" / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n", encoding="ascii")
+        if emulator_from:       # a change to the menu alone: the emulator of a library built before, as it is
+            built = emulator_from.read_bytes()
+            emulator, directory = built[CORE_BASE:], word(built, DIRECTORY_POINTER)
+            if emulator[:4] != built[:4] or not emulator.count(b"NESMODST"):
+                raise ValueError("that cartridge holds no library emulator")
+        else:
+            core = work / "emulator.z64"
+            build(argparse.Namespace(sdk=sdk, out=core, runtime=True, runtime_mapper=CORE_MAPPER,
+                                     runtime_chr_ram=False, audio_rate=audio_rate, check_frame=0))
+            emulator, directory = relocate_core(core.read_bytes(), CORE_BASE)
+        stage_menu(sdk, work / "menu")
         launch = work / "menu"
         subprocess.run([str(sdk / "PureMetalForge.exe"), "--compile", "menu.n64", "-o", "menu.bin"],
                        cwd=launch, env=dict(os.environ, PMF_ROOT=str(sdk)), stdout=subprocess.PIPE,
@@ -159,6 +189,8 @@ if __name__ == "__main__":
     launcher.add_argument("--sdk", type=Path, required=True)
     launcher.add_argument("--out", type=Path, required=True)
     launcher.add_argument("--audio-rate", type=int, choices=(20000, 48000), default=20000)
+    launcher.add_argument("--emulator-from", type=Path,
+                          help="take the emulator from this library cartridge and build the menu alone")
     saves = commands.add_parser("saves")
     saves.add_argument("source", type=Path)
     saves.add_argument("destination", type=Path,
@@ -166,7 +198,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.command == "build":
-            build_library(args.sdk, args.out, args.audio_rate)
+            build_library(args.sdk, args.out, args.audio_rate, args.emulator_from)
         else:
             prepare_saves(args.source, args.destination)
     except subprocess.CalledProcessError as error:
