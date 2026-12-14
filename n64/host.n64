@@ -399,9 +399,10 @@ CompilerEndIf
 
 ; ---- HostPad(port): the N64 pad's state as the NES pad's 8 bits (A 1, B 2, Z = select 4, START 8, up 16, down 32,
 ; left 64, right 128; the stick past 40 counts as the cross). The pad's state is read where the library keeps it, its
-; hot block (#LPM_HOT_PAD_NOW / _X / _Y + port x 8: lpm_exceptions.n64 names these constants as the state itself,
-; written by LpmPadTake) - what LpmPadButtons / LpmPadStickX / LpmPadStickY return; a port outside 0-3 answers 0 as
-; they do. HOW: the N64's buttons A B Z START at bits 15-12 and the cross UP DOWN LEFT RIGHT at bits 11-8 map to the
+; hot block: four bytes a port at #LPM_HOT_PAD_STATE + line + port x 4 - the buttons (16 bits), the stick's x and y
+; (signed bytes) - where line is the byte at #LPM_HOT_PAD_LINE, 0 or 16: the library keeps its last two reads on a cache
+; line each and turns that byte with every read (lpm_pad.n64, LpmPadTake) - what LpmPadButtons / LpmPadStickX /
+; LpmPadStickY return; a port outside 0-3 answers 0 as they do. HOW: the N64's buttons A B Z START at bits 15-12 and the cross UP DOWN LEFT RIGHT at bits 11-8 map to the
 ; NES bits 0-3 and 4-7 in REVERSED order, so each is one shift right by an odd count and one mask (bit 15 >> 15 = bit
 ; 0, bit 14 >> 13 = bit 1, ... bit 8 >> 1 = bit 7); the stick's four tests are signed compares (slti) of the 64-bit
 ; values. IN: a0 = port. OUT: a0 = the keys. A leaf: changes t0-t3, t9.
@@ -420,19 +421,22 @@ CompilerEndIf
 CompilerIf #LPM_PAD_A <> $8000 Or #LPM_PAD_B <> $4000 Or #LPM_PAD_Z <> $2000 Or #LPM_PAD_START <> $1000 Or #LPM_PAD_UP <> $0800 Or #LPM_PAD_DOWN <> $0400 Or #LPM_PAD_LEFT <> $0200 Or #LPM_PAD_RIGHT <> $0100
   CompilerError "HostPad's shifts assume the library's button bits 15-8 (A B Z START UP DOWN LEFT RIGHT)"
 CompilerEndIf
-#HOST_PAD_NOW = #LPM_HOT_PAD_NOW - #LPM_HOT     ; the pads' buttons, from the hot block's base
-#HOST_PAD_X = #LPM_HOT_PAD_X - #LPM_HOT         ; their sticks' x
-#HOST_PAD_Y = #LPM_HOT_PAD_Y - #LPM_HOT         ; and y
+#HOST_PAD_LINE = #LPM_HOT_PAD_LINE - #LPM_HOT   ; which of the two reads is the last, from the hot block's base
+#HOST_PAD_NOW = #LPM_HOT_PAD_STATE - #LPM_HOT   ; a port's buttons in it (+ line + port x 4)
+#HOST_PAD_X = #HOST_PAD_NOW + 2                 ; its stick's x
+#HOST_PAD_Y = #HOST_PAD_NOW + 3                 ; and y
 ProcedureNaked.i HostPad(port.i)
   ASM
     sltiu t0, a0, 4
     beqz t0, host_pad_ret           ; not a port: 0 (as the library's readers)
-    dsll t0, a0, 3                  ; (delay slot) port x 8
+    dsll t0, a0, 2                  ; (delay slot) port x 4
     la t9, #LPM_HOT
-    daddu t9, t9, t0                ; the port's words in the hot block
-    ld t1, #HOST_PAD_NOW(t9)        ; t1 = the buttons
-    ld t2, #HOST_PAD_X(t9)          ; t2 = x
-    ld t3, #HOST_PAD_Y(t9)          ; t3 = y
+    lbu t1, #HOST_PAD_LINE(t9)      ; 0 or 16: the last read's line
+    daddu t9, t9, t0
+    daddu t9, t9, t1                ; the port's four bytes in the hot block
+    lhu t1, #HOST_PAD_NOW(t9)       ; t1 = the buttons
+    lb t2, #HOST_PAD_X(t9)          ; t2 = x, signed
+    lb t3, #HOST_PAD_Y(t9)          ; t3 = y, signed
     dsrl a0, t1, 15
     andi a0, a0, 1                  ; A (bit 15) -> 1
     dsrl t0, t1, 13
