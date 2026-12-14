@@ -3,6 +3,8 @@ ProcedureNaked NesLibBootStage(entry.i)
   ASM
     sll t3,a0,0
     lui t0,$A450
+    ori t1,zero,1
+    sw t1,8(t0)                  ; AI_CONTROL on: with it off the queued sound is frozen and the wait below never ends
 nes_lib_wait_ai:
     lw t1,12(t0)
     lui t2,$4000

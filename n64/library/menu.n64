@@ -372,6 +372,9 @@ EndProcedure
 
 Procedure NesLibMain()
   Protected buttons.i, prev.i, change.i, refresh.i=1, held.i, direction.i, mounted.i
+  ; The reset button stops the AI with the last game's buffers still queued (BUSY stays set): its DMA on again, so they
+  ; run out here, and not as noise out of the memory this menu has used by the time a game is opened (boot.n64 waits).
+  PokeL(#LPM_AI+8,1)
   LpmInterruptsInit() : LpmDmaInit() : LpmJoybusInit()
   If LpmDisplayInit(320,240,16,2,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn : EndIf
   LpmRdpInit() : LpmInterruptsOn() : LpmPadScan()
