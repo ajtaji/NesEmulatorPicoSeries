@@ -38,7 +38,7 @@ Small games use base RDRAM. Larger games can use the Expansion Pak. On MMC5 and 
 
 ## SummerCart64 NES library
 
-The library launcher opens original `.nes` files on a FAT32 SummerCart64 SD card. It reads the header, selects the existing mapper backend and maps the original ROM banks. Backend selection uses board and memory geometry. The library contains no NES ROMs or per-title emulator images. It accepts NTSC iNES and linear-size NES 2.0 images for the project's mapper IDs, subject to board geometry and RDRAM limits. Legacy headers that require database corrections and PAL timing are still handled by the standalone build. [Runtime checks](validation/sd-library.txt)
+The library launcher opens original `.nes` files on a FAT32 SummerCart64 SD card. It reads the header, copies the game to the cartridge and starts the one emulator, which installs the game's mapper module and maps the original ROM banks. The cartridge holds one emulator with every mapper module, not an emulator per mapper. A game whose mapper has no module (6, 19, 24, 26, 148, 158, 206 and 234) is refused in the menu. Backend selection uses board and memory geometry. The library contains no NES ROMs or per-title emulator images. It accepts NTSC iNES and linear-size NES 2.0 images for the project's mapper IDs, subject to board geometry and RDRAM limits. Legacy headers that require database corrections and PAL timing are still handled by the standalone build. [Runtime checks](validation/sd-library.txt)
 
 ```powershell
 python n64/library.py build --sdk "$env:PMF_ROOT" --out "NES Library.z64"

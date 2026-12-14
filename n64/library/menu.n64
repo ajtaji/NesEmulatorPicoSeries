@@ -2,7 +2,7 @@ XIncludeFile "Mips/Lib/LibPureMetalN64/lpm.n64"
 XIncludeFile "sd.n64"
 XIncludeFile "boot.n64"
 XIncludeFile "romheader.n64"
-XIncludeFile "cores.pmi"
+XIncludeFile "cores.pmi"            ; #NES_LIB_CORE: where library.py put the emulator (one, for every mapper)
 
 #NES_LIB_LIMIT=2048
 #NES_LIB_GAME_PI=$10800000
@@ -174,7 +174,7 @@ EndProcedure
 
 Procedure.i NesLibPrepare(item.i)
   Protected cluster.i=NesLibClusters[item], size.i=NesLibBytes[item], sector.i=NesFatFileSector(cluster)
-  Protected expected.i, stage.i, battery.i, saveName.s, saveCluster.i, ticket.i, fingerprint.i, core.i, mapper.i, capacity.i=32768, saveType.i
+  Protected expected.i, stage.i, battery.i, saveName.s, saveCluster.i, ticket.i, fingerprint.i, mapper.i, capacity.i=32768, saveType.i
   Protected table.i=(@NesLibWriteback[0]+15)&~15
   If NesScCommand(119,0,0)=0 Or NesScIoRead(#NES_SC_CFG+4)
     NesLibError="Save still writing. Try again."
@@ -207,8 +207,6 @@ Procedure.i NesLibPrepare(item.i)
     saveType=3
     If mapper=5 : capacity=131072 : saveType=6 : EndIf
   EndIf
-  core=NesLibCore(mapper,Bool(PeekA(NesFatBufferAddress()+5)=0))
-  If core=0 : NesLibError="Emulator component is unavailable." : ProcedureReturn 0 : EndIf
   If NesFatTransfer(cluster,expected,#NES_LIB_GAME_PI,0)=0
     NesLibError="Game file could not be read."
     ProcedureReturn 0
@@ -250,12 +248,12 @@ Procedure.i NesLibPrepare(item.i)
   ticket=LpmPiWrite(table,#NES_LIB_GAME_PI-16,16)
   If ticket<=0 : NesLibError="Settings could not be written." : ProcedureReturn 0 : EndIf
   LpmPiWait(ticket)
-  stage=NesScIoRead(core+$1C)
-  If NesScIoRead(core)<>$80371240 Or stage<4096 Or stage>$100000
+  stage=NesScIoRead(#NES_LIB_CORE+$1C)
+  If NesScIoRead(#NES_LIB_CORE)<>$80371240 Or stage<4096 Or stage>$100000
     NesLibError="Emulator component is invalid."
     ProcedureReturn 0
   EndIf
-  NesLibLaunch=($A0000000|core)+stage
+  NesLibLaunch=($A0000000|#NES_LIB_CORE)+stage
   ProcedureReturn 1
 EndProcedure
 

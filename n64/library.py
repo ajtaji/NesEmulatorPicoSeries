@@ -1,7 +1,6 @@
 """Build the common N64 NES library launcher and provision per-ROM SD saves."""
 import argparse
 from hashlib import sha256
-from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -11,13 +10,17 @@ import sys
 import tempfile
 import zlib
 
-from build import build, ROOT, read_anvil_rom, EXPANSION_MAPPERS, save_profile
-from library_profiles import PROFILES, board_table_source
+from build import build, ROOT, read_anvil_rom, EXPANSION_MAPPERS, MODULES, save_profile
+from library_profiles import board_table_source
 
 
+# THE CARTRIDGE: the menu at 0, the one emulator at CORE_BASE, whole. The emulator is the runtime cartridge of build.py's
+# unit: every mapper's module is a file in it (modules.bin), and its loader installs the module of the game the menu
+# copied to the cartridge (library/runtime.n64, modules/install.n64).
 CORE_BASE = 0x1000000
-CORE_ALIGN = 0x10000
-CORE_PROFILES = PROFILES
+CORE_MAPPER = 4         # only the module the build assembles first; the image is for every mapper
+DIRECTORY_POINTER = 0x34
+PI_BASE = 0x10000000
 
 
 def word(image, offset):
@@ -31,46 +34,45 @@ def replace_word(image, offset, expected, value):
 
 
 def relocate_core(data, offset):
-    """Point the existing stage-2 loader at its own header and executable."""
+    """Place the emulator at a cartridge offset: its stage-2 loader reads its own header and executable there, and its
+    file directory names its files there. Returns the image and the directory's PI address. The program finds the
+    directory through the cartridge's own header (lpm_rspq.n64, LpmCartDir), so the library's header has to hold it."""
     image = bytearray(data)
-    if offset % CORE_ALIGN:
-        raise ValueError("runtime core needs a 64 KiB-aligned placement")
+    if offset % 0x10000:
+        raise ValueError("the emulator needs a 64 KiB-aligned placement")
     stage = word(image, 0x1C)
     if not 0x1000 < stage <= len(image) - 0xC00:
         raise ValueError("invalid PureMetal stage 2")
     replace_word(image, stage + 0x6C, 0x3C15B000, 0x3C15B000 + (offset >> 16))
     replace_word(image, stage + 0x4E0, 0x3C0C1000, 0x3C0C1000 + (offset >> 16))
-    return image[:stage + 0xC00]
+    directory = word(image, DIRECTORY_POINTER) - PI_BASE
+    if not stage < directory < len(image) - 8 or image[directory:directory + 4] != b"CDIR":
+        raise ValueError("the emulator has no cartridge files: its mapper modules are missing")
+    store = None
+    for entry in range(directory + 8, directory + 8 + 8 * word(image, directory + 4), 8):
+        start = word(image, entry) - PI_BASE
+        if not stage < start <= start + word(image, entry + 4) <= len(image):
+            raise ValueError("an emulator file lies outside its image")
+        if image[start:start + 8] == b"NESMODST":
+            store = start
+        struct.pack_into(">I", image, entry, PI_BASE + offset + start)
+    if store is None:
+        raise ValueError("the emulator carries no mapper modules")
+    struct.pack_into(">I", image, DIRECTORY_POINTER, PI_BASE + offset + directory)
+    return image, PI_BASE + offset + directory
 
 
 def build_library(sdk, output, audio_rate):
     sdk = sdk.resolve()
     with tempfile.TemporaryDirectory(prefix="nes-n64-library-") as scratch:
         work = Path(scratch)
-        cores = bytearray()
-        cases = []
-        def compile_core(profile):
-            mapper, chr_ram = profile
-            core = work / f"runtime-{mapper}-{int(chr_ram)}.z64"
-            build(argparse.Namespace(sdk=sdk, out=core, runtime=True, runtime_mapper=mapper,
-                                     runtime_chr_ram=chr_ram, audio_rate=audio_rate, check_frame=0))
-            return core.read_bytes()
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            built_cores = list(pool.map(compile_core, CORE_PROFILES))
-        for (mapper, chr_ram), data in zip(CORE_PROFILES, built_cores):
-            offset = CORE_BASE + len(cores)
-            cores.extend(relocate_core(data, offset))
-            cores.extend(bytes(-len(cores) % CORE_ALIGN))
-            if mapper == 1:
-                cases.append(f"  If mapper=1 And chrRam={int(chr_ram)} : ProcedureReturn ${0x10000000+offset:X} : EndIf")
-            else:
-                cases.append(f"  If mapper={mapper} : ProcedureReturn ${0x10000000+offset:X} : EndIf")
+        core = work / "emulator.z64"
+        build(argparse.Namespace(sdk=sdk, out=core, runtime=True, runtime_mapper=CORE_MAPPER,
+                                 runtime_chr_ram=False, audio_rate=audio_rate, check_frame=0))
+        emulator, directory = relocate_core(core.read_bytes(), CORE_BASE)
         shutil.copytree(ROOT / "n64" / "library", work / "menu")
-        (work / "menu" / "boards.pmi").write_text(board_table_source(), encoding="ascii")
-        (work / "menu" / "cores.pmi").write_text("\n".join([
-            "Procedure.i NesLibCore(mapper.i, chrRam.i)", *cases, "  ProcedureReturn 0", "EndProcedure", "",
-        ]), encoding="ascii")
+        (work / "menu" / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
+        (work / "menu" / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n", encoding="ascii")
         launch = work / "menu"
         subprocess.run([str(sdk / "PureMetalForge.exe"), "--compile", "menu.n64", "-o", "menu.bin"],
                        cwd=launch, env=dict(os.environ, PMF_ROOT=str(sdk)), stdout=subprocess.PIPE,
@@ -78,8 +80,11 @@ def build_library(sdk, output, audio_rate):
         image = bytearray((launch / "menu.z64").read_bytes())
         if len(image) > 0x800000:
             raise ValueError("menu overlaps the library emulator")
+        if word(image, DIRECTORY_POINTER):
+            raise ValueError("the menu has cartridge files of its own: one header names one directory")
         image[0x20:0x34] = b"NES LIBRARY         "
-        image = image.ljust(CORE_BASE, b"\0") + cores
+        struct.pack_into(">I", image, DIRECTORY_POINTER, directory)
+        image = image.ljust(CORE_BASE, b"\0") + emulator
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(image)
     subprocess.run([sys.executable, "-I", str(sdk / "tools" / "n64_rom_check.py"), str(output)],

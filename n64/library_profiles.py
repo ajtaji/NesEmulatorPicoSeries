@@ -4,15 +4,16 @@ from stage_expansion import EXPANSION_MAPPERS
 
 
 RUNTIME_MAPPERS = SUPPORTED | EXPANSION_MAPPERS
-PROFILES = [(mapper, False) for mapper in sorted(RUNTIME_MAPPERS)] + [(1, True)]
 # the loader's board table (NesRomSize) also knows the boards that exist as mapper modules only (step 4)
 BOARD_MAPPERS = RUNTIME_MAPPERS | MODULE_BOARDS
 
 
-def board_table_source():
+def board_table_source(mappers=BOARD_MAPPERS):
+    """The loader's table (NesRomSize) for these mappers; the library's menu gives the emulator's own modules, so it
+    refuses a game the emulator has no mapper for."""
     lines = ["DataSection", "NesRomBoards:"]
     for mapper in range(256):
-        if mapper not in BOARD_MAPPERS:
+        if mapper not in mappers:
             lines.append("  Data.l 0,0,0,0")
             continue
         prg, chr_ = BOARD_LIMITS.get(mapper, (524288, 262144))
