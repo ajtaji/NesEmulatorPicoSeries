@@ -62,9 +62,10 @@ def relocate_core(data, offset):
     return image, PI_BASE + offset + directory
 
 
-MENU_FONTS = ((11, "0x20-0x7E"), (13, "0x20-0x7E"), (20, "0x20-0x7E"), (44, "0x23-0x5A"))     # small, list, heading, large
+# small, list, heading, large: the size, the rows of a small letter and of a capital, the characters
+MENU_FONTS = ((11, 6, 8, "0x20-0x7E"), (13, 7, 10, "0x20-0x7E"), (20, 10, 14, "0x20-0x7E"), (44, 22, 32, "0x23-0x23,0x41-0x5A"))
 MENU_STYLES = ("0=FFFFFFFF", "1=D8DCE8FF", "2=A0A6BCFF", "3=646A82FF", "4=FFC8C8FF", "5=FF4A50FF",
-               "6=FFFFFFFF,SHADOW=00000090,1,1", "7=FFD250FF")
+               "6=FFFFFFFF,SHADOW=00000090,2,1", "7=FFD250FF")
 
 
 def stage_menu(sdk, folder):
@@ -72,19 +73,20 @@ def stage_menu(sdk, folder):
     finds cartridge files through the header's one directory, which is the emulator's)."""
     shutil.copytree(ROOT / "n64" / "library", folder)
     (folder / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
-    (folder / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n", encoding="ascii")
-    lines = ["DataSection", "NbFontData:"]
-    for size, characters in MENU_FONTS:
+    lines, room = ["DataSection", "NbFontData:"], 8
+    for size, small, capital, characters in MENU_FONTS:
         font = folder / f"lato{size}.pmft"
-        subprocess.run([sys.executable, "-I", str(sdk / "tools" / "pmfont.py"),
-                        str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), "--size", str(size),
-                        "--range", characters, *(part for style in MENU_STYLES for part in ("--style", style))],
+        subprocess.run([sys.executable, "-I", str(ROOT / "n64" / "menu_font.py"), str(sdk / "tools" / "pmfont.py"),
+                        str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), str(size), str(small),
+                        str(capital), characters, *MENU_STYLES],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
         data = font.read_bytes()
         data += bytes(-len(data) % 4)
         words = struct.unpack(f">{len(data) // 4}I", data)
+        room += len(data) + 8
         lines.append(f"  Data.l {len(data)}")
         lines += ["  Data.l " + ",".join(f"${value:X}" for value in words[at:at + 16]) for at in range(0, len(words), 16)]
+    (folder / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n#NB_FONT_ROOM={room // 8 + 1}\n", encoding="ascii")
     (folder / "fonts.pmi").write_text("\n".join([*lines, "EndDataSection", ""]), encoding="ascii")
 
 

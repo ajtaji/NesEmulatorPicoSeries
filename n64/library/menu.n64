@@ -312,7 +312,7 @@ Procedure NesLibMain()
   EndIf
   PokeL(#LPM_AI+8,1)
   LpmInterruptsInit() : LpmDmaInit() : LpmJoybusInit()
-  If LpmDisplayInit(320,240,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn : EndIf
+  If LpmDisplayInit(640,#NB_H,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn : EndIf
   LpmRdpInit() : LpmInterruptsOn() : LpmPadScan()
   NesLibCrcInit()
   If NbFonts()=0 : LpmDebugPrint("NES LIBRARY FONTS REFUSED") : ProcedureReturn : EndIf
