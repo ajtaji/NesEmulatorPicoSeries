@@ -1,5 +1,5 @@
-; NES Classic A2DP source - on ANVIL'S Bluetooth stack (2026-10-16, Ron: "have
-; nes on anvil use anvils bluetooth instead of its own"). The H4 adapter, HCI,
+; NES Classic A2DP source - on ANVIL'S Bluetooth stack (2026-10-16: the NES on
+; Anvil uses Anvil's Bluetooth instead of its own). The H4 adapter, HCI,
 ; L2CAP, AVDTP and SBC this plugin used to carry now live in Anvil and are
 ; included from it: RaspberryPi4/Lib/bt_uart.pi4, RaspberryPi4/Board/
 ; hw_bt_payload.pi4, Anvil/Net/hci.pbi, Anvil/Audio/sbc.pbi, Anvil/Net/l2cap.pbi,
