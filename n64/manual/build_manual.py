@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""build_manual.py - makes "NES Library Manual.pdf" from "NES Library Manual.md", beside this file.
+"""build_manual.py - makes "NES Emulator Manual.pdf" from "NES Emulator Manual.md", beside this file.
 
     python n64/manual/build_manual.py            (needs PyMuPDF 1.24 or later)
 
@@ -19,8 +19,8 @@ from pathlib import Path
 import pymupdf
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE / "NES Library Manual.md"
-OUT = HERE / "NES Library Manual.pdf"
+SOURCE = HERE / "NES Emulator Manual.md"
+OUT = HERE / "NES Emulator Manual.pdf"
 PAGE = pymupdf.paper_rect("letter")
 BODY = PAGE + (54, 54, -54, -64)          # the text's area: 0.75 in margins, a little more at the foot
 

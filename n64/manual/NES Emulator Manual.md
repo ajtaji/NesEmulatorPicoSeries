@@ -1,38 +1,38 @@
-# NES Library for Nintendo 64
+# NES Emulator for Nintendo 64
 
 ## What it is
 
-The NES Library is a Nintendo 64 cartridge program that plays NES games on a real Nintendo 64. You keep your own `.nes` game files on the SD card of a SummerCart64. The library lists them, and the game you pick runs on the N64 at full speed with its picture and sound.
+The NES Emulator is a Nintendo 64 cartridge program that plays NES games on a real Nintendo 64. You keep your own `.nes` game files on the SD card of a SummerCart64. The emulator lists them, and the game you pick runs on the N64 at full speed with its picture and sound.
 
 It is built with **LibPureMetal64** and **PureMetal Forge**. PureMetal Forge is on the **Microsoft Store**.
 
-The library contains no games. Use game files you have the right to play.
+The emulator contains no games. Use game files you have the right to play.
 
 ## What you need
 
 - A Nintendo 64 (NTSC or PAL) and a controller.
 - A **SummerCart64** flash cartridge with its SD card, formatted **FAT32**.
-- The file `NES Library.z64`.
+- The file `NES Emulator.z64`.
 - Your NES games as `.nes` files (iNES or NES 2.0), or `.zip` files holding one game each.
 - An **Expansion Pak** only for a few large games. The menu names a game that needs one when you open it.
 
 ## Setting up the SD card
 
-1. Copy `NES Library.z64` to the SD card, beside your other N64 games.
+1. Copy `NES Emulator.z64` to the SD card, beside your other N64 games.
 2. Make a folder named `NES` at the top of the card.
 3. Put your games in any folder inside `NES`, for example `NES/USA` or `NES/Japan`. Every folder directly in `NES` is read, except `NES/SAVES`.
 4. If any of your games save with a battery, make their save files once on a PC (see **Battery saves**).
 
 | On the SD card | What goes there |
 |---|---|
-| `NES Library.z64` | The library itself, started from the flash cartridge's menu |
+| `NES Emulator.z64` | The emulator itself, started from the flash cartridge's menu |
 | `NES/<any folder>/` | Your games: `.nes` files, or `.zip` files with one `.nes` game in each |
 | `NES/SAVES/` | The battery save files, one for each game that saves |
-| `NES/NESMENU.SET` | The menu's settings; the library makes it |
+| `NES/NESMENU.SET` | The menu's settings; the emulator makes it |
 
 ## Starting
 
-Start `NES Library.z64` from the SummerCart64 menu.
+Start `NES Emulator.z64` from the SummerCart64 menu.
 
 At power-on and after the reset button, the **PureMetal logo** plays first:
 - It flies in spinning, slams into the centre, then turns once, slowly.
@@ -126,7 +126,7 @@ A `.zip` file holding one `.nes` game is played as it is. When you open it, the 
 
 ## Supported games
 
-The library plays NTSC NES games on these boards (iNES mapper numbers):
+The emulator plays NTSC NES games on these boards (iNES mapper numbers):
 
 | Mapper | Board |
 |---|---|
@@ -177,11 +177,11 @@ A game on any other board is refused with "This mapper or ROM format is unsuppor
 | The zip file is too large. / Game file is truncated. | Use another copy of the game file |
 | Game file could not be opened. / could not be read. | Check the SD card in a PC |
 
-A red screen that says **MEANT FOR HARDWARE ONLY** means the cartridge was started on something other than a Nintendo 64. The library runs on a Nintendo 64 (and the VR4300 RSP Studio emulator) only.
+A red screen that says **MEANT FOR HARDWARE ONLY** means the cartridge was started on something other than a Nintendo 64. The emulator runs on a Nintendo 64 (and the VR4300 RSP Studio emulator) only.
 
 ## About
 
-NES Library for Nintendo 64, built with **LibPureMetal64** and **PureMetal Forge**.
+NES Emulator for Nintendo 64, built with **LibPureMetal64** and **PureMetal Forge**.
 
 PureMetal Forge, the compiler it is written in, is on the **Microsoft Store**.
 
