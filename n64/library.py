@@ -67,6 +67,58 @@ MENU_FONTS = ((11, 2, 6, 8, 3, "0x20-0x7E"), (13, 2, 7, 10, 3, "0x20-0x7E"), (20
               (44, 2, 22, 32, 8, "0x23-0x23,0x41-0x5A"), (11, 1.6, 6, 8, 2, "0x20-0x7E"))
 MENU_STYLES = ("0=FFFFFFFF", "1=D8DCE8FF", "2=A0A6BCFF", "3=646A82FF", "4=FFC8C8FF", "5=FF4A50FF",
                "6=FFFFFFFF,SHADOW=00000090,2,1", "7=FFD250FF")
+# THE START LOGO'S FONT (library/logo.n64): its picture is 320 x 240, a pixel as wide as high, so across 1; its styles
+# fade its two lines in - 0 - 7 white and 8 - F gold, their alpha rising 32 a step to 255
+LOGO_FONT = (11, 1, 6, 8, 1, "0x20-0x7E")
+LOGO_STYLES = tuple(f"{k}=FFFFFF{min(255, 32 * (k + 1)):02X}" for k in range(8)) + \
+              tuple(f"{k + 8}=FFD250{min(255, 32 * (k + 1)):02X}" for k in range(8))
+# THE START LOGO'S PIECES (library/logo.n64, NlSetup): made as the Showcase's make_assets.py makes them, in NlSetup's
+# order, each with the most bytes its place in the menu's memory holds. THEY ARE IN THE CARTRIDGE, not in the menu's
+# image (with them its code, data and variables passed the stack's 256 KB below $80200000): at LOGO_AT, between the menu
+# and the emulator - "NLOG", their count, then each one's offset from LOGO_AT and its length; each starts on 8 bytes
+# (the PI's reads). The menu reads them there (#NL_CART in cores.pmi) by DMA when the logo starts.
+LOGO_AT = 0x700000
+LOGO_PIECES = (("logo_rsp.logo_prog.rspbin", 0x5000 - 512), ("logo_word1.lpmm", 0x10000), ("logo_word2.lpmm", 0x10000),
+               ("logo_ring.lpmm", 0xC000), ("fx_stars.lpmm", 0xC000), ("fx_shards.lpmm", 0x10000), ("impact.pcm", 38400))
+
+
+def logo_block(blobs):
+    """The start logo's pieces as they lie in the cartridge at LOGO_AT (LOGO_PIECES)."""
+    head = 8 + 8 * len(blobs)
+    table, body = [b"NLOG", struct.pack(">I", len(blobs))], b""
+    for data in blobs:
+        at = head + len(body)
+        table.append(struct.pack(">II", at, len(data)))
+        body += data + bytes(-len(data) % 8)
+    return b"".join(table) + body
+
+
+def stage_logo(sdk, folder):
+    """The start logo's pieces (logo.bin, for LOGO_AT in the cartridge; cores.pmi gets #NL_CART): the three logo meshes (tools/make_logo_mesh.py on the
+    Showcase's Orbitron font, 4 steps a curve and 96 for the oval, then tools/lpm_model.py), the two shard meshes and the
+    impact sound (the Showcase's make_intro_fx.py), and the RSP program (logo_prog.n64rsp, assembled by a compile of
+    logo_rsp.n64)."""
+    showcase = sdk / "Mips" / "Examples" / "Demos" / "Showcase"
+    assets = folder / "logo_assets"
+    assets.mkdir()
+    quiet = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+    subprocess.run([sys.executable, "-I", str(sdk / "tools" / "make_logo_mesh.py"), str(showcase / "fonts" / "Orbitron-wght.ttf"),
+                    str(assets / "logo"), "--steps", "4", "--ring", "96"], **quiet)
+    subprocess.run([sys.executable, "-I", str(showcase / "make_intro_fx.py"), str(assets)], **quiet)
+    for name in ("logo_word1", "logo_word2", "logo_ring", "fx_stars", "fx_shards"):
+        subprocess.run([sys.executable, "-I", str(sdk / "tools" / "lpm_model.py"), str(assets / (name + ".obj")),
+                        str(assets / (name + ".lpmm"))], **quiet)
+    subprocess.run([str(sdk / "PureMetalForge.exe"), "--compile", "logo_rsp.n64", "-o", "logo_rsp.bin"], cwd=folder,
+                   env=dict(os.environ, PMF_ROOT=str(sdk)), **quiet)
+    blobs = []
+    for name, room in LOGO_PIECES:
+        data = (folder / name if name.endswith(".rspbin") else assets / name).read_bytes()
+        if not 0 < len(data) <= room:
+            raise ValueError(f"the start logo's {name} is {len(data)} bytes; its place holds {room}")
+        blobs.append(data)
+    (folder / "logo.bin").write_bytes(logo_block(blobs))
+    with (folder / "cores.pmi").open("a", encoding="ascii") as cores:
+        cores.write(f"#NL_CART=${PI_BASE + LOGO_AT:X}\n")
 
 
 def stage_menu(sdk, folder):
@@ -75,11 +127,12 @@ def stage_menu(sdk, folder):
     shutil.copytree(ROOT / "n64" / "library", folder)
     (folder / "boards.pmi").write_text(board_table_source(MODULES), encoding="ascii")
     lines, room = ["DataSection", "NbFontData:"], 8
-    for number, (size, across, small, capital, upright, characters) in enumerate(MENU_FONTS):
+    fonts = [(face, MENU_STYLES) for face in MENU_FONTS] + [(LOGO_FONT, LOGO_STYLES)]
+    for number, ((size, across, small, capital, upright, characters), styles) in enumerate(fonts):
         font = folder / f"font{number}.pmft"
         subprocess.run([sys.executable, "-I", str(ROOT / "n64" / "menu_font.py"), str(sdk / "tools" / "pmfont.py"),
                         str(ROOT / "fonts" / "source" / "lato" / "Lato-Regular.ttf"), str(font), str(size), str(across), str(small),
-                        str(capital), str(upright), characters, *MENU_STYLES],
+                        str(capital), str(upright), characters, *styles],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
         data = font.read_bytes()
         data += bytes(-len(data) % 4)
@@ -87,8 +140,9 @@ def stage_menu(sdk, folder):
         room += len(data) + 8
         lines.append(f"  Data.l {len(data)}")
         lines += ["  Data.l " + ",".join(f"${value:X}" for value in words[at:at + 16]) for at in range(0, len(words), 16)]
-    (folder / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n#NB_FONT_ROOM={room // 8 + 1}\n", encoding="ascii")
+    (folder / "cores.pmi").write_text(f"#NES_LIB_CORE=${PI_BASE + CORE_BASE:X}\n#NB_FONT_ROOM={room // 8 + 1}\n#NB_FONTS={len(fonts)}\n", encoding="ascii")
     (folder / "fonts.pmi").write_text("\n".join([*lines, "EndDataSection", ""]), encoding="ascii")
+    stage_logo(sdk, folder)
 
 
 def build_library(sdk, output, audio_rate, emulator_from=None):
@@ -117,6 +171,10 @@ def build_library(sdk, output, audio_rate, emulator_from=None):
             raise ValueError("the menu has cartridge files of its own: one header names one directory")
         image[0x20:0x34] = b"NES LIBRARY         "
         struct.pack_into(">I", image, DIRECTORY_POINTER, directory)
+        logo = (launch / "logo.bin").read_bytes()
+        if len(image) > LOGO_AT or LOGO_AT + len(logo) > CORE_BASE:
+            raise ValueError("the menu or the start logo's pieces do not fit between the menu and the emulator")
+        image = image.ljust(LOGO_AT, b"\0") + logo
         image = image.ljust(CORE_BASE, b"\0") + emulator
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(image)

@@ -1,0 +1,5 @@
+; logo_rsp.n64 - compiled by library.py only to assemble the start logo's RSP program (logo_prog.n64rsp): the
+; .rspbin this build leaves beside its output is what the menu carries as data. The program itself is never run.
+ASM
+  .rspfile "logo_prog.n64rsp"
+EndASM

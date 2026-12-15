@@ -1,5 +1,10 @@
 ; Run the child IPL3 from RSP DMEM, outside either program's RDRAM range.
-ProcedureNaked NesLibBootStage(entry.i)
+; back <> 0 (2026-12-15, the way back from a game to the menu): once the RSP is halted, "NESL" "BACK" go to DMEM $000 /
+; $004, which no boot writes (IPL2 copies cartridge $40 - $FFF to DMEM $40; the boot code is at $400 up and writes $F0 -
+; $FC and $100). The menu reads and wipes them first thing (logo.n64, NlWanted): with them there the start logo is not
+; played. In plain words, after the wait for the RSP's halt:
+;   If back : PokeL($A4000000, $4E45534C) : PokeL($A4000004, $4241434B) : EndIf
+ProcedureNaked NesLibBootStage(entry.i, back.i)
   ASM
     sll t3,a0,0
     lui t0,$A450
@@ -41,6 +46,16 @@ nes_lib_wait_sp:
     xori t1,t1,1
     bnez t1,nes_lib_wait_sp
     nop
+    beqz a1,nes_lib_no_mark       ; back = 0: no mark
+    nop
+    lui t1,$4E45
+    ori t1,t1,$534C               ; "NESL"
+    lui t2,$4241
+    ori t2,t2,$434B               ; "BACK"
+    lui a4,$A400                  ; DMEM, uncached (the RSP is halted)
+    sw t1,0(a4)
+    sw t2,4(a4)
+nes_lib_no_mark:
     lui a4,$A400
     ori a4,a4,$0400
     lui a5,$A400
@@ -66,8 +81,11 @@ nes_lib_copy:
 EndProcedure
 
 
+; entry: the program's boot code in the cartridge. The library's own ($B0000000 + the word at $1C: L and R's way back
+; from a game, library/runtime.n64) leaves the mark the menu's start logo looks for (NesLibBootStage).
 Procedure NesLibBoot(entry.i)
+  Protected back.i = Bool(entry = $B0000000 + (PeekL($B000001C) & $FFFFFFFF))
   LpmRdpSyncFullWait()
   LpmViOff()
-  NesLibBootStage(entry)
+  NesLibBootStage(entry, back)
 EndProcedure

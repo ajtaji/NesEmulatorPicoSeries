@@ -28,7 +28,7 @@ Global Dim NbView.l[#NES_LIB_LIMIT]
 Global Dim NbKeys.a[#NES_LIB_LIMIT*#NB_KEY]
 Global Dim NbFirst.i[27]      ; the first place in NbView of each letter (0: digits and signs, 1-26: A-Z), or -1
 Global Dim NbFontRoom.q[#NB_FONT_ROOM]  ; the fonts (cores.pmi has their size)
-Global Dim NbFontSet.i[5]
+Global Dim NbFontSet.i[#NB_FONTS]      ; the menu's five, then the start logo's (cores.pmi)
 Global NbPadHeld.i
 ; TEXT LAID OUT ONCE: a title or a letter is laid out when it first shows and drawn from that layout after. Every text
 ; made anew each picture took the CPU more than a picture's time.
@@ -646,7 +646,7 @@ EndProcedure
 Procedure.i NbFonts()
   Protected at.i=(@NbFontRoom[0]+7)&~7, n.i, i.i, k.i, src.i
   src=?NbFontData
-  For k=0 To 4
+  For k=0 To #NB_FONTS-1
     n=PeekL(src) : src+4
     For i=0 To n-4 Step 4 : PokeL(at+i,PeekL(src+i)) : Next
     NbFontSet[k]=LpmFontLoad(at,n)

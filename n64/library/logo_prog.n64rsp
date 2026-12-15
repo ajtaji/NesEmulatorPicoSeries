@@ -1,0 +1,21 @@
+; logo_prog.n64rsp - the start logo's RSP program (logo.n64): the queue's kernel, the 3D pipeline lit (the PureMetal
+; logo, its shards) and the mixer's 16-bit PCM (the impact sound). The Showcase intro's program less its textures and
+; its synthesiser, which the logo act does not use. A triangle crossing the near plane (a shard passing the camera) is
+; dropped, not clipped, as there. library.py compiles it through logo_rsp.n64 and puts its image in the menu as data
+; (the menu has no cartridge files of its own: LpmRspqProgramAt loads it from memory).
+XIncludeFile "Mips/Lib/LibPureMetalN64/rspq_program.n64rsp"
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_t3d_opts.pmi"
+#LPM_T3D_OPTIONS = #LPM_T3D_OPT_LIT
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_t3d.n64rsp"
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_mixer_opts.pmi"
+#LPM_MIX_OPTIONS = #LPM_MIX_OPT_PCM16
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_mixer.n64rsp"
+
+Procedure RspqCommand(id.l)
+  Select id
+    Case #T3D_DRAW : T3dDraw()
+    Case #MIX_RUN : If RspqSegment(#LPM_SEG_MIX) : MixRun() : EndIf
+  EndSelect
+EndProcedure
+
+LpmRspqKernel()

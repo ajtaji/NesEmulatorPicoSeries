@@ -1,0 +1,413 @@
+; logo.n64 - THE START: the PureMetal logo in 3D, before the library's menu (2026-12-15).
+; The Showcase intro's logo act (Mips/Examples/Demos/Showcase/sc_s00_intro.n64, S00Draw), the same models, lights and
+; motion: the logo flies in out of the haze through a field of metal shards, SLAMS into the centre (the screen shakes and
+; flashes, an impact ring races out, a burst of shards flies at the camera, the impact sound plays), settles, and turns
+; once, slowly, while a glint and two coloured lights sweep across it. Then two lines come up under it -
+;   Built with LibPureMetalN64 and PureMetal Forge
+;   PureMetal Forge is on the Microsoft Store
+; - and it all fades to black and the menu opens. The Showcase's whole act (15.7 s) after a two-second lead-in (#NL_PRE):
+; about 18 seconds; any button skips it.
+; ONLY AT POWER-ON AND THE RESET BUTTON: not when L and R come back from a game (NlWanted, below).
+;
+; ITS PIECES LIE IN THE CARTRIDGE between the menu and the emulator (#NL_CART, cores.pmi; library.py's LOGO_AT): a menu
+; has no cartridge files of its own (the cartridge's one directory is the emulator's), and in the menu's image they put
+; its code, data and variables past the stack below $80200000. library.py makes them as the Showcase's make_assets.py
+; does - the three logo meshes (tools/make_logo_mesh.py on the Orbitron font, tools/lpm_model.py), the two shard meshes
+; and the impact sound (make_intro_fx.py) - and the RSP program (logo_prog.n64rsp: the kernel, lpm_t3d lit, the
+; mixer's 16-bit PCM). There: "NLOG", their count, then each one's offset and length. NlPiece reads each by DMA to its
+; place below, uncached (the RSP reads them); the RSP program goes on by LpmRspqProgramAt.
+;
+; THE PICTURE is 320 x 237 x 16, three buffers, drawn every second field (30 a second), each picture a function of the
+; fields since the start, so a late picture is never a slow one. 237 LINES AND RESAMPLED, NOT THE SHOWCASE'S 320 x 240
+; NEAREST (2026-12-15, the console: a blue screen between the logo and the menu). LpmDisplayInit gives that mode other
+; borders - a 320-wide nearest picture is moved right to start at dot 128, and 240 lines a field are 6 half-lines more
+; than the standard area - so the menu's display (640 x 237, the standard area) had other timing, turned the VI off,
+; the sync stopped and the television showed its blue no-signal screen until it locked again. With the menu's own
+; timing LpmDisplayInit keeps the sync (LpmDisplayTimingSame). The picture fills the same 4:3 area as the Showcase's.
+;
+; MEMORY (a 4 MB console): the display's low pool is narrowed to $A0200000 - $A02A0000 while the logo plays (three
+; pictures and the Z buffer, $94200), and the logo's own data is above it, $A02A0000 - $A0360010 (#NL_*). The menu's
+; variables end below $80200000 (library.py's build says where). Everything goes back to the library's own afterwards.
+
+#NL_RAM = $A02A0000                         ; uncached: the RSP reads all of it
+#NL_MESH = #NL_RAM                          ; "Pure": 64 KB
+#NL_MESH2 = #NL_RAM + $10000                ; "Metal": 64 KB
+#NL_RING = #NL_RAM + $20000                 ; the ring and the plate: 48 KB
+#NL_STARS = #NL_RAM + $2C000                ; the fly-in's shards: 48 KB
+#NL_SHARDS = #NL_RAM + $38000               ; the slam's burst: 64 KB
+#NL_WORK = #NL_RAM + $48000                 ; the 3D work buffer: 64 KB
+#NL_ST = #NL_RAM + $58000                   ; two frame blocks and three object blocks, 2 KB a set
+#NL_MIX = #NL_RAM + $59000                  ; the mixer's memory (80 KB)
+#NL_PCM = #NL_RAM + $6D000                  ; the impact sound: 16-bit PCM, 24 kHz, 0.8 s
+#NL_PROG = #NL_RAM + $77000                 ; the RSP program, its segment table after it (20 KB)
+#NL_RDPQ = #NL_RAM + $80000                 ; the RDP's two buffers, 128 KB each (as the Showcase's intro)
+#NL_POOL_END = #NL_RAM                      ; the display's low pool ends where this begins
+#NL_PCM_N = 19200                           ; the impact's frames
+#NL_PCM_RATE = 24000
+#NL_PRE = 120                               ; THE LEAD-IN (VI fields, 60 a second): black for 60, the sky fading in for 60.
+                                            ; A television takes a second or so to lock on to a new picture after the
+                                            ; flashcart's menu, and the fly-in is 1.7 s: without it the set showed the
+                                            ; logo already slammed (2026-12-15, seen on the console)
+#NL_SLAM = 100                              ; THE ACT (its own fields, after the lead-in), the Showcase's: the slam
+#NL_BURST = 70                              ; fields the slam's burst flies
+#NL_TEXT = 150                              ; the two lines come up
+#NL_TURN0 = 140                             ; the slow twelve-second full turn (the Showcase's 140 - 859)
+#NL_TURN1 = 860
+#NL_OUT = 900                               ; facing front again, then the fade to black
+#NL_END = 940                               ; the menu (the Showcase's act is 940 fields too)
+#NL_P = 3                                   ; matrix slots (12, 14 are the library's)
+#NL_V = 4
+#NL_M = 5
+#NL_MS = 6                                  ; the fly-in's shards
+#NL_MX = 7                                  ; the slam's burst
+#NL_MARK0 = $4E45534C                       ; "NESL" "BACK" in RSP DMEM $000 / $004: L and R came back from a game
+#NL_MARK1 = $4241434B                       ; (boot.n64, NesLibBootStage)
+
+Global nl_rq.i, nl_mesh.i, nl_mesh2.i, nl_ring.i, nl_stars.i, nl_shards.i, nl_mix.i, nl_zb.i, nl_font.i
+Global Dim nl_fence.i(2)
+Global nl_px.d, nl_py.d                     ; a point projected (NlProject): pixels
+Global Dim nl_q.d(4)
+Global Dim nl_e.d(4)
+Global Dim nl_rc.d(49)
+Global Dim nl_rs.d(49)
+Global Dim nl_star_x.w(96)
+Global Dim nl_star_y.w(96)
+Global Dim nl_star_b.w(96)
+Global nl_sky_top.i = $060A22, nl_sky_hor.i = $2A1E58, nl_sky_bot.i = $08061A   ; the night sky's three colours
+
+; Whether the logo plays: not when the way back from a game (L and R) left its mark in RSP DMEM, which no boot writes
+; ($000 - $03F: IPL2 copies cartridge $40 - $FFF to DMEM $40, the boot code uses $400 up, $F0 - $FC and $100). The mark
+; is wiped here, so the reset button after it plays the logo again. Read before anything has started the RSP.
+Procedure.i NlWanted()
+  Protected back.i = Bool(PeekL($A4000000) = #NL_MARK0 And PeekL($A4000004) = #NL_MARK1)
+  PokeL($A4000000, 0) : PokeL($A4000004, 0)
+  ProcedureReturn 1 - back
+EndProcedure
+
+; ---- the Showcase's shared pieces (sc_runtime.pmi: ScEase, ScMix, ScSky, ScStarsInit, ScStars) and the intro's
+; (sc_s00_intro.n64: S00Exp, S00Bezier, S00Project, S00RingInit, S00Ring), the same code under this file's names
+Procedure.d NlEase(x.d)                     ; 0 .. 1 eased in and out (smoothstep's quintic)
+  If x <= 0.0 : ProcedureReturn 0.0 : EndIf
+  If x >= 1.0 : ProcedureReturn 1.0 : EndIf
+  ProcedureReturn x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+EndProcedure
+
+Procedure.i NlMix(a.i, b.i, t.d)            ; a colour a fraction t of the way from a to b ($RRGGBB)
+  Protected r.i, g.i, bl.i
+  r = ((a >> 16) & 255) + LpmT3dTrunc((((b >> 16) & 255) - ((a >> 16) & 255)) * t)
+  g = ((a >> 8) & 255) + LpmT3dTrunc((((b >> 8) & 255) - ((a >> 8) & 255)) * t)
+  bl = (a & 255) + LpmT3dTrunc(((b & 255) - (a & 255)) * t)
+  ProcedureReturn (r << 16) | (g << 8) | bl
+EndProcedure
+
+Procedure NlSky(w.i, h.i, hy.i, top.i, hor.i, bot.i)    ; a gradient in two bands: top to the horizon at row hy, to the bottom
+  LpmRdpModeShade()
+  LpmRdpShadeTriangle(0, 0, top, w, 0, top, w, hy, hor)
+  LpmRdpShadeTriangle(0, 0, top, w, hy, hor, 0, hy, hor)
+  LpmRdpShadeTriangle(0, hy, hor, w, hy, hor, w, h, bot)
+  LpmRdpShadeTriangle(0, hy, hor, w, h, bot, 0, h, bot)
+EndProcedure
+
+Procedure NlStarsInit(seed.i)               ; 96 stars, each its own place, brightness and twinkle
+  Protected k.i, n.i = seed
+  For k = 0 To 95
+    n = (n * 1103515245 + 12345) & $7FFFFFFF : nl_star_x(k) = (n >> 8) % 320
+    n = (n * 1103515245 + 12345) & $7FFFFFFF : nl_star_y(k) = 16 + (n >> 8) % 160
+    n = (n * 1103515245 + 12345) & $7FFFFFFF : nl_star_b(k) = 70 + (n >> 8) % 160
+  Next
+EndProcedure
+
+Procedure NlStars(w.i, sx.i, f.i, fade.d)   ; moved sx pixels sideways, dimmed to fade (0 .. 1)
+  Protected k.i, x.i, y.i, v.i, a.d, big.i
+  For k = 0 To 95
+    a = LpmT3dSin(f * (0.021 + (k & 7) * 0.004) + k * 1.7)
+    v = LpmT3dTrunc(nl_star_b(k) * (0.62 + 0.38 * a) * fade)
+    If v < 12 : Continue : EndIf
+    x = (nl_star_x(k) + sx) % w : If x < 0 : x = x + w : EndIf
+    y = nl_star_y(k)
+    big = (k & 1) * Bool(v > 150)
+    LpmRdpModeFill(LpmRgb16(v, v, (v * 9) / 8 + 16))
+    LpmRdpFillRect(x, y, x + 1 + big, y + 1 + big)
+  Next
+EndProcedure
+
+Procedure.d NlExp(x.d)                      ; e^x for x <= 0: (1 + x / 1024) squared ten times
+  Protected k.i, y.d = 1.0 + x / 1024.0
+  If y <= 0.0 : ProcedureReturn 0.0 : EndIf
+  For k = 1 To 10 : y = y * y : Next
+  ProcedureReturn y
+EndProcedure
+
+Procedure.d NlBezier(a.d, b.d, c.d, d.d, t.d)   ; a cubic Bezier in one coordinate
+  Protected v.d = 1.0 - t
+  ProcedureReturn v * v * v * a + 3.0 * v * v * t * b + 3.0 * v * t * t * c + t * t * t * d
+EndProcedure
+
+Procedure NlProject(x.d, y.d, z.d)          ; a point of the logo's model on the screen by P x V x M: nl_px, nl_py
+  Protected r.i, w.d
+  For r = 0 To 3 : nl_q(r) = LpmT3dM(#NL_M, r, 0) * x + LpmT3dM(#NL_M, r, 1) * y + LpmT3dM(#NL_M, r, 2) * z + LpmT3dM(#NL_M, r, 3) : Next
+  For r = 0 To 3 : nl_e(r) = LpmT3dM(#NL_V, r, 0) * nl_q(0) + LpmT3dM(#NL_V, r, 1) * nl_q(1) + LpmT3dM(#NL_V, r, 2) * nl_q(2) + LpmT3dM(#NL_V, r, 3) * nl_q(3) : Next
+  For r = 0 To 3 : nl_q(r) = LpmT3dM(#NL_P, r, 0) * nl_e(0) + LpmT3dM(#NL_P, r, 1) * nl_e(1) + LpmT3dM(#NL_P, r, 2) * nl_e(2) + LpmT3dM(#NL_P, r, 3) * nl_e(3) : Next
+  w = nl_q(3) : If w < 0.01 : w = 0.01 : EndIf
+  nl_px = (nl_q(0) / w * 0.5 + 0.5) * LpmDisplayWidth()
+  nl_py = (0.5 - nl_q(1) / w * 0.5) * LpmDisplayHeight()
+EndProcedure
+
+Procedure NlRingInit()                      ; the impact ring's 49 points of the unit circle
+  Protected k.i
+  For k = 0 To 48 : nl_rc(k) = LpmT3dCos(k * 2.0 * #LPM_T3D_PI / 48.0) : nl_rs(k) = LpmT3dSin(k * 2.0 * #LPM_T3D_PI / 48.0) : Next
+EndProcedure
+
+Procedure NlRing(cx.i, cy.i, rx.d, ry.d, th.d, rgb.i)   ; an ellipse band round (cx, cy), radii rx / ry, th thick
+  Protected k.i, c0.d, s0.d, c1.d, s1.d, x0.i, y0.i, x1.i, y1.i, x2.i, y2.i, x3.i, y3.i
+  LpmRdpModeFlat((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255)
+  For k = 0 To 47
+    c0 = nl_rc(k) : s0 = nl_rs(k) : c1 = nl_rc(k + 1) : s1 = nl_rs(k + 1)
+    x0 = cx + LpmT3dTrunc(c0 * rx) : y0 = cy + LpmT3dTrunc(s0 * ry)
+    x1 = cx + LpmT3dTrunc(c1 * rx) : y1 = cy + LpmT3dTrunc(s1 * ry)
+    x2 = cx + LpmT3dTrunc(c1 * (rx - th)) : y2 = cy + LpmT3dTrunc(s1 * (ry - th * 0.5))
+    x3 = cx + LpmT3dTrunc(c0 * (rx - th)) : y3 = cy + LpmT3dTrunc(s0 * (ry - th * 0.5))
+    LpmRdpTriangle(x0, y0, x1, y1, x2, y2)
+    LpmRdpTriangle(x0, y0, x2, y2, x3, y3)
+  Next
+EndProcedure
+
+; ---- the pieces in place: piece k of the cartridge's block (#NL_CART) read to at by DMA, when it fits in room bytes
+; (whole 8-byte steps). Its length, or 0.
+Procedure.i NlPiece(k.i, at.i, room.i)
+  Protected off.i, n.i
+  If k >= LpmCartLong(#NL_CART + 4) : ProcedureReturn 0 : EndIf
+  off = LpmCartLong(#NL_CART + 8 + k * 8) : n = LpmCartLong(#NL_CART + 12 + k * 8)
+  If n <= 0 Or ((n + 7) & ~7) > room Or (off & 7) : ProcedureReturn 0 : EndIf
+  LpmPiWait(LpmPiRead(#NL_CART + off, at, (n + 7) & ~7))
+  ProcedureReturn n
+EndProcedure
+
+; Everything the logo needs, on: 1, or 0 (then nothing of it is on and the menu opens as it always did)
+Procedure.i NlSetup()
+  Protected ok.i = 1
+  If LpmCartLong(#NL_CART) <> $4E4C4F47 : ProcedureReturn 0 : EndIf        ; "NLOG"
+  If NlPiece(0, #NL_PROG, $5000 - 512) = 0 : ok = 0 : EndIf              ; (the segment table after it: 128 bytes)
+  If NlPiece(1, #NL_MESH, $10000) = 0 : ok = 0 : EndIf
+  If NlPiece(2, #NL_MESH2, $10000) = 0 : ok = 0 : EndIf
+  If NlPiece(3, #NL_RING, $C000) = 0 : ok = 0 : EndIf
+  If NlPiece(4, #NL_STARS, $C000) = 0 : ok = 0 : EndIf
+  If NlPiece(5, #NL_SHARDS, $10000) = 0 : ok = 0 : EndIf
+  If NlPiece(6, #NL_PCM, #NL_PCM_N * 2) <> #NL_PCM_N * 2 : ok = 0 : EndIf
+  If ok = 0 : ProcedureReturn 0 : EndIf
+  nl_rq = LpmRspqProgramAt(#NL_PROG)
+  nl_mesh = LpmT3dMeshAt(#NL_MESH) : nl_mesh2 = LpmT3dMeshAt(#NL_MESH2) : nl_ring = LpmT3dMeshAt(#NL_RING)
+  nl_stars = LpmT3dMeshAt(#NL_STARS) : nl_shards = LpmT3dMeshAt(#NL_SHARDS)
+  nl_zb = LpmDisplayZBuffer()
+  If nl_rq = 0 Or nl_mesh = 0 Or nl_mesh2 = 0 Or nl_ring = 0 Or nl_stars = 0 Or nl_shards = 0 Or nl_zb = 0 : ProcedureReturn 0 : EndIf
+  LpmT3dWork(#NL_WORK, $10000)
+  If LpmT3dRdpBuffers(#NL_RDPQ, 2 * 131072 + 16) = 0 : LpmT3dWorkDefault() : ProcedureReturn 0 : EndIf
+  LpmT3dRdpFlushHookSet(1)                  ; (the picture's background goes into the 3D's own list, as the intro's)
+  NlStarsInit(4242) : NlRingInit()
+  nl_mix = LpmMixerChannels(1)               ; (one voice; the AI's interrupt runs the mixer: not manual, as the
+  nl_mix = nl_mix | LpmMixerInit(nl_rq, #NL_MIX, #NL_PCM_RATE, 32)   ; Showcase's music is - it submits its own buffers)
+  If nl_mix = #LPM_MIX_OK
+    nl_mix = LpmMixerRate(0, #NL_PCM_RATE) | LpmMixerVolume(0, 24576) | LpmMixerPan(0, 32767, 32767, 0)
+  EndIf
+  nl_fence(0) = 0 : nl_fence(1) = 0
+  ProcedureReturn 1
+EndProcedure
+
+Procedure NlTeardown()
+  If lpm_mx_on : LpmMixerClose() : EndIf
+  LpmRspqSync()
+  LpmT3dRdpFlushHookSet(0)
+  LpmT3dWorkDefault()
+  LpmT3dRdpBuffersDefault()
+  nl_rq = 0 : nl_mesh = 0 : nl_mesh2 = 0 : nl_ring = 0 : nl_stars = 0 : nl_shards = 0
+EndProcedure
+
+; One picture of the act at field f (the intro's S00Draw from its logo act on, the Showcase's measurements left out,
+; and from #NL_TEXT the two lines, from #NL_OUT the fade)
+Procedure NlDraw(f.i)
+  Protected w.i = LpmDisplayWidth(), h.i = LpmDisplayHeight(), k.i, k2.i, a.i
+  Protected bx.d = 0.0, by.d = 1.0
+  Protected u.d, z.d, ry.d, rx.d, tt.d, sc.d, ex.d, ey.d, fl.d, g.d, gx.d, gi.d, e.d, p.d
+  Protected cx.d, cy.d, cz.d, tx.d, ty.d, yaw.d, st.d, dx.d, dy.d, nl.i
+  fl = 0.0                                  ; the flash at the slam: white, fading back on (1 - x)^2
+  If f >= #NL_SLAM And f < #NL_SLAM + 16 : fl = 1.0 - (f - #NL_SLAM) / 16.0 : fl = fl * fl : EndIf
+  ; THE CAMERA: the crane in, eased; then easing back a little; a handheld drift under all of it
+  e = NlEase(f / (#NL_SLAM * 1.0))
+  cx = -2.4 * (1.0 - e) : cy = -0.35 + 1.35 * e : cz = 9.5 - 2.3 * e
+  p = NlEase((f - #NL_SLAM - 20) / 160.0)
+  yaw = 7.0 * p
+  cz = cz + 1.8 * p
+  cx = cx + LpmT3dSin(LpmT3dRad(yaw)) * cz : cz = cz * LpmT3dCos(LpmT3dRad(yaw))
+  tx = 0.0 : ty = 1.0
+  cx = cx + 0.030 * LpmT3dSin(f * 0.0310 + 1.3) + 0.012 * LpmT3dSin(f * 0.0730)
+  cy = cy + 0.022 * LpmT3dSin(f * 0.0270 + 0.4) + 0.010 * LpmT3dSin(f * 0.0890 + 2.2)
+  tt = (f - #NL_SLAM) / 20.0 : If tt < 0.0 : tt = -tt : EndIf
+  g = NlEase(tt)
+  tx = tx + g * 0.015 * LpmT3dSin(f * 0.0190 + 0.7) : ty = ty + g * 0.012 * LpmT3dSin(f * 0.0230 + 2.9)
+  ex = 0.0 : ey = 0.0                       ; the slam's shake, decaying
+  If f >= #NL_SLAM And f < #NL_SLAM + 40
+    tt = f - #NL_SLAM
+    ex = 0.48 * NlExp(-tt / 10.0) * LpmT3dSin(tt * 0.85)
+    ey = 0.34 * NlExp(-tt / 10.0) * LpmT3dSin(tt * 1.15)
+  EndIf
+  ; THE SKY
+  NlSky(w, h, 150 + LpmT3dTrunc(30.0 * (1.0 - e)), NlMix(nl_sky_top, $FFFFFF, fl), NlMix(nl_sky_hor, $FFFAF0, fl), NlMix(nl_sky_bot, $FFF0E0, fl))
+  If fl < 0.6 : NlStars(w, LpmT3dTrunc(-yaw * 9.0 - cx * 14.0), f, 1.0 - fl / 0.6) : EndIf
+  ; THE MOTION: the fly-in on a curve, spinning down to face the camera at the slam; then the overshoot, the wobble
+  ; and the pulse dying away
+  If f < #NL_SLAM
+    u = f / (#NL_SLAM * 1.0)
+    bx = NlBezier(-8.0, -10.0, 3.0, 0.0, u)
+    by = NlBezier(-3.0, 7.0, 4.0, 1.0, u)
+    z = NlBezier(-150.0, -150.0, -150.0, 0.0, u)
+    ry = 900.0 * (1.0 - u) * (1.0 - u)
+    rx = 420.0 * (1.0 - u) * (1.0 - u)
+    sc = 1.0
+  Else
+    tt = f - #NL_SLAM
+    z = 1.7 * NlExp(-tt / 7.0) * LpmT3dSin(tt * 0.42)
+    ry = 0.0
+    rx = 9.0 * NlExp(-tt / 9.0) * LpmT3dSin(tt * 0.55)
+    sc = 1.0 + 0.07 * NlExp(-tt / 6.0) * LpmT3dCos(tt * 0.6)
+    If f >= #NL_TURN0 And f < #NL_TURN1     ; one full turn, eased away and home, a shallow tilt showing the gold walls
+      u = NlEase((f - #NL_TURN0) / ((#NL_TURN1 - #NL_TURN0) * 1.0))
+      ry = 360.0 * u
+      rx = rx + 8.0 * LpmT3dSin(6.283185307179586 * u)
+    EndIf
+    ; (the intro's guard: LpmT3dSin's series underflows to a denormal for an angle below ~1e-19, and the VR4300 traps
+    ; on it; a wobble under 0.0001 degrees is none)
+    If rx > -0.0001 And rx < 0.0001 : rx = 0.0 : EndIf
+  EndIf
+  k = (f / 2) & 1
+  If nl_fence(k) : LpmRspqWait(nl_fence(k)) : EndIf    ; this block's last draw is done
+  LpmT3dViewport(0, 0, w, h)
+  LpmT3dPerspective(#NL_P, 50.0, 4.0 / 3.0, 1.0, 200.0)   ; (320 x 237 fills the 4:3 screen: the Showcase's shape)
+  LpmT3dLookAt(#NL_V, cx + ex, cy + ey, cz, tx + ex, ty + ey, 0.0, 0.0, 1.0, 0.0)
+  LpmT3dIdentity(#NL_M)
+  LpmT3dTranslate(#NL_M, bx, by, z)
+  LpmT3dScale(#NL_M, 1.45 * sc, 1.45 * sc, 1.45 * sc)
+  If ry <> 0.0 : LpmT3dRotate(#NL_M, ry, 0.0, 1.0, 0.0) : EndIf
+  If rx <> 0.0 : LpmT3dRotate(#NL_M, rx, 1.0, 0.0, 0.0) : EndIf
+  NlProject(0.0, 0.0, 0.0) : dx = nl_px : dy = nl_py    ; the logo's centre on the screen (the impact ring's)
+  If f >= #NL_SLAM And f < #NL_SLAM + 36    ; the impact ring, behind the logo: out fast, slowing, fading
+    tt = (f - #NL_SLAM) / 36.0
+    rx = 110.0 + 330.0 * (1.0 - (1.0 - tt) * (1.0 - tt))
+    g = (1.0 - tt) * (1.0 - tt)
+    NlRing(LpmT3dTrunc(dx), LpmT3dTrunc(dy), rx, rx * 0.45, 2.0 + 7.0 * g, NlMix(NlMix(nl_sky_hor, $FFFFFF, fl), $FFC850, g))
+  EndIf
+  ; THE LIGHTS: the warm key, the cool rim, the glint sweeping across after the slam, a magenta and a cyan light coming
+  ; up once it has settled; the ambient is the fill (the colours hold the baked reflections). Dark lights are not sent.
+  LpmT3dAmbient(1.0, 1.0, 1.0)
+  LpmT3dShininess(32)
+  nl = 0
+  LpmT3dLightDir(nl, -0.55, 0.6, 0.6, 0.15, 0.15, 0.14, 1.0, 0.97, 0.9) : nl = nl + 1
+  LpmT3dLightDir(nl, 0.7, 0.5, -0.5, 0.0, 0.0, 0.0, 0.6, 0.7, 0.9) : nl = nl + 1
+  gx = -2.2 + 3.6 * NlEase((f - #NL_SLAM - 20) / 140.0)
+  gi = NlEase((f - #NL_SLAM - 20) / 30.0) * (1.0 - NlEase((f - #NL_SLAM - 130) / 40.0))
+  If gi > 0.0 : LpmT3dLightDir(nl, gx, 0.3, 1.0, 0.0, 0.0, 0.0, gi, gi, gi) : nl = nl + 1 : EndIf
+  tt = f * 0.035
+  gi = NlEase((f - #NL_SLAM - 16) / 40.0)
+  If gi > 0.0
+    LpmT3dLightDir(nl, LpmT3dCos(tt), 0.35, 0.55 + 0.45 * LpmT3dSin(tt), 0.10 * gi, 0.0, 0.08 * gi, 0.95 * gi, 0.25 * gi, 0.75 * gi)
+    LpmT3dLightDir(nl + 1, -LpmT3dCos(tt), -0.25, 0.55 - 0.45 * LpmT3dSin(tt), 0.0, 0.06 * gi, 0.10 * gi, 0.25 * gi, 0.85 * gi, 1.0 * gi)
+    nl = nl + 2
+  EndIf
+  LpmT3dLights(nl)
+  LpmT3dFog(#T3D_FOG_LINEAR, 30.0, 170.0)   ; the haze the fly-in comes out of (none can show from the slam on)
+  If f < #NL_SLAM
+    LpmT3dFlags(#T3D_F_Z | #T3D_F_SHADE | #T3D_F_CULL_BACK | #T3D_F_LIGHT | #T3D_F_SPEC | #T3D_F_FOG)
+  Else
+    LpmT3dFlags(#T3D_F_Z | #T3D_F_SHADE | #T3D_F_CULL_BACK | #T3D_F_LIGHT | #T3D_F_SPEC)
+  EndIf
+  LpmT3dFrame(#NL_ST + k * $800, #NL_P, #NL_V)
+  LpmT3dObject(#NL_ST + k * $800 + #T3D_FRAME_BYTES, #NL_M)
+  ; the fly-in's shards come at the camera with the logo and rush on past it before the slam
+  st = f * 1.45
+  If f > #NL_SLAM - 24 : tt = (f - #NL_SLAM + 24) / 24.0 : If tt > 1.0 : tt = 1.0 : EndIf : st = st + 230.0 * tt * tt : EndIf
+  If f < #NL_SLAM - 6
+    LpmT3dIdentity(#NL_MS)
+    LpmT3dTranslate(#NL_MS, 0.0, 0.0, st)
+    LpmT3dRotate(#NL_MS, f * 0.9, 0.0, 0.0, 1.0)
+    LpmT3dObject(#NL_ST + k * $800 + #T3D_FRAME_BYTES + 96, #NL_MS)
+  EndIf
+  ; the slam's burst: thrown out from the logo at the camera, accelerating, spinning, past the camera before it stops
+  If f >= #NL_SLAM And f < #NL_SLAM + #NL_BURST
+    u = (f - #NL_SLAM) / (#NL_BURST * 1.0)
+    LpmT3dIdentity(#NL_MX)
+    LpmT3dTranslate(#NL_MX, 0.0, 1.0, 3.0 * u + 10.0 * u * u)
+    LpmT3dScale(#NL_MX, 1.45 * (1.0 + 5.0 * u), 1.45 * (1.0 + 5.0 * u), 1.45 * (1.0 + 2.0 * u))
+    LpmT3dRotate(#NL_MX, 60.0 * u, 0.0, 0.0, 1.0)
+    LpmT3dObject(#NL_ST + k * $800 + #T3D_FRAME_BYTES + 192, #NL_MX)
+  EndIf
+  ; the RDP: Z cleared; lit triangles with depth, mixed to the horizon's colour by the fog
+  LpmRdpZBuffer(nl_zb)
+  LpmRdpZClear()
+  LpmRdpModeOneCycle(0)
+  LpmRdpCombiner(#LPM_CC_SHADE, #LPM_CC_ENV, #LPM_CC_SHADE_ALPHA, #LPM_CC_ENV, #LPM_CC_ZERO, #LPM_CC_ZERO, #LPM_CC_ZERO, #LPM_CC_ONE)
+  k2 = NlMix(nl_sky_hor, $FFFAF0, fl)
+  LpmRdpEnvColour((k2 >> 16) & 255, (k2 >> 8) & 255, k2 & 255, 255)
+  LpmRdpDepth(#LPM_Z_ON)
+  LpmRspqRdpFlush(nl_rq)
+  LpmT3dDrawObject(nl_rq, #NL_ST + k * $800, #NL_ST + k * $800 + #T3D_FRAME_BYTES, nl_mesh)   ; (the letters first)
+  LpmT3dDrawObject(nl_rq, #NL_ST + k * $800, #NL_ST + k * $800 + #T3D_FRAME_BYTES, nl_mesh2)
+  LpmT3dDrawObject(nl_rq, #NL_ST + k * $800, #NL_ST + k * $800 + #T3D_FRAME_BYTES, nl_ring)
+  If f < #NL_SLAM - 6
+    LpmT3dDrawObject(nl_rq, #NL_ST + k * $800, #NL_ST + k * $800 + #T3D_FRAME_BYTES + 96, nl_stars)
+  EndIf
+  If f >= #NL_SLAM + 4 And f < #NL_SLAM + #NL_BURST
+    LpmT3dDrawObject(nl_rq, #NL_ST + k * $800, #NL_ST + k * $800 + #T3D_FRAME_BYTES + 192, nl_shards)
+  EndIf
+  lpm_rdp_pipe = 1 : lpm_rdp_cycle = -1     ; (after the RSP's triangles: a sync owed, the mode not lpm_rdp's to know)
+  LpmRdpDepth(#LPM_Z_OFF)
+  LpmRdpSyncPipe()
+  nl_fence(k) = LpmRspqRdpFlush(nl_rq)
+  ; THE TWO LINES, faded in by their style (logo font: styles 0 - 7 white, 8 - F gold, alpha rising)
+  If f >= #NL_TEXT
+    a = LpmT3dTrunc(7.0 * NlEase((f - #NL_TEXT) / 40.0) + 0.5)
+    LpmTextParams(w, 0, #LPM_TEXT_CENTER, #LPM_TEXT_TOP, #LPM_TEXT_WRAP_NONE, 0)
+    LpmTextMode()
+    LpmTextPrint(nl_font, 0, 194, "^" + Mid("0123456789ABCDEF", a + 1, 1) + "Built with LibPureMetalN64 and PureMetal Forge")
+    LpmTextPrint(nl_font, 0, 210, "^" + Mid("0123456789ABCDEF", a + 9, 1) + "PureMetal Forge is on the Microsoft Store")
+  EndIf
+  If f >= #NL_OUT                           ; the fade to black
+    a = LpmT3dTrunc(255.0 * NlEase((f - #NL_OUT) / ((#NL_END - #NL_OUT) * 1.0)) + 0.5)
+    LpmRdpModeFlat(0, 0, 0, a)
+    LpmRdpFillRect(0, 0, w, h)
+  EndIf
+EndProcedure
+
+; The act, from power-on: 1 when it played (to its end or skipped), 0 when it could not start. The display is open at
+; 320 x 237 x 16 (NesLibStart) and the RSP's queue is on. In the lead-in the act's first picture is drawn under black
+; that lifts over its last 60 fields.
+Procedure.i NlPlay(font.i)
+  Protected start.i, f.i, last.i = -2, fb.i, was.i, now.i, played.i, lead.i
+  nl_font = font
+  If NlSetup() = 0 : NlTeardown() : ProcedureReturn 0 : EndIf
+  LpmPadRead() : was = LpmPadButtons(0)    ; (a button held at power-on is not a press)
+  start = LpmDisplayFrames()
+  Repeat
+    f = LpmDisplayFrames() - start
+    If f - last < 2 : Continue : EndIf      ; a picture every second field
+    last = f
+    If f >= #NL_PRE + #NL_END : Break : EndIf
+    If nl_mix = #LPM_MIX_OK
+      If played = 0 And f >= #NL_PRE + #NL_SLAM : LpmMixerPlay(0, #NL_PCM, #NL_PCM_N, 0) : played = 1 : EndIf
+    EndIf
+    fb = LpmDisplayGet()
+    LpmRdpAttach(fb)
+    If f < #NL_PRE
+      NlDraw(0)
+      lead = 255 - LpmT3dTrunc(255.0 * NlEase((f - #NL_PRE / 2) / (#NL_PRE / 2.0)) + 0.5)
+      LpmRdpModeFlat(0, 0, 0, lead)
+      LpmRdpFillRect(0, 0, LpmDisplayWidth(), LpmDisplayHeight())
+    Else
+      NlDraw(f - #NL_PRE)
+    EndIf
+    LpmRdpDetachShow(fb)
+    LpmPadRead() : now = LpmPadButtons(0)
+    If now & ~was : Break : EndIf           ; any button: skipped
+    was = now
+  ForEver
+  NlTeardown()
+  ProcedureReturn 1
+EndProcedure

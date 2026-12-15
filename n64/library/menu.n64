@@ -1,4 +1,7 @@
+EnableFloatingPoint                  ; the start logo's matrices (logo.n64; lpm_t3d builds them in doubles)
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm.n64"
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_mixer.n64"   ; the start logo's impact sound
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_t3d.n64"     ; the start logo
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_font.n64"
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_platform.n64"
 XIncludeFile "sd.n64"
@@ -299,6 +302,7 @@ Procedure.s NesLibTitle(item.i)
 EndProcedure
 
 XIncludeFile "browser.n64"           ; the picture and the controls
+XIncludeFile "logo.n64"              ; the start: the PureMetal logo in 3D (NlPlay)
 
 Procedure NesLibOpen()                       ; the card read, the list sorted and shown, on the game played last
   Protected i.i, keep.i=-1, cluster.i
@@ -336,8 +340,28 @@ Procedure NesLibPlay()
   NbToast=NesLibError : NbToastLeft=300
 EndProcedure
 
+; THE START (2026-12-15): at power-on and the reset button the PureMetal logo plays first (logo.n64), at 320 x 237 in a
+; display pool narrowed to leave its data room, the RSP's queue on; then the pool goes back to the library's own and the
+; menu's picture opens as before. When it is not wanted (L and R came back from a game) or cannot open, the menu's
+; picture opens straight away. 0: no picture at all.
+Procedure.i NesLibStart(logo.i)
+  Protected on.i
+  If logo
+    LpmDisplayMemory(#LPM_FB_LOW,#NL_POOL_END,#LPM_FB_HIGH,#LPM_FB_HIGH_END)
+    If LpmDisplayInit(320,#NB_H,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)   ; (the menu's timing: the sync kept, logo.n64)
+      LpmRdpInit() : LpmRspqInit() : LpmInterruptsOn() : LpmPadScan() : on=1
+      NlPlay(NbFontSet[5])
+      LpmRdpSyncFullWait()
+    EndIf
+    LpmDisplayMemory(#LPM_FB_LOW,#LPM_FB_LOW_END,#LPM_FB_HIGH,#LPM_FB_HIGH_END)
+  EndIf
+  If LpmDisplayInit(640,#NB_H,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn 0 : EndIf
+  If on=0 : LpmRdpInit() : LpmInterruptsOn() : LpmPadScan() : EndIf
+  ProcedureReturn 1
+EndProcedure
+
 Procedure NesLibMain()
-  Protected now.i, was.i, fresh.i
+  Protected now.i, was.i, fresh.i, logo.i=NlWanted()   ; (first: nothing has run the RSP yet)
   ; The reset button stops the AI with the last game's buffers still queued (BUSY stays set): its DMA on again, so they
   ; run out here, and not as noise out of the memory this menu has used by the time a game is opened (boot.n64 waits).
   ; The boot ROM has put a buffer of length 0 in the queue, and whether the AI ever ends one is not known: a short silent
@@ -349,10 +373,9 @@ Procedure NesLibMain()
   PokeL(#LPM_AI+8,1)
   NesLibConsole()                              ; (and again before a game is opened, and in the game: host.n64)
   LpmInterruptsInit() : LpmDmaInit() : LpmJoybusInit()
-  If LpmDisplayInit(640,#NB_H,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn : EndIf
-  LpmRdpInit() : LpmInterruptsOn() : LpmPadScan()
+  If NbFonts()=0 : LpmDebugPrint("NES LIBRARY FONTS REFUSED") : ProcedureReturn : EndIf   ; (the logo's font too)
+  If NesLibStart(logo)=0 : ProcedureReturn : EndIf
   NesLibCrcInit()
-  If NbFonts()=0 : LpmDebugPrint("NES LIBRARY FONTS REFUSED") : ProcedureReturn : EndIf
   NesLibOpen()
   Repeat
     NbDraw(0)
