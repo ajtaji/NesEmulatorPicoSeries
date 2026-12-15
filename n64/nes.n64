@@ -13,6 +13,7 @@ CompilerElse
   #NES_MEASURE_QUEUE=0
 CompilerEndIf
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm.n64"
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_platform.n64"   ; (HostBegin: host.n64)
 ASM
   .cartfile "game.bin"
 EndASM

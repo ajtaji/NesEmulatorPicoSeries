@@ -1,5 +1,6 @@
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm.n64"
 XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_font.n64"
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_platform.n64"
 XIncludeFile "sd.n64"
 XIncludeFile "boot.n64"
 XIncludeFile "romheader.n64"
@@ -287,10 +288,18 @@ Procedure NesLibOpen()                       ; the card read, the list sorted an
   NbFilter(keep) : NbPos=NbCursor*256 : NbInfoItem=-1
 EndProcedure
 
+; THE CONSOLE OR VR4300 RSP STUDIO ONLY: lpm_platform.n64 runs five instruction sequences whose results on the console differ from
+; the VR4300 manual and from other emulators (VR4300 RSP Studio models them); fewer than three of the five come out the console's
+; way and the red screen stops it, for good. Not proof against a patched cartridge.
+Procedure NesLibConsole()
+  If LpmPlatformConsole()=0 : LpmPlatformStop("MEANT FOR HARDWARE ONLY","PLATFORM VALIDATION FAILED") : EndIf
+EndProcedure
+
 Procedure NesLibPlay()
   Protected item.i
   If NbCount=0 : ProcedureReturn : EndIf
   item=NbView[NbCursor] : NesLibError=""
+  NesLibConsole()
   NbDraw(1)
   If NesLibPrepare(item)
     LpmDebugPrint("NES LIBRARY OPEN "+NesLibNames[item])
@@ -311,6 +320,7 @@ Procedure NesLibMain()
     PokeL(#LPM_AI,@NesLibQuiet[0]&$FFFFFF) : PokeL(#LPM_AI+4,64)
   EndIf
   PokeL(#LPM_AI+8,1)
+  NesLibConsole()                              ; (and again before a game is opened, and in the game: host.n64)
   LpmInterruptsInit() : LpmDmaInit() : LpmJoybusInit()
   If LpmDisplayInit(640,#NB_H,16,3,#LPM_VI_RESAMPLE,#LPM_TV_AUTO)=0 : ProcedureReturn : EndIf
   LpmRdpInit() : LpmInterruptsOn() : LpmPadScan()

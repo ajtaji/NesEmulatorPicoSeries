@@ -11,7 +11,7 @@ python n64/build.py
 python n64/build.py --rom "C:\Games\game.nes" --out "C:\Games\game.z64"
 ```
 
-The first command writes **n64/build/nes.z64** with the original demo. Boot the resulting big-endian `.z64` in an N64 emulator or copy it to a flash cartridge. The build also accepts `--sdk PATH` in place of the environment variable. A cartridge contains the game you selected. To change games, build another cartridge.
+The first command writes **n64/build/nes.z64** with the original demo. Copy the resulting big-endian `.z64` to a flash cartridge, or boot it in VR4300 RSP Studio. The cartridge runs on a Nintendo 64 and on VR4300 RSP Studio only: at start (and the library menu at start and before each game) it runs LibPureMetalN64's console test, five CPU instruction sequences a console answers unlike the VR4300 manual and other emulators, and on anything else it stops on a red screen, *MEANT FOR HARDWARE ONLY*. The build also accepts `--sdk PATH` in place of the environment variable. A cartridge contains the game you selected. To change games, build another cartridge.
 
 | NES control | N64 controller |
 |---|---|

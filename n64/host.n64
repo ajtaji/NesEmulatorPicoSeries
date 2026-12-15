@@ -640,7 +640,13 @@ Procedure DisplayFrame()
 EndProcedure
 CompilerEndIf
 
+; THE CONSOLE OR VR4300 RSP STUDIO ONLY: lpm_platform.n64 runs five instruction sequences whose results on the console differ from
+; the VR4300 manual and from other emulators (VR4300 RSP Studio models them); fewer than three of the five come out the console's
+; way and the red screen stops it, for good. Not proof against a patched cartridge.
 Procedure.i HostBegin()
+  If LpmPlatformConsole() = 0
+    LpmPlatformStop("MEANT FOR HARDWARE ONLY", "PLATFORM VALIDATION FAILED")
+  EndIf
   LpmInterruptsInit()
   LpmJoybusInit()
   ; Three 153,600-byte buffers fit below the embedded cartridge at $80280000.
