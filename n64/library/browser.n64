@@ -18,8 +18,7 @@
 
 Global NbFont.i, NbSmall.i, NbHead.i, NbHuge.i, NbLabel.i
 Global NbCount.i, NbCursor.i, NbPos.i, NbTick.i, NbFast.i, NbSpeed.i
-Global NbMode.i               ; 0 the list, 1 FIND, 2 the settings, 3 HELP
-Global NbHelpFrom.i           ; the mode HELP goes back to: 2 (opened from the settings) or 0 (shown by itself: no games)
+Global NbMode.i               ; the tab open: 0 GAMES (the list), 1 FIND, 2 SETTINGS, 3 HELP - L and R step through them
 Global NbQuery.s, NbKeyAt.i, NbNext.i, NbSetAt.i
 Global NbPillX.i, NbHeldV.i, NbHeldH.i, NbHeldP.i
 Global NbInfoItem.i=-1, NbInfoRest.i, NbInfoOk.i, NbInfoMapper.i, NbInfoPrg.i, NbInfoChr.i, NbInfoSave.i
@@ -219,7 +218,7 @@ Procedure NbBack()
     y=239-((i*57+(NbTick*s)/3)%244)
     NbRect(x,y,x+s+1,y+s+1,$8090FF00|(20+s*22))
   Next
-  If NbMode<>2 : NbGrad(#NB_LX,#NB_LY,#NB_LX+#NB_LW,#NB_LY+#NB_LH,$0C0816,$180A1D) : EndIf    ; the list's ground, none of them behind the titles
+  If NbMode<2 : NbGrad(#NB_LX,#NB_LY,#NB_LX+#NB_LW,#NB_LY+#NB_LH,$0C0816,$180A1D) : EndIf    ; the list's ground, none of them behind the titles
 EndProcedure
 
 Procedure NbButton(x.i,y.i,name.s,c.i)       ; a button's cap, 13 high; its letter centred
@@ -239,17 +238,33 @@ Procedure NbHint(x.i,name.s,c.i,what.s)
   NbText(NbSmall,x+w+4,209,"^1"+what)
 EndProcedure
 
-Procedure NbHeader()
-  Protected label.s="^5NES ^0LIBRARY", count.s
-  If NbMode=2 : label="^5NES ^0SETTINGS" : EndIf
-  If NbMode=3 : label="^5NES ^0HELP" : EndIf
+; THE TABS (2026-12-14, the navigation rework): L and R
+; caps at the ends, the four pages between, the open one on a red pill. Their places are fixed (NbTabX).
+Procedure NbPress()                          ; the bottom row's first word: what follows are buttons to press
   NbTextBox(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
-  NbText(NbHead,16,10,label)
+  NbText(NbSmall,16,209,"^1Press")
+EndProcedure
+
+Procedure NbHeader()
+  Protected count.s, i.i, x.i, w.i, name.s
+  NbButton(16,11,"L",$707078FF)
+  For i=0 To 3
+    x=PeekL(?NbTabX+i*4) : w=PeekL(?NbTabX+16+i*4)
+    name=StringField("GAMES,FIND,SETTINGS,HELP",i+1,",")
+    NbTextBox(w,0,#LPM_TEXT_CENTER,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+    If i=NbMode
+      NbRect(x,9,x+w,26,$E4262BFF) : NbRect(x-1,10,x+w+1,25,$E4262BFF)
+      NbText(NbSmall,x,12,"^0"+name)
+    Else
+      NbText(NbSmall,x,12,"^2"+name)
+    EndIf
+  Next
+  NbButton(PeekL(?NbTabX+12)+PeekL(?NbTabX+28)+6,11,"R",$707078FF)
   If NbMode>=2 : ProcedureReturn : EndIf
   count=Str(NbCursor+1)+" ^2of "+Str(NbCount)
   If NbCount=0 : count="^2no game" : EndIf
-  NbTextBox(150,0,#LPM_TEXT_RIGHT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
-  NbText(NbFont,154,13,"^0"+count)
+  NbTextBox(64,0,#LPM_TEXT_RIGHT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,240,12,"^0"+count)
 EndProcedure
 
 Procedure NbRibbon()                         ; the letters, the present one on a pill that slides to it
@@ -437,22 +452,24 @@ Procedure NbSettings()
   NbText(NbSmall,26,160,"^2"+Str(NesLibCount)+" games on the card")
 EndProcedure
 
-; HELP (2026-12-14): where the games go, the saves, how a game comes back here. Opened from the settings (Z), and shown by
-; itself when the card has no NES folder, no folder in it or no games (NesLibOpen); then NesLibError says why, at the bottom.
+; HELP (2026-12-14): where the games go, the saves, how a game comes back here, how this menu works. A tab of its own, and
+; shown by itself when the card has no NES folder, no folder in it or no games (NesLibOpen); then NesLibError says why.
 Procedure NbHelp()
   NbTextBox(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
-  NbText(NbSmall,26,40,"^5WHERE THE GAMES GO")
-  NbText(NbSmall,26,54,"^0On the SD card, in any folder inside ^5NES^0 (not SAVES):")
-  NbText(NbSmall,26,67,"^0.nes files, or .zip files with one game in each.")
-  NbText(NbSmall,26,86,"^5BATTERY SAVES")
-  NbText(NbSmall,26,100,"^0In ^5NES/SAVES^0; the library tool on a PC makes them.")
-  NbText(NbSmall,26,119,"^5IN A GAME")
-  NbText(NbSmall,26,133,"^0Hold ^5L^0 + ^5R^0 for half a second to come back here.")
-  NbText(NbSmall,26,146,"^0Reset comes back too, on the game played last.")
-  NbText(NbSmall,26,165,"^2A few large games need the Expansion Pak.")
-  If NbHelpFrom=0 And NesLibError<>""
+  NbText(NbSmall,26,36,"^5WHERE THE GAMES GO")
+  NbText(NbSmall,26,49,"^0On the SD card, in any folder inside ^5NES^0 (not SAVES):")
+  NbText(NbSmall,26,62,"^0.nes files, or .zip files with one game in each.")
+  NbText(NbSmall,26,75,"^2Battery saves go in NES/SAVES (made on a PC).")
+  NbText(NbSmall,26,92,"^5IN A GAME")
+  NbText(NbSmall,26,105,"^0Hold ^5L^0 + ^5R^0 for half a second to come back here.")
+  NbText(NbSmall,26,118,"^0Reset comes back too, on the game played last.")
+  NbText(NbSmall,26,135,"^5IN THIS MENU")
+  NbText(NbSmall,26,148,"^0Press ^5L^0 or ^5R^0 to change the page at the top.")
+  NbText(NbSmall,26,161,"^0Games: ^5A^0 plays, ^5Z^0 finds, ^5START^0 opens Settings.")
+  NbText(NbSmall,26,177,"^2A few large games need the Expansion Pak.")
+  If NesLibCount=0 And NesLibError<>""
     NbTextBox(270,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_ELLIPSIS,0)
-    NbText(NbSmall,26,186,"^5"+NbPlain(NesLibError))
+    NbText(NbSmall,26,192,"^5"+NbPlain(NesLibError))
   EndIf
 EndProcedure
 
@@ -462,20 +479,21 @@ Procedure NbDraw(loading.i)
   NbBack() : NbHeader()
   If NbMode=3
     NbHelp()
-    If NbHelpFrom=0 : NbHint(16,"B",$30A048FF,"Read the card again") : Else : NbHint(16,"B",$30A048FF,"Back") : EndIf
+    NbPress()
+    If NesLibCount=0 : NbHint(50,"B",$30A048FF,"to read the card again") : Else : NbHint(50,"B",$30A048FF,"to go back") : EndIf
   ElseIf NbMode=2
     NbSettings()
-    NbHint(16,"A",$3868E0FF,"Change") : NbHint(90,"B",$30A048FF,"Back") : NbHint(150,"Z",$707078FF,"Help")
+    NbPress() : NbHint(50,"A",$3868E0FF,"to change") : NbHint(128,"B",$30A048FF,"to go back")
   Else
     NbRibbon() : NbList()
     If NbMode=1
       NbPad()
-      NbHint(16,"A",$3868E0FF,"Type") : NbHint(66,"B",$30A048FF,"Delete") : NbHint(128,"Z",$707078FF,"Done") : NbHint(184,"STICK",$707078FF,"Scroll list")
+      NbPress() : NbHint(50,"A",$3868E0FF,"to type") : NbHint(118,"B",$30A048FF,"to delete") : NbHint(196,"Z",$707078FF,"when done")
     Else
       NbCartridge()
-      NbHint(16,"A",$3868E0FF,"Play") : NbHint(66,"Z",$707078FF,"Find")
-      If NbQuery<>"" : NbHint(116,"B",$30A048FF,"All games") : Else : NbHint(116,"L",$707078FF,"") : NbButton(131,209,"R",$707078FF) : NbTextBox(0,0,0,0,0,0) : NbText(NbSmall,148,209,"^1Page") : EndIf
-      NbHint(206,"START",$C02830FF,"Settings")
+      NbPress() : NbHint(50,"A",$3868E0FF,"to play")
+      If NbQuery<>"" : NbHint(118,"B",$30A048FF,"all games") : Else : NbHint(118,"Z",$707078FF,"to find") : EndIf
+      NbHint(186,"START",$C02830FF,"for settings")
     EndIf
   EndIf
   If loading
@@ -544,16 +562,17 @@ Procedure.i NbRepeat(held.i,first.i,every.i)  ; a held button: at once, then aft
   ProcedureReturn Bool(held>first And (held-first)%every=0)
 EndProcedure
 
-Procedure NbListKeys(now.i,fresh.i,padKeys.i)  ; up / down, letters and pages; padKeys 0: the D-pad is the letter pad's
+; up / down, letters and pages; padKeys 0: the D-pad is the letter pad's. The D-pad's left / right move a page (L and R
+; change the tab since 2026-12-14); C-left / C-right jump by letter.
+Procedure NbListKeys(now.i,fresh.i,padKeys.i)
   Protected v.i, h.i, p.i, step.i=1, every.i=4
+  h=Bool(now&#LPM_PAD_C_RIGHT)-Bool(now&#LPM_PAD_C_LEFT)
   If padKeys
     v=Bool(now&#LPM_PAD_DOWN)-Bool(now&#LPM_PAD_UP)
-    h=Bool(now&(#LPM_PAD_RIGHT|#LPM_PAD_C_RIGHT))-Bool(now&(#LPM_PAD_LEFT|#LPM_PAD_C_LEFT))
+    p=Bool(now&#LPM_PAD_RIGHT)-Bool(now&#LPM_PAD_LEFT)
   Else
     v=Bool(now&#LPM_PAD_C_DOWN)-Bool(now&#LPM_PAD_C_UP)
-    h=Bool(now&#LPM_PAD_C_RIGHT)-Bool(now&#LPM_PAD_C_LEFT)
   EndIf
-  p=Bool(now&#LPM_PAD_R)-Bool(now&#LPM_PAD_L)
   If v : NbHeldV+1 : Else : NbHeldV=0 : EndIf
   If h : NbHeldH+1 : Else : NbHeldH=0 : EndIf
   If p : NbHeldP+1 : Else : NbHeldP=0 : EndIf
@@ -618,6 +637,12 @@ Procedure NbFindKeys(now.i,fresh.i)
   If NbMode=1 : NbListKeys(now,fresh,0) : EndIf
 EndProcedure
 
+; a tab opened: FIND's letter pad starts on the first letter that fits (as Z opened it)
+Procedure NbOpenTab(mode.i)
+  NbMode=mode
+  If mode=1 : NbKeyAt=0 : If (NbNext&1)=0 : NbPadStep(1,0) : EndIf : EndIf
+EndProcedure
+
 Procedure.i NbFonts()
   Protected at.i=(@NbFontRoom[0]+7)&~7, n.i, i.i, k.i, src.i
   src=?NbFontData
@@ -633,6 +658,8 @@ Procedure.i NbFonts()
 EndProcedure
 
 DataSection
+NbTabX:       ; the four tabs' left edges, then their widths (NbHeader)
+  Data.l 36,82,120,180,40,32,54,32
 NbLabelLight:
   Data.l $E05048,$3C84D8,$48A860,$C88030,$9858C8,$C84888,$389898,$788098
 NbLabelDark:

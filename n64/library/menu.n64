@@ -312,7 +312,7 @@ Procedure NesLibOpen()                       ; the card read, the list sorted an
     For i=0 To NesLibCount-1 : If NesLibClusters[i]=cluster : keep=i : EndIf : Next
   EndIf
   NbFilter(keep) : NbPos=NbCursor*256 : NbInfoItem=-1
-  If NesLibCount=0 : NbHelpFrom=0 : NbMode=3 : EndIf   ; no card, no NES folder, no games: the help, with why
+  If NesLibCount=0 : NbMode=3 : EndIf   ; no card, no NES folder, no games: the help, with why
 EndProcedure
 
 ; THE CONSOLE OR VR4300 RSP STUDIO ONLY: lpm_platform.n64 runs five instruction sequences whose results on the console differ from
@@ -358,6 +358,10 @@ Procedure NesLibMain()
     NbDraw(0)
     LpmPadRead()
     now=LpmPadButtons(0) : fresh=now & ~was : was=now
+    If fresh & (#LPM_PAD_L|#LPM_PAD_R)       ; the tabs (browser.n64, NbHeader): L the one to the left, R to the right
+      If fresh & #LPM_PAD_R : NbOpenTab((NbMode+1)&3) : Else : NbOpenTab((NbMode+3)&3) : EndIf
+      fresh=0
+    EndIf
     Select NbMode
       Case 1
         NbFindKeys(now,fresh)
@@ -368,17 +372,16 @@ Procedure NesLibMain()
           NesLibSettingsStore()
         EndIf
         If fresh & (#LPM_PAD_B|#LPM_PAD_START) : NbMode=0 : EndIf
-        If fresh & #LPM_PAD_Z : NbHelpFrom=2 : NbMode=3 : EndIf
       Case 3
         If fresh & (#LPM_PAD_B|#LPM_PAD_START)
-          If NbHelpFrom=0 : NesLibOpen() : Else : NbMode=NbHelpFrom : EndIf
+          If NesLibCount=0 : NesLibOpen() : Else : NbMode=0 : EndIf
         EndIf
       Default
         NbListKeys(now,fresh,1)
         If fresh & #LPM_PAD_START
-          NbMode=2
+          NbOpenTab(2)
         ElseIf fresh & #LPM_PAD_Z
-          NbMode=1 : NbKeyAt=0 : If (NbNext&1)=0 : NbPadStep(1,0) : EndIf
+          NbOpenTab(1)
         ElseIf fresh & #LPM_PAD_B
           If NesLibCount=0
             NesLibOpen()
