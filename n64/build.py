@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -447,6 +448,11 @@ def build(args, *, controller_trace=()):
     record_pictures = getattr(args, "record_every_picture", False)
     if record_pictures and not console_record:
         raise ValueError("--record-every-picture is a form of the console record (--console-record)")
+    # the tear probe (2026-12-15): the console record with no hashing
+    # and a look, at every attach, detach and guest frame, for the buffer being drawn shown early or on the VI's origin
+    record_tear = getattr(args, "record_tear", False)
+    if record_tear and (not console_record or record_pictures):
+        raise ValueError("--record-tear is a form of the console record (--console-record), not with --record-every-picture")
     # N10 (design note, N.52): the synthesis on the RSP, in every build that runs the RSP program (the RSP show);
     # --syn-check adds the CPU twin and compares every sample of every block before it is queued
     syn_check = getattr(args, "syn_check", False)
@@ -457,6 +463,7 @@ def build(args, *, controller_trace=()):
         "NES_SYN_CHECK": int(syn_check),
         "NES_CONSOLE_RECORD": int(console_record),
         "NES_REC_PICTURES_ALL": int(record_pictures),
+        "NES_REC_TEAR": int(record_tear),
         "NES_CPU_TRACE": int(cpu_trace),
         "NES_IDLE_OFF": int(idle_off),
         "NES_A12_CHECK": int(a12_check),
@@ -605,8 +612,8 @@ def build(args, *, controller_trace=()):
         (app / "poll.pmi").write_text(polling)
         (app / "ramwait.pmi").write_text(runtime_wait_source(stage_as, unit) if runtime_waits else ram_wait)
         (app / "region.pmi").write_text(render_region(audio_rate))
-        def write_settings(module):
-            (app / "game.pmi").write_text("".join(f"#{k} = {v}\n" for k, v in {**settings, "NES_SLOT_MODULE": module}.items()))
+        def write_settings(module, where=None):
+            ((where or app) / "game.pmi").write_text("".join(f"#{k} = {v}\n" for k, v in {**settings, "NES_SLOT_MODULE": module}.items()))
 
         # the modules this cart carries: all of them, but in the A12 checking build (MMC3's own check, whose exact walk
         # outside the unit reads the MMC3 module's labels) and the unit's reference core (a checking build of the
@@ -620,12 +627,13 @@ def build(args, *, controller_trace=()):
         (app / "modules.bin").write_bytes(module_store({m: blank for m in carried}, slot_bytes, cold_bytes))
         (app / "romfix.bin").write_bytes(header_fix_store(getattr(args, "header_fixes", None)))
 
-        def compile_cart():
+        def compile_cart(where=None):
+            where = where or app
             result = subprocess.run([str(compiler), "--compile", "nes.n64", "-o", "nes.bin"],
-                                    cwd=app, env=dict(os.environ, PMF_ROOT=str(sdk)),
+                                    cwd=where, env=dict(os.environ, PMF_ROOT=str(sdk)),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             log = result.stdout.decode(errors="replace")
-            if result.returncode or not (app / "nes.z64").is_file():
+            if result.returncode or not (where / "nes.z64").is_file():
                 raise RuntimeError(log)
             return log
 
@@ -642,21 +650,36 @@ def build(args, *, controller_trace=()):
             built = {carried[0]: check_mapper_slot(app / "nes.bin.sym", first[0], slot_bytes, cold_bytes)}
             common, places = outside_slots(first[0], first[1], slot_bytes, cold_bytes)
             common_symbols = outside_symbols(first[1], places, slot_bytes, cold_bytes)
-            for module in carried[1:]:
-                write_settings(module)
-                compile_cart()
-                image, symbols = (app / "nes.bin").read_bytes(), (app / "nes.bin.sym").read_bytes()
-                if cpu_core == "asm":
-                    check_hot_unit(app / "nes.bin.sym")
-                built[module] = check_mapper_slot(app / "nes.bin.sym", image, slot_bytes, cold_bytes)
-                there, at = outside_slots(image, symbols, slot_bytes, cold_bytes)
-                if at != places or there != common:
-                    raise RuntimeError(f"mapper {module}'s compile changed the image outside the mapper slots: "
-                                       + first_difference(first[0], image, first[1], places, slot_bytes, cold_bytes))
-                if outside_symbols(symbols, at, slot_bytes, cold_bytes) != common_symbols:
-                    raise RuntimeError(f"mapper {module}'s compile changed the symbols outside the mapper slots")
-                print(f"NES mapper module {module} ({MODULES[module]}): the image outside the slots byte for byte "
-                      "the default module's")
+            # THE MODULES' COMPILES SIDE BY SIDE (2026-12-15). One compile is ~12 s; 29 of them one after the other were most of the build's minutes.
+            # They do not depend on each other: each gets its own copy of the stage with its own game.pmi, NES_JOBS
+            # (default 16; ~455 MB each) run at once, and the checks below read each one's own output, in order.
+            mods = Path(tempfile.mkdtemp(prefix="nes-n64-mods-"))
+            try:
+                def compile_module(module):
+                    where = mods / f"m{module}"
+                    shutil.copytree(stage, where)
+                    write_settings(module, where / "n64")
+                    compile_cart(where / "n64")
+                    return where / "n64"
+                jobs = max(1, int(os.environ.get("NES_JOBS", "16")))
+                with ThreadPoolExecutor(max_workers=jobs) as pool:
+                    done = dict(zip(carried[1:], pool.map(compile_module, carried[1:])))
+                for module in carried[1:]:
+                    where = done[module]
+                    image, symbols = (where / "nes.bin").read_bytes(), (where / "nes.bin.sym").read_bytes()
+                    if cpu_core == "asm":
+                        check_hot_unit(where / "nes.bin.sym")
+                    built[module] = check_mapper_slot(where / "nes.bin.sym", image, slot_bytes, cold_bytes)
+                    there, at = outside_slots(image, symbols, slot_bytes, cold_bytes)
+                    if at != places or there != common:
+                        raise RuntimeError(f"mapper {module}'s compile changed the image outside the mapper slots: "
+                                           + first_difference(first[0], image, first[1], places, slot_bytes, cold_bytes))
+                    if outside_symbols(symbols, at, slot_bytes, cold_bytes) != common_symbols:
+                        raise RuntimeError(f"mapper {module}'s compile changed the symbols outside the mapper slots")
+                    print(f"NES mapper module {module} ({MODULES[module]}): the image outside the slots byte for byte "
+                          "the default module's")
+            finally:
+                shutil.rmtree(mods, ignore_errors=True)
             # The store is a cartridge file, outside the RDRAM image: the last compile, with the real store and the
             # default module in place, must give the first compile's RDRAM image and symbols, byte for byte.
             write_settings(carried[0])
@@ -724,6 +747,9 @@ if __name__ == "__main__":
     parser.add_argument("--record-every-picture", action="store_true",
                         help="with --console-record: every shown picture hashed into the record, buttons or not, in "
                              "its own record area (a test cart that runs by itself)")
+    parser.add_argument("--record-tear", action="store_true",
+                        help="with --console-record: no picture hashes; the tear probe counts the buffer being drawn "
+                             "shown early (A) or on the VI's origin (B), with events where the hashes go")
     try:
         args = parser.parse_args()
         if args.check_frame < 0:

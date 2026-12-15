@@ -119,6 +119,9 @@ CompilerIf #NES_CONSOLE_RECORD
   ; (the differences are the frame's parts).
   Global Dim NesRecT.i(16)
   Declare NesRecPicture(frame.i, fb.i, fbl.i)   ; the record's picture hashes (console_record.n64)
+  CompilerIf #NES_REC_TEAR
+    Declare NesRecTear(where.i, fb.i)            ; the tear probe (console_record.n64): attach 1, detach 2
+  CompilerEndIf
 CompilerEndIf
 
 ; ---- the unit's assembly ways in (cold paths) ----
@@ -1401,6 +1404,15 @@ nsat_keep:
     la t0, global_nesshowfb
     daddu t0, t0, s3
     sd s2, 0(t0)                     ; NesShowFb(s) = fb
+  EndASM
+  CompilerIf #NES_REC_TEAR
+  ASM
+    move a1, s2                      ; the tear probe: this buffer is drawn from now (console_record.n64)
+    jal nesrectear
+    addiu a0, zero, 1                ; (delay slot) where 1
+  EndASM
+  CompilerEndIf
+  ASM
 nsat_attach:
     jal lpmrdpforget                 ; (the RSP's words left the RDP's modes: the library's own sent again)
     nop
@@ -1621,6 +1633,14 @@ ProcedureNaked NesShowDetach(s.i)
     la t0, global_nesshowticket
     daddu t0, t0, s1
     sd t1, 0(t0)                     ; NesShowTicket(s) = lpm_rdp_frames_sent
+  EndASM
+  CompilerIf #NES_REC_TEAR
+  ASM
+    jal nesrectear                   ; the tear probe: its SYNC_FULL handed (console_record.n64)
+    addiu a0, zero, 2                ; (delay slot) where 2
+  EndASM
+  CompilerEndIf
+  ASM
     la t0, global_nesshowshown
     daddu t0, t0, s1
     sd s2, 0(t0)                     ; NesShowShown(s) = fb

@@ -141,6 +141,12 @@ CompilerEndIf
 #R_SYNJOBS = 216                        ; its jobs, its renders for room (a log full), the samples it has rendered
 #R_SYNROOMS = 217
 #R_SYNDONE = 218
+; THE TEAR PROBE (2026-12-15, the build #NES_REC_TEAR only; NesRecTear below): words 219-223
+#R_TSAMPLES = 219                       ; times the probe looked (attach, detach, every guest frame)
+#R_THITS = 220                          ; looks that found the picture being drawn on screen or shown early
+#R_TA = 221                             ; of them A: the buffer being drawn is READY or SHOWN (shown before its SYNC_FULL)
+#R_TB = 222                             ; of them B: the VI's origin is inside the buffer being drawn
+#R_TBEAM = 223                          ; of the B ones: the beam inside the picture (V_VIDEO) as it was seen
 ; an event's words (NesRecEvent)
 #E_FRAME = 0                            ; the guest frame
 #E_FLAGS = 1                            ; why: 1 an underrun, 2 a picture skipped, 4 work over one NES frame, 8 a drain,
@@ -353,6 +359,11 @@ EndProcedure
 #R_FBMOST_B = #R_FBMOST * 8
 #R_FRAMES_B = #R_FRAMES * 8
 #R_HASHES_B = #R_HASHES * 8
+#R_TSAMPLES_B = #R_TSAMPLES * 8
+#R_THITS_B = #R_THITS * 8
+#R_TA_B = #R_TA * 8
+#R_TB_B = #R_TB * 8
+#R_TBEAM_B = #R_TBEAM * 8
 #R_HASHSTOP_B = #R_HASHSTOP * 8
 #R_HELD_B = #R_HELD * 8
 #R_LOST_B = #R_LOST * 8
@@ -1318,6 +1329,14 @@ ProcedureNaked NesRecFrame(frame.i)
     sd s1, 16(sp)
     sd s2, 24(sp)
     move s0, a0                     ; s0 = frame
+  EndASM
+  CompilerIf #NES_REC_TEAR
+  ASM
+    jal nesrectear                  ; the tear probe's look at the frame's wrap (where 3)
+    addiu a0, zero, 3               ; (delay slot)
+  EndASM
+  CompilerEndIf
+  ASM
     mfc0 s1, $9
     dsll32 s1, s1, 0
     dsrl32 s1, s1, 0                ; s1 = now, Count zero-extended
@@ -1619,6 +1638,12 @@ CompilerIf #NES_REC_HASH_EVERY & (#NES_REC_HASH_EVERY - 1)
   CompilerError "console_record.n64: #NES_REC_HASH_EVERY must be a power of two (NesRecPicture's frame & (it - 1))"
 CompilerEndIf
 ProcedureNaked NesRecPicture(frame.i, fb.i, fbl.i)
+  CompilerIf #NES_REC_TEAR
+  ASM
+    jr ra                           ; the tear probe's build: no hashing (its 3-4 ms would move the timing measured)
+    nop
+  EndASM
+  CompilerEndIf
   ASM
     la t0, global_nesrecon
     ld t0, 0(t0)
@@ -1770,3 +1795,214 @@ Procedure NesRecRefused(code.i)
   NesRecW(#R_STATE) = 4 : NesRecW(#R_CODE) = code
   NesRecPutAll()
 EndProcedure
+
+; ---- NesRecTear(where, fb): THE TEAR PROBE (2026-12-15, the build #NES_REC_TEAR). The console's pictures are drawn right (their hashes equal the emulator's), yet a
+; horizontal line across the middle of the screen shows the top of a newer picture over the bottom of an older one: the
+; VI is scanning a buffer the RDP is still drawing. The probe says which way that happens:
+;   A - the buffer being drawn is already READY or SHOWN in the display's own states (lpm_display.n64): put up before its
+;       SYNC_FULL has finished;
+;   B - the VI's origin (VI_ORIGIN, $A4400004) points inside the buffer being drawn: the buffer was given out to be drawn
+;       while the VI still scans it (or will at the next field).
+; The buffer being drawn: the one NesShowAttach took (where 1, a1 = it), until the DP interrupt of the SYNC_FULL the
+; detach handed (where 2: lpm_rdp_frames_sent then is the count lpm_rdp_frames_done reaches when it is drawn). One
+; picture is drawn at a time: NesShowAttach waits for the SYNC_FULL before (LpmRdpSyncFullDone). where 3 is the look at
+; every guest frame's wrap (NesRecFrame). Each look counts in #R_TSAMPLES; a look that finds A or B counts in #R_THITS,
+; #R_TA, #R_TB (#R_TBEAM: B with VI_CURRENT inside V_VIDEO) and, for the first #NES_REC_HASH_MAX, writes an event of 8
+; words where the hashes go (#NES_REC_HASHES; this build hashes nothing): where | state << 8 | A << 16 | B << 17, VI_CURRENT
+; & $3FE, VI_ORIGIN & $FFFFFF, the buffer, its ticket (0: not yet detached), lpm_rdp_frames_done, the guest frame
+; (WorkerFrames), Count. The counts go out with the summary (every 60 guest frames). No pass/fail: the emulator's run of
+; the same cart is the other side.
+; IN: a0 = where (1 attach, 2 detach, 3 a guest frame), a1 = the buffer (where 1). OUT: nothing. KEEPS s0-s7.
+; THE PLAIN TWIN:
+;   If NesRecOn = 0 : ProcedureReturn : EndIf
+;   If where = 1 : NesTearFb = fb : NesTearTicket = 0 : EndIf
+;   If where = 2 : NesTearTicket = lpm_rdp_frames_sent : EndIf
+;   NesRecW(#R_TSAMPLES) + 1
+;   If NesTearFb = 0 : ProcedureReturn : EndIf
+;   If NesTearTicket And lpm_rdp_frames_done >= NesTearTicket : ProcedureReturn : EndIf     ; drawn
+;   st = 9 : For i = 0 To lpm_dsp_n - 1 : If lpm_fb_addr[i] = NesTearFb : st = lpm_fb_state[i] : Break : EndIf : Next
+;   org = PeekL($A4400004) & $FFFFFF : cur = PeekL($A4400010) & $3FE
+;   If NesTearTicket And lpm_rdp_frames_done >= NesTearTicket : ProcedureReturn : EndIf     ; drawn during the look
+;   a = Bool(st = #LPM_FB_READY Or st = #LPM_FB_SHOWN)
+;   b = Bool(((org - (NesTearFb & $FFFFFF)) & $FFFFFFFFFFFFFFFF) < 153600)     ; unsigned: 320 x 240 x 2
+;   If a = 0 And b = 0 : ProcedureReturn : EndIf
+;   NesRecW(#R_THITS) + 1 : NesRecW(#R_TA) + a : NesRecW(#R_TB) + b
+;   If b And cur >= lpm_dsp_vstart And cur < lpm_dsp_vend : NesRecW(#R_TBEAM) + 1 : EndIf
+;   n = NesRecW(#R_THITS) - 1
+;   If n < #NES_REC_HASH_MAX
+;     e = NesRecBase + #NES_REC_HASHES + n * 32
+;     (the 8 words above, each by LpmDebugIoWrite(e + 4 * k, word))
+;   EndIf
+; REGISTERS: t8 W(0), a2 the buffer, a3 its ticket, a4 its state, a5 origin, a6 VI_CURRENT, a7 b, v1 a; the event's
+; words on the stack, written with s0 (the event's address) and s1 (the byte offset) kept across the calls.
+CompilerIf #NES_REC_TEAR
+Global NesTearFb.i, NesTearTicket.i
+ProcedureNaked NesRecTear(where.i, fb.i)
+  ASM
+    la t0, global_nesrecon
+    ld t0, 0(t0)
+    beqz t0, nes_rec_tear_ret       ; no record kept
+    nop
+    la t2, global_nestearfb
+    la t3, global_nestearticket
+    addiu t1, zero, 1
+    bne a0, t1, nes_rec_tear_w2
+    nop
+    sd a1, 0(t2)                    ; where 1 (attach): the buffer drawn from now
+    b nes_rec_tear_look
+    sd zero, 0(t3)                  ; (delay slot) its SYNC_FULL not handed yet
+nes_rec_tear_w2:
+    addiu t1, zero, 2
+    bne a0, t1, nes_rec_tear_look
+    nop
+    la t0, global_lpm_rdp_frames_sent
+    ld t0, 0(t0)
+    sd t0, 0(t3)                    ; where 2 (detach): drawn when lpm_rdp_frames_done reaches this
+nes_rec_tear_look:
+    la t8, global_nesrecw
+    ld t0, #R_TSAMPLES_B(t8)
+    daddiu t0, t0, 1
+    sd t0, #R_TSAMPLES_B(t8)        ; a look
+    ld a2, 0(t2)                    ; the buffer being drawn
+    beqz a2, nes_rec_tear_ret       ; none yet
+    nop
+    ld a3, 0(t3)                    ; its ticket
+    beqz a3, nes_rec_tear_drawing   ; not detached: being drawn
+    nop
+    la t0, global_lpm_rdp_frames_done
+    ld t0, 0(t0)
+    slt t1, t0, a3
+    beqz t1, nes_rec_tear_ret       ; done >= ticket: drawn, nothing to look at
+    nop
+nes_rec_tear_drawing:
+    la t9, global_lpm_dsp_n
+    ld t9, 0(t9)                    ; the display's buffers
+    daddu t0, zero, zero            ; i = 0
+    addiu a4, zero, 9               ; state 9: not one of the display's
+nes_rec_tear_find:
+    slt t1, t0, t9
+    beqz t1, nes_rec_tear_found     ; every buffer looked at
+    dsll t1, t0, 3                  ; (delay slot) i x 8
+    la v0, global_lpm_fb_addr
+    daddu v0, v0, t1
+    ld v0, 0(v0)
+    bne v0, a2, nes_rec_tear_next
+    nop
+    la v0, global_lpm_fb_state
+    daddu v0, v0, t1
+    b nes_rec_tear_found
+    ld a4, 0(v0)                    ; (delay slot) its state
+nes_rec_tear_next:
+    b nes_rec_tear_find
+    daddiu t0, t0, 1                ; (delay slot) i + 1
+nes_rec_tear_found:
+    lui t0, 0xA440
+    lw a5, 4(t0)                    ; VI_ORIGIN
+    lw a6, 0x10(t0)                 ; VI_CURRENT
+    andi a6, a6, 0x3FE              ; the half-line, as the display counts it
+    lui t1, 0x00FF
+    ori t1, t1, 0xFFFF
+    and a5, a5, t1                  ; origin, 24 bits physical
+    and t2, a2, t1                  ; the buffer, 24 bits physical
+    dsubu t0, a5, t2
+    lui t1, 0x0002
+    ori t1, t1, 0x5800              ; 153,600 = 320 x 240 x 2
+    sltu a7, t0, t1                 ; b: the origin inside the buffer being drawn
+    beqz a3, nes_rec_tear_still     ; not detached: still being drawn
+    nop
+    la t0, global_lpm_rdp_frames_done
+    ld t0, 0(t0)
+    slt t1, t0, a3
+    beqz t1, nes_rec_tear_ret       ; its DP interrupt came during the look (it counts done, then marks READY): drawn
+    nop
+nes_rec_tear_still:
+    addiu t0, zero, 2
+    beq a4, t0, nes_rec_tear_a      ; #LPM_FB_READY
+    addiu v1, zero, 1               ; (delay slot) a = 1
+    addiu t0, zero, 3
+    beq a4, t0, nes_rec_tear_a      ; #LPM_FB_SHOWN
+    nop
+    daddu v1, zero, zero            ; a = 0
+nes_rec_tear_a:
+    or t0, v1, a7
+    beqz t0, nes_rec_tear_ret       ; neither
+    nop
+    ld t0, #R_THITS_B(t8)
+    daddiu t0, t0, 1
+    sd t0, #R_THITS_B(t8)
+    ld t1, #R_TA_B(t8)
+    daddu t1, t1, v1
+    sd t1, #R_TA_B(t8)
+    ld t1, #R_TB_B(t8)
+    daddu t1, t1, a7
+    sd t1, #R_TB_B(t8)
+    la t1, global_lpm_dsp_vstart
+    ld t1, 0(t1)
+    slt t9, a6, t1                  ; cur < vstart
+    xori t9, t9, 1                  ; cur >= vstart
+    la t1, global_lpm_dsp_vend
+    ld t1, 0(t1)
+    slt t1, a6, t1                  ; cur < vend
+    and t9, t9, t1
+    and t9, t9, a7                  ; b with the beam in the picture
+    ld t1, #R_TBEAM_B(t8)
+    daddu t1, t1, t9
+    sd t1, #R_TBEAM_B(t8)
+    daddiu t0, t0, -1               ; n = hits - 1
+    slti t1, t0, #NES_REC_HASH_MAX
+    beqz t1, nes_rec_tear_ret       ; the events' room is full
+    nop
+    daddiu sp, sp, -96
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    dsll t1, a4, 8                  ; word 0: where | state << 8 | a << 16 | b << 17
+    or t1, t1, a0
+    dsll t9, v1, 16
+    or t1, t1, t9
+    dsll t9, a7, 17
+    or t1, t1, t9
+    sd t1, 24(sp)
+    sd a6, 32(sp)                   ; word 1: VI_CURRENT & $3FE
+    sd a5, 40(sp)                   ; word 2: VI_ORIGIN & $FFFFFF
+    sd a2, 48(sp)                   ; word 3: the buffer
+    sd a3, 56(sp)                   ; word 4: its ticket
+    la t1, global_lpm_rdp_frames_done
+    ld t1, 0(t1)
+    sd t1, 64(sp)                   ; word 5: SYNC_FULLs done
+    la t1, global_workerframes
+    ld t1, 0(t1)
+    sd t1, 72(sp)                   ; word 6: the guest frame
+    mfc0 t1, $9
+    nop
+    sd t1, 80(sp)                   ; word 7: Count
+    dsll t1, t0, 5                  ; s0 = NesRecBase + #NES_REC_HASHES + n x 32
+    la t0, global_nesrecbase
+    ld s0, 0(t0)
+    daddu s0, s0, t1
+    lui t1, 0x0001
+    ori t1, t1, 0xA000              ; #NES_REC_HASHES = $1A000 (checked at the file's head)
+    daddu s0, s0, t1
+    daddu s1, zero, zero            ; the byte offset 0, 4 .. 28
+nes_rec_tear_put:
+    dsll t0, s1, 1                  ; the word's place on the stack: 24 + offset x 2
+    daddu t0, t0, sp
+    ld a1, 24(t0)
+    dsll32 a1, a1, 0
+    dsrl32 a1, a1, 0                ; its low 32 bits
+    jal lpmdebugiowrite
+    daddu a0, s0, s1                ; (delay slot) the event's word
+    addiu s1, s1, 4
+    slti t0, s1, 32
+    bnez t0, nes_rec_tear_put
+    nop
+    ld ra, 0(sp)
+    ld s0, 8(sp)
+    ld s1, 16(sp)
+    daddiu sp, sp, 96
+nes_rec_tear_ret:
+    jr ra
+    nop
+  EndASM
+EndProcedure
+CompilerEndIf
