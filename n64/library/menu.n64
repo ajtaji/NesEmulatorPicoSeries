@@ -4,15 +4,21 @@ XIncludeFile "Mips/Lib/LibPureMetalN64/lpm_platform.n64"
 XIncludeFile "sd.n64"
 XIncludeFile "boot.n64"
 XIncludeFile "romheader.n64"
+XIncludeFile "unzip.n64"             ; a game out of a .zip (UzUnpack)
 XIncludeFile "cores.pmi"            ; #NES_LIB_CORE: where library.py put the emulator (one, for every mapper)
 
 #NES_LIB_LIMIT=2048
 #NES_LIB_GAME_PI=$10800000
+; A .ZIP GAME (2026-12-14): the whole file goes from the SD card to the cartridge's memory here first, then UzUnpack puts its
+; game at #NES_LIB_GAME_PI. Clear of the menu, the game (up to the emulator at #NES_LIB_CORE) and the emulator (about 2 MB
+; from $11000000), and of the SummerCart64's own areas at the top of its 64 MB; a zip of up to 16 MB.
+#NES_LIB_ZIP_PI=$12000000
+#NES_LIB_ZIP_MAX=$1000000
 ; the 32 bytes below the game, written at a launch: "LAST" and the game's first cluster (the menu opens on that game
 ; after a reset), then the expansion-audio word (below)
 #NES_LIB_LAST_PI=#NES_LIB_GAME_PI-32
 #NES_LIB_LAST=$4C415354
-Global NesLibCount.i, NesLibDir.i, NesLibShowTags.i=1, NesLibSaveDir.i
+Global NesLibCount.i, NesLibShowTags.i=1, NesLibSaveDir.i
 Global NesLibLaunch.i, NesLibError.s
 Global Dim NesLibQuiet.q[8]           ; 64 bytes of silence (NesLibMain)
 ; EXPANSION AUDIO (mapper modules 8p): a cartridge's own sound channels (the MMC5's today) mixed in - ON by default (the
@@ -121,21 +127,25 @@ Procedure.i NesLibSettingsStore()
 EndProcedure
 
 Procedure.i NesLibMount()
-  Protected folder.i
+  Protected folder.i, folders.i, i.i
   NesLibCount=0 : NesLibSettingsSector=0
   If NesFatMount()=0
     NesLibError="Insert a FAT32 SummerCart64 SD card."
     ProcedureReturn 0
   EndIf
   folder=NesFatFind(NesFatRoot,"NES        ",16)
-  NesLibDir=NesFatFind(folder,"USA        ",16)
-  NesLibSaveDir=NesFatFind(folder,"SAVES      ",16)
-  NesLibSettingsLoad(folder)
-  If NesLibDir=0
-    NesLibError="The NES/USA folder is missing."
+  If folder=0
+    NesLibError="The NES folder is missing."
     ProcedureReturn 0
   EndIf
-  NesFatEnumerate(NesLibDir)
+  NesLibSaveDir=NesFatFind(folder,"SAVES      ",16)
+  NesLibSettingsLoad(folder)
+  folders=NesFatFolders(folder)         ; every folder under NES but SAVES (sd.n64)
+  If folders=0
+    NesLibError="No game folders in NES."
+    ProcedureReturn 0
+  EndIf
+  For i=0 To folders-1 : NesFatEnumerate(NesFatFolder[i]) : Next
   LpmDebugPrint("NES LIBRARY ROMS "+Str(NesLibCount))
   NesLibError=""
   ProcedureReturn 1
@@ -176,7 +186,7 @@ EndProcedure
 Procedure.i NesLibPrepare(item.i)
   Protected cluster.i=NesLibClusters[item], size.i=NesLibBytes[item], sector.i=NesFatFileSector(cluster)
   Protected expected.i, stage.i, battery.i, saveName.s, saveCluster.i, ticket.i, fingerprint.i, mapper.i, capacity.i=32768, saveType.i, writable.i
-  Protected table.i=(@NesLibWriteback[0]+15)&~15
+  Protected table.i=(@NesLibWriteback[0]+15)&~15, zipped.i
   If NesScCommand(119,0,0)=0 Or NesScIoRead(#NES_SC_CFG+4)
     NesLibError="Save still writing. Try again."
     ProcedureReturn 0
@@ -184,6 +194,22 @@ Procedure.i NesLibPrepare(item.i)
   If sector=0 Or NesFatReadSector(sector)=0
     NesLibError="Game file could not be opened."
     ProcedureReturn 0
+  EndIf
+  If (PeekL(NesFatBufferAddress())&$FFFFFFFF)=$504B0304   ; "PK" 3 4: a zip - its game unpacked into the game's place
+    If size>#NES_LIB_ZIP_MAX : NesLibError="The zip file is too large." : ProcedureReturn 0 : EndIf
+    If NesFatTransfer(cluster,size,#NES_LIB_ZIP_PI,0)=0
+      NesLibError="Game file could not be read."
+      ProcedureReturn 0
+    EndIf
+    If NesScCommand(67,1,1)=0 : NesLibError="Game file could not be read." : ProcedureReturn 0 : EndIf
+    writable=NesScResult                ; the cartridge takes the game's writes (ROM_WRITE_ENABLE), then as it was
+    size=UzUnpack(#NES_LIB_ZIP_PI,size,#NES_LIB_GAME_PI,#NES_LIB_CORE-#NES_LIB_GAME_PI)
+    NesScCommand(67,1,writable)
+    If size=0 : NesLibError=UzError : ProcedureReturn 0 : EndIf
+    ticket=LpmPiRead(#NES_LIB_GAME_PI,NesFatBufferAddress(),512)   ; its first sector, as a .nes file's is read
+    If ticket<=0 : NesLibError="Game file could not be read." : ProcedureReturn 0 : EndIf
+    LpmPiWait(ticket)
+    zipped=1
   EndIf
   NesRomClean(NesFatBufferAddress())    ; an old dumper's header: bytes 7-15 read as zero (romheader.n64)
   expected=NesRomSize(NesFatBufferAddress())
@@ -208,7 +234,7 @@ Procedure.i NesLibPrepare(item.i)
     saveType=3
     If mapper=5 : capacity=131072 : saveType=6 : EndIf
   EndIf
-  If NesFatTransfer(cluster,expected,#NES_LIB_GAME_PI,0)=0
+  If zipped=0 And NesFatTransfer(cluster,expected,#NES_LIB_GAME_PI,0)=0
     NesLibError="Game file could not be read."
     ProcedureReturn 0
   EndIf
@@ -279,13 +305,14 @@ Procedure NesLibOpen()                       ; the card read, the list sorted an
   NbCount=0 : NbQuery="" : NbMode=0 : NesLibError="Reading the SD card..."
   NbDraw(0)
   If NesLibMount()=0 : NesLibCount=0 : EndIf
-  If NesLibCount=0 And NesLibError="" : NesLibError="No games in NES/USA." : EndIf
+  If NesLibCount=0 And NesLibError="" : NesLibError="No games in the folders under NES." : EndIf
   NbSort()
   If NesScIoRead(#NES_LIB_LAST_PI)=#NES_LIB_LAST
     cluster=NesScIoRead(#NES_LIB_LAST_PI+4)
     For i=0 To NesLibCount-1 : If NesLibClusters[i]=cluster : keep=i : EndIf : Next
   EndIf
   NbFilter(keep) : NbPos=NbCursor*256 : NbInfoItem=-1
+  If NesLibCount=0 : NbHelpFrom=0 : NbMode=3 : EndIf   ; no card, no NES folder, no games: the help, with why
 EndProcedure
 
 ; THE CONSOLE OR VR4300 RSP STUDIO ONLY: lpm_platform.n64 runs five instruction sequences whose results on the console differ from
@@ -341,6 +368,11 @@ Procedure NesLibMain()
           NesLibSettingsStore()
         EndIf
         If fresh & (#LPM_PAD_B|#LPM_PAD_START) : NbMode=0 : EndIf
+        If fresh & #LPM_PAD_Z : NbHelpFrom=2 : NbMode=3 : EndIf
+      Case 3
+        If fresh & (#LPM_PAD_B|#LPM_PAD_START)
+          If NbHelpFrom=0 : NesLibOpen() : Else : NbMode=NbHelpFrom : EndIf
+        EndIf
       Default
         NbListKeys(now,fresh,1)
         If fresh & #LPM_PAD_START

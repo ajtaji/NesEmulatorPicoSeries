@@ -133,6 +133,32 @@ Procedure.i NesFatTransfer(cluster.i, length.i, target.i, sectors.i)
 EndProcedure
 
 Declare NesFatEntry(title.s, cluster.i, size.i)
+
+; THE FOLDERS UNDER NES (2026-12-14: any folder under NES, not only one): every folder directly in cluster's
+; directory but ".", ".." and SAVES (the battery saves), at most #NES_FAT_FOLDERS, their first clusters in
+; NesFatFolder[] in the directory's order; the count is returned. Gathered first: listing a folder reuses the sector buffer.
+#NES_FAT_FOLDERS=64
+Global Dim NesFatFolder.l[#NES_FAT_FOLDERS]
+Procedure.i NesFatFolders(cluster.i)
+  Protected sector.i, entry.i, p.i, attr.i, count.i, n.i, i.i, b.i=NesFatBufferAddress(), saves.s="SAVES      "
+  While cluster>=2 And cluster<NesFatClusters+2 And count<4096
+    For sector=0 To NesFatSpc-1
+      If NesFatReadSector(NesFatData+(cluster-2)*NesFatSpc+sector)=0 : ProcedureReturn n : EndIf
+      For entry=0 To 15
+        p=b+32*entry : attr=PeekA(p+11)
+        If PeekA(p)=0 : ProcedureReturn n : EndIf
+        If PeekA(p)<>$E5 And PeekA(p)<>46 And (attr&$18)=$10 And n<#NES_FAT_FOLDERS
+          For i=0 To 10
+            If PeekA(p+i)<>PeekA(@saves+i) : Break : EndIf
+          Next
+          If i<11 : NesFatFolder[n]=(NesFatWord(p+20)<<16)|NesFatWord(p+26) : n+1 : EndIf
+        EndIf
+      Next
+    Next
+    cluster=NesFatNext(cluster) : count+1
+  Wend
+  ProcedureReturn n
+EndProcedure
 Global Dim NesFatLongName.a[260]
 
 Procedure NesFatEnumerate(cluster.i)
@@ -168,7 +194,8 @@ Procedure NesFatEnumerate(cluster.i)
             pending=0
           EndIf
         Else
-          If (attr&$18)=0 And PeekA(p+8)=78 And PeekA(p+9)=69 And PeekA(p+10)=83
+          ; a game: NES, or ZIP (2026-12-14: one game a zip, unpacked when it is opened - unzip.n64)
+          If (attr&$18)=0 And ((PeekA(p+8)=78 And PeekA(p+9)=69 And PeekA(p+10)=83) Or (PeekA(p+8)=90 And PeekA(p+9)=73 And PeekA(p+10)=80))
             shortSum=0
             For i=0 To 10
               shortSum=(((shortSum&1)<<7)+(shortSum>>1)+PeekA(p+i))&255
@@ -187,7 +214,7 @@ Procedure NesFatEnumerate(cluster.i)
                 title+Chr(ch)
               Next
             EndIf
-            If Right(LCase(title),4)=".nes" : title=Left(title,Len(title)-4) : EndIf
+            If Right(LCase(title),4)=".nes" Or Right(LCase(title),4)=".zip" : title=Left(title,Len(title)-4) : EndIf
             NesFatEntry(title,(NesFatWord(p+20)<<16)|NesFatWord(p+26),NesFatLong(p+28))
           EndIf
           pending=0

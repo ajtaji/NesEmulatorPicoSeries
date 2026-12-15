@@ -18,7 +18,8 @@
 
 Global NbFont.i, NbSmall.i, NbHead.i, NbHuge.i, NbLabel.i
 Global NbCount.i, NbCursor.i, NbPos.i, NbTick.i, NbFast.i, NbSpeed.i
-Global NbMode.i               ; 0 the list, 1 FIND, 2 the settings
+Global NbMode.i               ; 0 the list, 1 FIND, 2 the settings, 3 HELP
+Global NbHelpFrom.i           ; the mode HELP goes back to: 2 (opened from the settings) or 0 (shown by itself: no games)
 Global NbQuery.s, NbKeyAt.i, NbNext.i, NbSetAt.i
 Global NbPillX.i, NbHeldV.i, NbHeldH.i, NbHeldP.i
 Global NbInfoItem.i=-1, NbInfoRest.i, NbInfoOk.i, NbInfoMapper.i, NbInfoPrg.i, NbInfoChr.i, NbInfoSave.i
@@ -241,9 +242,10 @@ EndProcedure
 Procedure NbHeader()
   Protected label.s="^5NES ^0LIBRARY", count.s
   If NbMode=2 : label="^5NES ^0SETTINGS" : EndIf
+  If NbMode=3 : label="^5NES ^0HELP" : EndIf
   NbTextBox(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
   NbText(NbHead,16,10,label)
-  If NbMode=2 : ProcedureReturn : EndIf
+  If NbMode>=2 : ProcedureReturn : EndIf
   count=Str(NbCursor+1)+" ^2of "+Str(NbCount)
   If NbCount=0 : count="^2no game" : EndIf
   NbTextBox(150,0,#LPM_TEXT_RIGHT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
@@ -435,13 +437,35 @@ Procedure NbSettings()
   NbText(NbSmall,26,160,"^2"+Str(NesLibCount)+" games on the card")
 EndProcedure
 
+; HELP (2026-12-14): where the games go, the saves, how a game comes back here. Opened from the settings (Z), and shown by
+; itself when the card has no NES folder, no folder in it or no games (NesLibOpen); then NesLibError says why, at the bottom.
+Procedure NbHelp()
+  NbTextBox(0,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_NONE,0)
+  NbText(NbSmall,26,40,"^5WHERE THE GAMES GO")
+  NbText(NbSmall,26,54,"^0On the SD card, in any folder inside ^5NES^0 (not SAVES):")
+  NbText(NbSmall,26,67,"^0.nes files, or .zip files with one game in each.")
+  NbText(NbSmall,26,86,"^5BATTERY SAVES")
+  NbText(NbSmall,26,100,"^0In ^5NES/SAVES^0; the library tool on a PC makes them.")
+  NbText(NbSmall,26,119,"^5IN A GAME")
+  NbText(NbSmall,26,133,"^0Hold ^5L^0 + ^5R^0 for half a second to come back here.")
+  NbText(NbSmall,26,146,"^0Reset comes back too, on the game played last.")
+  NbText(NbSmall,26,165,"^2A few large games need the Expansion Pak.")
+  If NbHelpFrom=0 And NesLibError<>""
+    NbTextBox(270,0,#LPM_TEXT_LEFT,#LPM_TEXT_TOP,#LPM_TEXT_WRAP_ELLIPSIS,0)
+    NbText(NbSmall,26,186,"^5"+NbPlain(NesLibError))
+  EndIf
+EndProcedure
+
 Procedure NbDraw(loading.i)
   Protected fb.i=LpmDisplayGet(), w.i
   LpmRdpAttach(fb)
   NbBack() : NbHeader()
-  If NbMode=2
+  If NbMode=3
+    NbHelp()
+    If NbHelpFrom=0 : NbHint(16,"B",$30A048FF,"Read the card again") : Else : NbHint(16,"B",$30A048FF,"Back") : EndIf
+  ElseIf NbMode=2
     NbSettings()
-    NbHint(16,"A",$3868E0FF,"Change") : NbHint(90,"B",$30A048FF,"Back")
+    NbHint(16,"A",$3868E0FF,"Change") : NbHint(90,"B",$30A048FF,"Back") : NbHint(150,"Z",$707078FF,"Help")
   Else
     NbRibbon() : NbList()
     If NbMode=1

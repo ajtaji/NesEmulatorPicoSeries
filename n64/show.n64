@@ -614,6 +614,69 @@ nsow_wait:
 EndProcedure
 
 Declare NesShowSet(p.i)
+; THE WAY BACK, ON THE LEFT BORDER (2026-12-14: L+R back to the menu, said on the black border,
+; which showed nothing before). On a library cartridge (its mark "NES " "LIBR" at $20 / $24, what NesRuntimeCheckExit needs to go back)
+; the left border carries HOLD / L+R / MENU in a 5 x 7 font, grey, centred on x 24 (the border is x 0 - 39; a TV's
+; overscan hides the outer few columns), from y #NES_SHOW_HINT_Y. Made once here as runs of pixels, a run that repeats
+; the one under it made taller; drawn every picture by NesShowHint, after the border's black. The checking build's
+; border test (NesShowBorderAsm) runs on a game's own cartridge, where there are no runs.
+#NES_SHOW_HINT_MAX = 96
+#NES_SHOW_HINT_Y = 186
+Global NesShowHintN.i, NesShowHintColour.i
+Global Dim NesShowHintRun.i(#NES_SHOW_HINT_MAX)
+
+Procedure.s NesShowHintGlyph(c.s)              ; seven rows of five, "1" a pixel
+  Select c
+    Case "H" : ProcedureReturn "10001100011000111111100011000110001"
+    Case "O" : ProcedureReturn "01110100011000110001100011000101110"
+    Case "L" : ProcedureReturn "10000100001000010000100001000011111"
+    Case "D" : ProcedureReturn "11110100011000110001100011000111110"
+    Case "+" : ProcedureReturn "00000001000010011111001000010000000"
+    Case "R" : ProcedureReturn "11110100011000111110101001001010001"
+    Case "M" : ProcedureReturn "10001110111010110101100011000110001"
+    Case "E" : ProcedureReturn "11111100001000011110100001000011111"
+    Case "N" : ProcedureReturn "10001110011010110011100011000110001"
+    Case "U" : ProcedureReturn "10001100011000110001100011000101110"
+  EndSelect
+  ProcedureReturn "00000000000000000000000000000000000"
+EndProcedure
+
+Procedure NesShowHintLine(text.s, y.i)
+  Protected x0.i = 24 - (Len(text) * 6 - 1) / 2, c.i, r.i, b.i, x.i, start.i, g.s, i.i, w.i, found.i
+  For r = 0 To 6
+    For c = 1 To Len(text)
+      g = NesShowHintGlyph(Mid(text, c, 1))
+      x = x0 + (c - 1) * 6 : start = -1
+      For b = 0 To 5
+        If b < 5 And Mid(g, r * 5 + b + 1, 1) = "1"
+          If start < 0 : start = x + b : EndIf
+        ElseIf start >= 0
+          found = 0
+          For i = 0 To NesShowHintN - 1         ; the same run in the row above: made one taller
+            w = NesShowHintRun(i)
+            If (w >> 24) = start And ((w >> 8) & 255) = x + b And (w & 255) = y + r : NesShowHintRun(i) = w + 1 : found = 1 : Break : EndIf
+          Next
+          If found = 0 And NesShowHintN < #NES_SHOW_HINT_MAX
+            NesShowHintRun(NesShowHintN) = (start << 24) | ((y + r) << 16) | ((x + b) << 8) | (y + r + 1)
+            NesShowHintN + 1
+          EndIf
+          start = -1
+        EndIf
+      Next
+    Next
+  Next
+EndProcedure
+
+Procedure NesShowHintInit()
+  Protected grey.i = LpmRgb16(150, 150, 150)
+  NesShowHintN = 0
+  If (PeekL($B0000020) & $FFFFFFFF) <> $4E455320 Or (PeekL($B0000024) & $FFFFFFFF) <> $4C494252 : ProcedureReturn : EndIf
+  NesShowHintColour = (grey << 16) | grey
+  NesShowHintLine("HOLD", #NES_SHOW_HINT_Y)
+  NesShowHintLine("L+R", #NES_SHOW_HINT_Y + 11)
+  NesShowHintLine("MENU", #NES_SHOW_HINT_Y + 22)
+EndProcedure
+
 Procedure.i NesShowInit()
   Protected need.i, space.i, a1.i
   If (@Nt(0) & 7) Or (@Rgb64(0) & 7) Or (NesChrMaskBase & 7)
@@ -623,6 +686,7 @@ Procedure.i NesShowInit()
   If need > #NES_SHOW_PROG_END - #NES_SHOW_PROG
     LpmDebugPrint("NES SHOW REFUSED: the RSP program's file is " + Str(need - 128) + " bytes") : ProcedureReturn 0
   EndIf
+  NesShowHintInit()                     ; the way back, on the left border (above)
   a1 = (@NesShowArea1Space(0) + 15) & ~15
   NesShowArea(0) = (#NES_CART_LOW_END & $1FFFFFFF) | $A0000000
   NesShowArea(1) = (a1 & $1FFFFFFF) | $A0000000
@@ -1591,6 +1655,7 @@ EndProcedure
 ;     LpmRdpFillRect(32 + #NES_CROP_X, 0, 288 - #NES_CROP_X, #NES_CROP_Y)
 ;     LpmRdpFillRect(32 + #NES_CROP_X, 240 - #NES_CROP_Y, 288 - #NES_CROP_X, 240)
 ;   CompilerEndIf
+;   NesShowHint()                         ; the way back to the library, on the left border (below)
 ; HOW: LpmRgb16(0, 0, 0) is 1 (lpm_display.n64: ((r & 248) << 8) | ((g & 248) << 3) | ((b & 248) >> 2) | 1). The
 ; rectangles through the library's LpmRdpFillRectCall (its comment: the same words and state as the inline macro).
 ProcedureNaked NesShowBorders()
@@ -1627,9 +1692,66 @@ ProcedureNaked NesShowBorders()
   EndASM
   CompilerEndIf
   ASM
+    jal nesshowhint                  ; the way back to the library, on the left border (below)
+    nop
     ld ra, 0(sp)
     jr ra
     daddiu sp, sp, 16
+  EndASM
+EndProcedure
+
+; ---- NesShowHint(): "HOLD / L+R / MENU" in grey on the left border, after it was filled black (NesShowBorders), on a
+; library cartridge only (NesShowHintInit made the runs; none on a game's own cartridge: NesShowHintN = 0). One
+; SET_FILL_COLOR, one FILL_RECTANGLE a run, then the fill colour black again: what the library's cache (lpm_rdp_mc)
+; holds since NesShowRdpModeFill(LpmRgb16(0, 0, 0)). Each run is one word: x0 << 24 | y0 << 16 | x1 << 8 | y1.
+; THE PLAIN TWIN:
+;   If NesShowHintN = 0 : ProcedureReturn : EndIf
+;   LpmRdpCmd($37000000, NesShowHintColour)
+;   For i = 0 To NesShowHintN - 1
+;     r = NesShowHintRun(i) : LpmRdpFillRect(r >> 24, (r >> 16) & 255, (r >> 8) & 255, r & 255)
+;   Next
+;   LpmRdpCmd($37000000, $00010001)
+; CLOBBERS what a compiled call may; keeps s0, s1 (saved). FRAME (32 B): 0 ra, 8 s0, 16 s1.
+ProcedureNaked NesShowHint()
+  ASM
+    la t0, global_nesshowhintn
+    ld t1, 0(t0)
+    bnez t1, nsh_draw
+    nop
+    jr ra                            ; no runs: a game's own cartridge
+    nop
+nsh_draw:
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s0, 8(sp)
+    sd s1, 16(sp)
+    move s1, t1                      ; the runs left
+    la s0, global_nesshowhintrun     ; the next run's word
+    la t0, global_nesshowhintcolour
+    ld a1, 0(t0)
+    jal nesshowrdpcmd
+    lui a0, 0x3700                   ; (delay slot) SET_FILL_COLOR, the grey twice
+nsh_next:
+    ld t0, 0(s0)
+    srl a0, t0, 24                   ; x0
+    srl a1, t0, 16
+    andi a1, a1, 255                 ; y0
+    srl a2, t0, 8
+    andi a2, a2, 255                 ; x1
+    jal lpmrdpfillrectcall
+    andi a3, t0, 255                 ; (delay slot) y1
+    daddiu s1, s1, -1
+    bnez s1, nsh_next
+    daddiu s0, s0, 8                 ; (delay slot) the next word
+    lui a1, 1
+    ori a1, a1, 1                    ; $00010001: black twice, LpmRgb16(0, 0, 0)
+    jal nesshowrdpcmd
+    lui a0, 0x3700                   ; (delay slot) SET_FILL_COLOR
+    ld s1, 16(sp)
+    ld s0, 8(sp)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 32
   EndASM
 EndProcedure
 

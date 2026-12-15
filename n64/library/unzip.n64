@@ -1,0 +1,356 @@
+; unzip.n64 - a game out of a .zip file (2026-12-14).
+;
+; UzUnpack(zip, bytes, dest, room): the zip file, bytes long, lies in the cartridge's memory at PI address zip (the menu
+; puts it there from the SD card). Its directory is read, its first member whose name ends ".nes" (any case) is chosen
+; and unpacked to PI address dest, at most room bytes. It returns the game's size, or 0 with UzError saying why.
+;
+; THE ZIP (PKWARE's APPNOTE): the end record ("PK" 5 6, 22 bytes and a comment of up to 65,535) is found by scanning the
+; file's last 65,557 bytes backwards; it gives the central directory's place and its count of entries. Each entry
+; ("PK" 1 2, 46 bytes, then the name, an extra field and a comment) gives the member's flags, method, CRC-32, both sizes
+; and its local header's place; the local header ("PK" 3 4, 30 bytes, its own name and extra field) gives where the data
+; starts. Refused: encrypted (flag bit 0), a method other than 0 (stored) and 8 (deflate), Zip64 (a size or a place of
+; $FFFFFFFF), a game bigger than room. A member whose CRC-32 or size does not come out as the directory says, or whose
+; data is not as DEFLATE says, is "damaged".
+;
+; DEFLATE (RFC 1951), written here from the RFC: the bits come least significant first; a block is stored (copied), or
+; coded with the fixed codes or with codes the block describes (the code-length code, then the literal/length and the
+; distance codes' lengths). Huffman codes are canonical: a code's bits come most significant first, so a table indexed by
+; the next 9 bits as they arrive holds each code of up to 9 bits reversed and repeated (UzFast: symbol << 4 | length);
+; a longer code (0 in the table) is walked a bit at a time through the codes' counts (UzCnt) and the symbols in code
+; order (UzSym). Lengths 3-258 and distances 1-32,768 with their extra bits (the DataSection's four tables).
+;
+; THE OUTPUT goes into a 64 KB ring (UzWin) and each 32 KB half, when it is full, to dest by PI DMA (the end's part
+; after the last byte), its CRC-32 taken on the way. A distance is at most 32 KB, so it never reaches back into the half
+; being overwritten. The cartridge must take writes (the SummerCart64's ROM_WRITE_ENABLE: the caller's job).
+; THE INPUT is read 4 KB at a time from the cartridge by PI DMA. Past the member's data the reader gives zeros (the bit
+; reader may look a few bytes ahead) and counts them in UzOver; more than 8 is damage.
+;
+; All compiled: the menu's code, run once a game is opened; the time is the test cart's figure (n64/tests/unzip).
+
+#UZ_WIN=65536
+#UZ_HALF=32768
+#UZ_IN=4096
+Global UzError.s
+Global UzSize.i, UzCrcWant.i, UzMethod.i, UzPacked.i, UzData.i   ; the member: its size, CRC-32, method, packed size, data
+Global UzInPi.i, UzInLeft.i, UzInAt.i, UzInLen.i, UzInBuf.i, UzOver.i
+Global UzBits.i, UzCount.i
+Global UzWin.i, UzOut.i, UzDest.i, UzCrc.i, UzFlushed.i, UzCrcMade.i
+Global Dim UzInSpace.a[#UZ_IN+16]
+Global Dim UzWinSpace.a[#UZ_WIN+64]   ; (also the end record's search: up to 65,557 bytes)
+Global Dim UzCrcTab.l[256]
+Global Dim UzLens.i[320]
+Global Dim UzCnt.i[32]                ; [t*16 + length]: codes of that length; t 0 literal/length (or code length), 1 distance
+Global Dim UzSym.i[576]               ; [t*288 + n]: the symbols in code order
+Global Dim UzFast.i[1024]             ; [t*512 + the next 9 bits]: symbol << 4 | length, or 0: a longer code
+Global Dim UzNext.i[16]
+
+; the next byte of the member's data (zeros past its end, counted in UzOver)
+Procedure.i UzByte()
+  Protected n.i, t.i
+  If UzInAt>=UzInLen
+    If UzInLeft<=0 : UzOver+1 : ProcedureReturn 0 : EndIf
+    n=UzInLeft
+    If n>#UZ_IN : n=#UZ_IN : EndIf
+    t=LpmPiRead(UzInPi,UzInBuf,n)
+    If t<=0 : UzOver+1000 : ProcedureReturn 0 : EndIf
+    LpmPiWait(t)
+    UzInPi+n : UzInLeft-n : UzInAt=0 : UzInLen=n
+  EndIf
+  UzInAt+1
+  ProcedureReturn PeekA(UzInBuf+UzInAt-1)
+EndProcedure
+
+Procedure UzNeed(n.i)                 ; at least n bits in UzBits
+  While UzCount<n
+    UzBits=UzBits|(UzByte()<<UzCount)
+    UzCount+8
+  Wend
+EndProcedure
+
+Procedure.i UzGet(n.i)                ; the next n bits (0 - 16), the first in bit 0
+  Protected v.i
+  UzNeed(n)
+  v=UzBits&((1<<n)-1)
+  UzBits=UzBits>>n : UzCount-n
+  ProcedureReturn v
+EndProcedure
+
+; the window's bytes from UzFlushed, bytes of them, into the CRC and to the cartridge
+Procedure.i UzFlush(bytes.i)
+  Protected src.i=UzWin+(UzFlushed&(#UZ_WIN-1)), i.i, c.i=UzCrc, t.i
+  For i=0 To bytes-1
+    c=(c>>8)!(UzCrcTab[(c!PeekA(src+i))&255]&$FFFFFFFF)
+  Next
+  UzCrc=c
+  t=LpmPiWrite(src,UzDest+UzFlushed,(bytes+1)&~1)
+  If t<=0 : ProcedureReturn 0 : EndIf
+  LpmPiWait(t)
+  UzFlushed+bytes
+  ProcedureReturn 1
+EndProcedure
+
+; the code of table t from the lengths UzLens[first .. first+n-1]; 0 when the lengths give more codes than there are
+; (an incomplete code is taken: a pattern it does not have decodes to -1)
+Procedure.i UzBuild(t.i, first.i, n.i)
+  Protected l.i, s.i, left.i=1, c.i, code.i, r.i, k.i, e.i, i.i
+  For l=0 To 15 : UzCnt[t*16+l]=0 : Next
+  For s=0 To n-1 : l=UzLens[first+s] : UzCnt[t*16+l]+1 : Next
+  For l=1 To 15
+    left=left*2-UzCnt[t*16+l]
+    If left<0 : ProcedureReturn 0 : EndIf
+  Next
+  UzNext[1]=0                         ; each length's first place in UzSym
+  For l=1 To 14 : UzNext[l+1]=UzNext[l]+UzCnt[t*16+l] : Next
+  For s=0 To n-1
+    l=UzLens[first+s]
+    If l : UzSym[t*288+UzNext[l]]=s : UzNext[l]+1 : EndIf
+  Next
+  For k=0 To 511 : UzFast[t*512+k]=0 : Next
+  c=0                                 ; each length's first code (RFC 1951 3.2.2)
+  For l=1 To 15
+    If l>1 : c=(c+UzCnt[t*16+l-1])<<1 : EndIf
+    UzNext[l]=c
+  Next
+  For s=0 To n-1
+    l=UzLens[first+s]
+    If l
+      code=UzNext[l] : UzNext[l]+1
+      If l<=9
+        r=0
+        For i=1 To l : r=(r<<1)|(code&1) : code=code>>1 : Next
+        e=(s<<4)|l : k=r
+        While k<512 : UzFast[t*512+k]=e : k+(1<<l) : Wend
+      EndIf
+    EndIf
+  Next
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzDecode(t.i)             ; the next symbol of table t's code, or -1
+  Protected e.i, code.i, first.i, index.i, l.i, count.i
+  If UzCount<9 : UzNeed(9) : EndIf
+  e=UzFast[t*512+(UzBits&511)]
+  If e
+    l=e&15
+    UzBits=UzBits>>l : UzCount-l
+    ProcedureReturn e>>4
+  EndIf
+  For l=1 To 15                       ; longer than 9 bits: walked a bit at a time
+    code=code|UzGet(1)
+    count=UzCnt[t*16+l]
+    If code-count<first : ProcedureReturn UzSym[t*288+index+(code-first)] : EndIf
+    index+count : first+count
+    first=first<<1 : code=code<<1
+  Next
+  ProcedureReturn -1
+EndProcedure
+
+Procedure.i UzPut(b.i)                ; one byte out; 0 when it is one too many or the cartridge refused the write
+  If UzOut>=UzSize : ProcedureReturn 0 : EndIf
+  PokeA(UzWin+(UzOut&(#UZ_WIN-1)),b) : UzOut+1
+  If (UzOut&(#UZ_HALF-1))=0
+    ProcedureReturn UzFlush(#UZ_HALF)
+  EndIf
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzCodes()                 ; a coded block's symbols up to its end (256): 1, or 0 damaged
+  Protected s.i, n.i, d.i
+  Repeat
+    s=UzDecode(0)
+    If s<0 : ProcedureReturn 0 : EndIf
+    If s<256
+      If UzOut>=UzSize : ProcedureReturn 0 : EndIf
+      PokeA(UzWin+(UzOut&(#UZ_WIN-1)),s) : UzOut+1
+      If (UzOut&(#UZ_HALF-1))=0
+        If UzFlush(#UZ_HALF)=0 : ProcedureReturn 0 : EndIf
+      EndIf
+    ElseIf s=256
+      ProcedureReturn 1
+    Else
+      s-257
+      If s>=29 : ProcedureReturn 0 : EndIf
+      n=PeekL(?UzLenBase+s*4)+UzGet(PeekL(?UzLenExtra+s*4))
+      d=UzDecode(1)
+      If d<0 Or d>=30 : ProcedureReturn 0 : EndIf
+      d=PeekL(?UzDistBase+d*4)+UzGet(PeekL(?UzDistExtra+d*4))
+      If d>UzOut Or UzOut+n>UzSize : ProcedureReturn 0 : EndIf
+      While n>0
+        PokeA(UzWin+(UzOut&(#UZ_WIN-1)),PeekA(UzWin+((UzOut-d)&(#UZ_WIN-1)))) : UzOut+1 : n-1
+        If (UzOut&(#UZ_HALF-1))=0
+          If UzFlush(#UZ_HALF)=0 : ProcedureReturn 0 : EndIf
+        EndIf
+      Wend
+    EndIf
+  ForEver
+EndProcedure
+
+Procedure.i UzFixed()                 ; the fixed codes (RFC 1951 3.2.6)
+  Protected s.i
+  For s=0 To 143 : UzLens[s]=8 : Next
+  For s=144 To 255 : UzLens[s]=9 : Next
+  For s=256 To 279 : UzLens[s]=7 : Next
+  For s=280 To 287 : UzLens[s]=8 : Next
+  UzBuild(0,0,288)
+  For s=0 To 29 : UzLens[s]=5 : Next
+  UzBuild(1,0,30)
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzDynamic()               ; the block's own codes (RFC 1951 3.2.7): 1, or 0 damaged
+  Protected nlen.i=UzGet(5)+257, ndist.i=UzGet(5)+1, ncode.i=UzGet(4)+4, i.i, s.i, rep.i, v.i
+  If nlen>286 Or ndist>30 : ProcedureReturn 0 : EndIf
+  For i=0 To 18 : UzLens[i]=0 : Next
+  For i=0 To ncode-1 : UzLens[PeekL(?UzOrder+i*4)]=UzGet(3) : Next
+  If UzBuild(0,0,19)=0 : ProcedureReturn 0 : EndIf   ; the code-length code, in table 0 for now
+  i=0
+  While i<nlen+ndist
+    s=UzDecode(0)
+    If s<0 : ProcedureReturn 0 : EndIf
+    If s<16
+      UzLens[i]=s : i+1
+    Else
+      v=0
+      If s=16
+        If i=0 : ProcedureReturn 0 : EndIf
+        v=UzLens[i-1] : rep=3+UzGet(2)
+      ElseIf s=17
+        rep=3+UzGet(3)
+      Else
+        rep=11+UzGet(7)
+      EndIf
+      If i+rep>nlen+ndist : ProcedureReturn 0 : EndIf
+      While rep>0 : UzLens[i]=v : i+1 : rep-1 : Wend
+    EndIf
+  Wend
+  If UzLens[256]=0 : ProcedureReturn 0 : EndIf      ; no end of block
+  If UzBuild(0,0,nlen)=0 : ProcedureReturn 0 : EndIf
+  If UzBuild(1,nlen,ndist)=0 : ProcedureReturn 0 : EndIf
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzStored()                ; a stored block (RFC 1951 3.2.4): 1, or 0 damaged
+  Protected n.i, check.i
+  UzBits=UzBits>>(UzCount&7) : UzCount-(UzCount&7)
+  n=UzGet(16) : check=UzGet(16)
+  If (n!check)<>$FFFF : ProcedureReturn 0 : EndIf
+  While n>0
+    If UzPut(UzGet(8))=0 : ProcedureReturn 0 : EndIf
+    n-1
+  Wend
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzInflate()
+  Protected last.i, kind.i, ok.i
+  Repeat
+    last=UzGet(1) : kind=UzGet(2)
+    Select kind
+      Case 0 : ok=UzStored()
+      Case 1 : ok=UzFixed() : If ok : ok=UzCodes() : EndIf
+      Case 2 : ok=UzDynamic() : If ok : ok=UzCodes() : EndIf
+      Default : ok=0
+    EndSelect
+    If ok=0 : ProcedureReturn 0 : EndIf
+  Until last
+  ProcedureReturn 1
+EndProcedure
+
+Procedure.i UzFetch(pi.i, n.i)        ; n bytes (at most #UZ_IN) from the cartridge into the input buffer; its address
+  Protected t.i=LpmPiRead(pi,UzInBuf,n)
+  If t<=0 : ProcedureReturn 0 : EndIf
+  LpmPiWait(t)
+  UzInAt=0 : UzInLen=0                ; (the reader's state is not this)
+  ProcedureReturn UzInBuf
+EndProcedure
+
+Procedure.i UzLe(p.i, n.i)            ; a little-endian number of n bytes
+  Protected v.i, i.i
+  For i=n-1 To 0 Step -1 : v=(v<<8)|PeekA(p+i) : Next
+  ProcedureReturn v
+EndProcedure
+
+Procedure.i UzUnpack(zip.i, bytes.i, dest.i, room.i)
+  Protected tail.i, t.i, i.i, p.i, at.i=-1, entries.i, dir.i, dirBytes.i, e.i, nlen.i, elen.i, clen.i, flags.i
+  Protected found.i, local.i, name.s, c.i, state.i, bit.i
+  UzError="The zip file is damaged."
+  UzInBuf=(@UzInSpace[0]+15)&~15 : UzWin=(@UzWinSpace[0]+15)&~15
+  If UzCrcMade=0
+    For i=0 To 255
+      state=i
+      For bit=0 To 7
+        If state&1 : state=(state>>1)!$EDB88320 : Else : state=state>>1 : EndIf
+      Next
+      UzCrcTab[i]=state
+    Next
+    UzCrcMade=1
+  EndIf
+  If bytes<22 : ProcedureReturn 0 : EndIf
+  tail=bytes : If tail>65557 : tail=65557 : EndIf
+  t=LpmPiRead(zip+bytes-tail,UzWin,tail)
+  If t<=0 : ProcedureReturn 0 : EndIf
+  LpmPiWait(t)
+  For i=tail-22 To 0 Step -1          ; the end record
+    p=UzWin+i
+    If PeekA(p)=$50 And PeekA(p+1)=$4B And PeekA(p+2)=5 And PeekA(p+3)=6 : at=i : Break : EndIf
+  Next
+  If at<0 : ProcedureReturn 0 : EndIf
+  p=UzWin+at
+  entries=UzLe(p+10,2) : dirBytes=UzLe(p+12,4) : dir=UzLe(p+16,4)
+  If entries=$FFFF Or dirBytes=$FFFFFFFF Or dir=$FFFFFFFF : UzError="Zip64 files are not supported." : ProcedureReturn 0 : EndIf
+  If dir+dirBytes>bytes : ProcedureReturn 0 : EndIf
+  e=dir
+  For i=1 To entries                  ; the central directory: the first member named *.nes
+    p=UzFetch(zip+e,46+256)
+    If p=0 Or UzLe(p,4)<>$02014B50 : ProcedureReturn 0 : EndIf
+    nlen=UzLe(p+28,2) : elen=UzLe(p+30,2) : clen=UzLe(p+32,2)
+    name=""
+    For c=0 To nlen-1
+      If c<256 : name+Chr(PeekA(p+46+c)) : EndIf
+    Next
+    If nlen<=256 And LCase(Right(name,4))=".nes"
+      flags=UzLe(p+8,2) : UzMethod=UzLe(p+10,2) : UzCrcWant=UzLe(p+16,4)
+      UzPacked=UzLe(p+20,4) : UzSize=UzLe(p+24,4) : local=UzLe(p+42,4)
+      found=1 : Break
+    EndIf
+    e+46+nlen+elen+clen
+    If e>dir+dirBytes : ProcedureReturn 0 : EndIf
+  Next
+  If found=0 : UzError="No .nes file in the zip." : ProcedureReturn 0 : EndIf
+  If flags&1 : UzError="Encrypted zip files are not supported." : ProcedureReturn 0 : EndIf
+  If UzMethod<>0 And UzMethod<>8 : UzError="This zip's packing method is not supported." : ProcedureReturn 0 : EndIf
+  If UzPacked=$FFFFFFFF Or UzSize=$FFFFFFFF Or local=$FFFFFFFF : UzError="Zip64 files are not supported." : ProcedureReturn 0 : EndIf
+  If UzSize>room : UzError="The game in the zip is too large." : ProcedureReturn 0 : EndIf
+  p=UzFetch(zip+local,30)
+  If p=0 Or UzLe(p,4)<>$04034B50 : ProcedureReturn 0 : EndIf
+  UzData=local+30+UzLe(p+26,2)+UzLe(p+28,2)
+  If UzData+UzPacked>bytes Or UzSize<16 : ProcedureReturn 0 : EndIf
+  UzInPi=zip+UzData : UzInLeft=UzPacked : UzInAt=0 : UzInLen=0 : UzOver=0
+  UzBits=0 : UzCount=0 : UzOut=0 : UzFlushed=0 : UzCrc=$FFFFFFFF : UzDest=dest
+  If UzMethod=0
+    For i=1 To UzSize
+      If UzPut(UzByte())=0 : ProcedureReturn 0 : EndIf
+    Next
+  ElseIf UzInflate()=0
+    ProcedureReturn 0
+  EndIf
+  If UzOut>UzFlushed
+    If UzFlush(UzOut-UzFlushed)=0 : ProcedureReturn 0 : EndIf
+  EndIf
+  If UzOut<>UzSize Or UzOver>8 Or ((UzCrc!$FFFFFFFF)&$FFFFFFFF)<>UzCrcWant : ProcedureReturn 0 : EndIf
+  UzError=""
+  ProcedureReturn UzSize
+EndProcedure
+
+DataSection
+UzLenBase:   ; lengths 257 - 285
+  Data.l 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+UzLenExtra:
+  Data.l 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+UzDistBase:  ; distances 0 - 29
+  Data.l 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+UzDistExtra:
+  Data.l 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+UzOrder:     ; the code-length code's lengths, in the order they come
+  Data.l 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15
+EndDataSection

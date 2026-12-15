@@ -1,0 +1,40 @@
+; unzip_test.n64 - library/unzip.n64's UzUnpack on three zips the PC made (make_unzip_test.py): the demo game deflated,
+; the demo stored, and a 655,376-byte file made from the demo deflated (its window wraps twenty times). Each is unpacked
+; to the cartridge's memory at $12000000 and compared byte for byte with the file as it was (the cartridge's files 3 - 5).
+; Printed, one line each: "UNZIP n size bytes-differing time-us error", then "UNZIP DONE".
+XIncludeFile "Mips/Lib/LibPureMetalN64/lpm.n64"
+XIncludeFile "unzip.n64"
+ASM
+  .cartfile "demo.zip"
+  .cartfile "demo_stored.zip"
+  .cartfile "big.zip"
+  .cartfile "demo.nes"
+  .cartfile "demo.nes"
+  .cartfile "big.nes"
+EndASM
+Global Dim TestA.a[4112]
+Global Dim TestB.a[4112]
+Procedure.i TestDiffer(pi.i, ref.i, bytes.i)
+  Protected a.i=(@TestA[0]+15)&~15, b.i=(@TestB[0]+15)&~15, n.i, i.i, bad.i, t.i
+  While bytes>0
+    n=bytes : If n>4096 : n=4096 : EndIf
+    t=LpmPiRead(pi,a,n) : LpmPiWait(t)
+    t=LpmPiRead(ref,b,n) : LpmPiWait(t)
+    For i=0 To n-1 : If PeekA(a+i)<>PeekA(b+i) : bad+1 : EndIf : Next
+    pi+n : ref+n : bytes-n
+  Wend
+  ProcedureReturn bad
+EndProcedure
+Procedure Main()
+  Protected k.i, size.i, start.i, us.i
+  LpmInterruptsInit()
+  For k=0 To 2
+    start=LpmCpuCount()
+    size=UzUnpack(LpmCartFile(k),LpmCartFileLen(k),$12000000,$800000)
+    us=(((LpmCpuCount()-start)&$FFFFFFFF)*2)/94
+    LpmDebugPrint("UNZIP "+Str(k)+" "+Str(size)+" "+Str(TestDiffer($12000000,LpmCartFile(k+3),LpmCartFileLen(k+3)))+" "+Str(us)+" "+UzError)
+  Next
+  LpmDebugPrint("UNZIP DONE")
+  Repeat : ForEver
+EndProcedure
+Main()
