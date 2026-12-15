@@ -169,7 +169,7 @@ def build_library(sdk, output, audio_rate, emulator_from=None):
             raise ValueError("menu overlaps the library emulator")
         if word(image, DIRECTORY_POINTER):
             raise ValueError("the menu has cartridge files of its own: one header names one directory")
-        image[0x20:0x34] = b"NES LIBRARY         "
+        image[0x20:0x34] = b"NES EMULATOR        "
         struct.pack_into(">I", image, DIRECTORY_POINTER, directory)
         logo = (launch / "logo.bin").read_bytes()
         if len(image) > LOGO_AT or LOGO_AT + len(logo) > CORE_BASE:

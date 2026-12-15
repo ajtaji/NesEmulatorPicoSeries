@@ -100,7 +100,7 @@ Procedure NesLibSettingsLoad(folder.i)
     NesLibShowTags=NesLibSettingsField(record,#NES_LIB_SETTINGS_TAGS,1)
     NesLibExpAudio=NesLibSettingsField(record,#NES_LIB_SETTINGS_EXPAUDIO,1)
   EndIf
-  LpmDebugPrint("NES LIBRARY SETTINGS V"+Str(PeekA(record+4))+" TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
+  LpmDebugPrint("NES EMULATOR SETTINGS V"+Str(PeekA(record+4))+" TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
 EndProcedure
 
 ; The one sector back to the SD: the record as read with this menu's fields set (the version and the field count never
@@ -125,7 +125,7 @@ Procedure.i NesLibSettingsStore()
     ProcedureReturn 0
   EndIf
   NesLibSettingsNote="SETTINGS ARE SAVED"
-  LpmDebugPrint("NES LIBRARY SETTINGS SAVED TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
+  LpmDebugPrint("NES EMULATOR SETTINGS SAVED TAGS "+Str(NesLibShowTags)+" EXPANSION AUDIO "+Str(NesLibExpAudio))
   ProcedureReturn 1
 EndProcedure
 
@@ -149,7 +149,7 @@ Procedure.i NesLibMount()
     ProcedureReturn 0
   EndIf
   For i=0 To folders-1 : NesFatEnumerate(NesFatFolder[i]) : Next
-  LpmDebugPrint("NES LIBRARY ROMS "+Str(NesLibCount))
+  LpmDebugPrint("NES EMULATOR ROMS "+Str(NesLibCount))
   NesLibError=""
   ProcedureReturn 1
 EndProcedure
@@ -333,10 +333,10 @@ Procedure NesLibPlay()
   NesLibConsole()
   NbDraw(1)
   If NesLibPrepare(item)
-    LpmDebugPrint("NES LIBRARY OPEN "+NesLibNames[item])
+    LpmDebugPrint("NES EMULATOR OPEN "+NesLibNames[item])
     NesLibBoot(NesLibLaunch)
   EndIf
-  LpmDebugPrint("NES LIBRARY "+NesLibError)
+  LpmDebugPrint("NES EMULATOR "+NesLibError)
   NbToast=NesLibError : NbToastLeft=300
 EndProcedure
 
@@ -373,7 +373,7 @@ Procedure NesLibMain()
   PokeL(#LPM_AI+8,1)
   NesLibConsole()                              ; (and again before a game is opened, and in the game: host.n64)
   LpmInterruptsInit() : LpmDmaInit() : LpmJoybusInit()
-  If NbFonts()=0 : LpmDebugPrint("NES LIBRARY FONTS REFUSED") : ProcedureReturn : EndIf   ; (the logo's font too)
+  If NbFonts()=0 : LpmDebugPrint("NES EMULATOR FONTS REFUSED") : ProcedureReturn : EndIf   ; (the logo's font too)
   If NesLibStart(logo)=0 : ProcedureReturn : EndIf
   NesLibCrcInit()
   NesLibOpen()
