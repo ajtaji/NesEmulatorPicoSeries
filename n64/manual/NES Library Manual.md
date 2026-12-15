@@ -4,7 +4,7 @@
 
 The NES Library is a Nintendo 64 cartridge program that plays NES games on a real Nintendo 64. You keep your own `.nes` game files on the SD card of a SummerCart64. The library lists them, and the game you pick runs on the N64 at full speed with its picture and sound.
 
-It is built with **LibPureMetalN64** and **PureMetal Forge**. PureMetal Forge is on the **Microsoft Store**.
+It is built with **LibPureMetal64** and **PureMetal Forge**. PureMetal Forge is on the **Microsoft Store**.
 
 The library contains no games. Use game files you have the right to play.
 
@@ -36,7 +36,7 @@ Start `NES Library.z64` from the SummerCart64 menu.
 
 At power-on and after the reset button, the **PureMetal logo** plays first:
 - It flies in spinning, slams into the centre, then turns once, slowly.
-- The words "Built with LibPureMetalN64 and PureMetal Forge" and "PureMetal Forge is on the Microsoft Store" come up under it.
+- The words "Built with LibPureMetal64 and PureMetal Forge" and "PureMetal Forge is on the Microsoft Store" come up under it.
 - It lasts about 18 seconds. **Press any button to skip it.**
 
 It does not play when you come back from a game with L + R.
@@ -181,7 +181,7 @@ A red screen that says **MEANT FOR HARDWARE ONLY** means the cartridge was start
 
 ## About
 
-NES Library for Nintendo 64, built with **LibPureMetalN64** and **PureMetal Forge**.
+NES Library for Nintendo 64, built with **LibPureMetal64** and **PureMetal Forge**.
 
 PureMetal Forge, the compiler it is written in, is on the **Microsoft Store**.
 

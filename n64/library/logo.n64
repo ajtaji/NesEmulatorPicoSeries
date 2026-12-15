@@ -3,7 +3,7 @@
 ; motion: the logo flies in out of the haze through a field of metal shards, SLAMS into the centre (the screen shakes and
 ; flashes, an impact ring races out, a burst of shards flies at the camera, the impact sound plays), settles, and turns
 ; once, slowly, while a glint and two coloured lights sweep across it. Then two lines come up under it -
-;   Built with LibPureMetalN64 and PureMetal Forge
+;   Built with LibPureMetal64 and PureMetal Forge
 ;   PureMetal Forge is on the Microsoft Store
 ; - and it all fades to black and the menu opens. The Showcase's whole act (15.7 s) after a two-second lead-in (#NL_PRE):
 ; about 18 seconds; any button skips it.
@@ -366,7 +366,7 @@ Procedure NlDraw(f.i)
     a = LpmT3dTrunc(7.0 * NlEase((f - #NL_TEXT) / 40.0) + 0.5)
     LpmTextParams(w, 0, #LPM_TEXT_CENTER, #LPM_TEXT_TOP, #LPM_TEXT_WRAP_NONE, 0)
     LpmTextMode()
-    LpmTextPrint(nl_font, 0, 194, "^" + Mid("0123456789ABCDEF", a + 1, 1) + "Built with LibPureMetalN64 and PureMetal Forge")
+    LpmTextPrint(nl_font, 0, 194, "^" + Mid("0123456789ABCDEF", a + 1, 1) + "Built with LibPureMetal64 and PureMetal Forge")
     LpmTextPrint(nl_font, 0, 210, "^" + Mid("0123456789ABCDEF", a + 9, 1) + "PureMetal Forge is on the Microsoft Store")
   EndIf
   If f >= #NL_OUT                           ; the fade to black

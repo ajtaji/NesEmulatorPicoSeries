@@ -150,7 +150,7 @@ def build():
              f'<p class="figure"><img src="start-logo.png" width="420" height="315"/></p>'
              f'<h1 style="margin-top:24pt">{html.escape(title)}</h1>'
              f'<p style="font-size:13pt; color:#555566">User manual</p>'
-             f'<p style="margin-top:90pt; font-size:10pt; color:#555566">Built with LibPureMetalN64 and PureMetal Forge.'
+             f'<p style="margin-top:90pt; font-size:10pt; color:#555566">Built with LibPureMetal64 and PureMetal Forge.'
              f' PureMetal Forge is on the Microsoft Store.</p></div>')
     doc = render(cover, archive)
     if len(doc) != 1:

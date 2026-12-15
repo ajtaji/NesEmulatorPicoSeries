@@ -4,14 +4,14 @@ Build a Nintendo 64 cartridge that boots directly into one NES game. The include
 
 ## Build and run
 
-Use Python 3 and a Windows PureMetal Forge SDK with the Nintendo 64 target and LibPureMetalN64. Set `PMF_ROOT` to the directory containing `PureMetalForge.exe` and the `Mips` directory. Run from the repository root.
+Use Python 3 and a Windows PureMetal Forge SDK with the Nintendo 64 target and LibPureMetal64. Set `PMF_ROOT` to the directory containing `PureMetalForge.exe` and the `Mips` directory. Run from the repository root.
 
 ```powershell
 python n64/build.py
 python n64/build.py --rom "C:\Games\game.nes" --out "C:\Games\game.z64"
 ```
 
-The first command writes **n64/build/nes.z64** with the original demo. Copy the resulting big-endian `.z64` to a flash cartridge, or boot it in VR4300 RSP Studio. The cartridge runs on a Nintendo 64 and on VR4300 RSP Studio only: at start (and the library menu at start and before each game) it runs LibPureMetalN64's console test, five CPU instruction sequences a console answers unlike the VR4300 manual and other emulators, and on anything else it stops on a red screen, *MEANT FOR HARDWARE ONLY*. The build also accepts `--sdk PATH` in place of the environment variable. A cartridge contains the game you selected. To change games, build another cartridge.
+The first command writes **n64/build/nes.z64** with the original demo. Copy the resulting big-endian `.z64` to a flash cartridge, or boot it in VR4300 RSP Studio. The cartridge runs on a Nintendo 64 and on VR4300 RSP Studio only: at start (and the library menu at start and before each game) it runs LibPureMetal64's console test, five CPU instruction sequences a console answers unlike the VR4300 manual and other emulators, and on anything else it stops on a red screen, *MEANT FOR HARDWARE ONLY*. The build also accepts `--sdk PATH` in place of the environment variable. A cartridge contains the game you selected. To change games, build another cartridge.
 
 | NES control | N64 controller |
 |---|---|
@@ -86,7 +86,7 @@ python n64/save_header.py input.z64 output.z64 --sram-kib 32
 
 ## Display engine integration
 
-The emulator uses LibPureMetalN64 directly. It acquires a VI buffer with `LpmDisplayGet`, uploads indexed strips and scanline palettes through the RDP, and presents after the RDP interrupt with `LpmRdpDetachShow`. Joybus supplies controller input. The in-progress Neon Arcade Display Engine requires no changes for this port.
+The emulator uses LibPureMetal64 directly. It acquires a VI buffer with `LpmDisplayGet`, uploads indexed strips and scanline palettes through the RDP, and presents after the RDP interrupt with `LpmRdpDetachShow`. Joybus supplies controller input. The in-progress Neon Arcade Display Engine requires no changes for this port.
 
 ## Verification
 
