@@ -1105,6 +1105,7 @@ Declare NesShowCheckPrev(p.i)
 #NES_SHOW_BR_X0 = 288 - #NES_CROP_X       ; the right border's start
 #NES_SHOW_CY1 = 240 - #NES_CROP_Y         ; the bottom crop's start
 #NES_SHOW_FB_LINE_BYTES = #NES_FB_ROWS * 8   ; a set's part of NesFbLine
+#NES_SHOW_END_WAIT = 3 - #NES_SHOW_CHECK      ; line 240's wait for the frame before (NesShowFrameEnd)
 CompilerIf #LPM_WAIT_TICK <> 468750
   CompilerError "show.n64: the assembly writes #LPM_WAIT_TICK as lui 7 / ori $270E (468,750)"
 CompilerEndIf
@@ -1309,8 +1310,8 @@ nsa_out:
 EndProcedure
 
 ; ---- NesShowAttach(s, wait): frame s attached if it can be. wait: 0 not at all; 1 a buffer slept for as HostPresent(1)
-; did (not shown - done, counted - when the sound reserve runs low); 2 until it is attached. OUT a0: 1 attached (or not
-; shown), 0 not now.
+; did (not shown - done, counted - when the sound reserve runs low); 2 until it is attached; 3 (line 240's pacing wait,
+; NesShowFrameEnd) the SYNC_FULL before waited for as 2, the buffer as 1. OUT a0: 1 attached (or not shown), 0 not now.
 ; THE PLAIN TWIN:
 ;   Protected fb.i
 ;   If wait = 0 And NesShowFb(s) = 0 And LpmDisplayFrames() = NesShowNoFbVi : ProcedureReturn 0 : EndIf
@@ -1320,10 +1321,10 @@ EndProcedure
 ;   EndIf
 ;   fb = NesShowFb(s)
 ;   If fb = 0
-;     fb = NesShowGetFb(wait)
+;     If wait = 3 : fb = NesShowGetFb(1) : Else : fb = NesShowGetFb(wait) : EndIf
 ;     If fb = 0 : NesShowNoFbVi = LpmDisplayFrames() : EndIf
 ;     If fb = 0
-;       If wait = 1 : HostCoalesced + 1 : NesShowStat(14) + 1 : NesShowDone(s) = 1 : NesShowTicket(s) = 0 : ProcedureReturn 1 : EndIf
+;       If wait & 1 : HostCoalesced + 1 : NesShowStat(14) + 1 : NesShowDone(s) = 1 : NesShowTicket(s) = 0 : ProcedureReturn 1 : EndIf
 ;       ProcedureReturn 0
 ;     EndIf
 ;     NesShowFb(s) = fb
@@ -1370,9 +1371,13 @@ nsat_gate:
     nop
 nsat_fb:
     bnez s2, nsat_attach
+    addiu t0, zero, 3                ; (delay slot)
+    bne s1, t0, nsat_get
+    move a0, s1                      ; (delay slot) wait as given ...
+    addiu a0, zero, 1                ; ... but 3: a buffer slept for as 1 (the sound's rule)
+nsat_get:
+    jal nesshowgetfb                 ; a buffer
     nop
-    jal nesshowgetfb                 ; a buffer (wait as given)
-    move a0, s1                      ; (delay slot)
     move s2, a0
     bnez s2, nsat_keep
     nop
@@ -1380,10 +1385,10 @@ nsat_fb:
     nop
     la t0, global_nesshownofbvi
     sd a0, 0(t0)                     ; NesShowNoFbVi: none free at this VI's count
-    addiu t0, zero, 1
-    bne s1, t0, nsat_no              ; wait 0 / 2: not now
+    andi t0, s1, 1
+    beqz t0, nsat_no                 ; wait 0 / 2: not now
     nop
-    la t0, global_hostcoalesced      ; wait 1, the sound reserve low: not shown (as HostPresent(1) coalesced)
+    la t0, global_hostcoalesced      ; wait 1 / 3, the sound reserve low: not shown (as HostPresent(1) coalesced)
     ld t1, 0(t0)
     daddiu t1, t1, 1
     sd t1, 0(t0)
@@ -2004,6 +2009,14 @@ EndProcedure
 ; kept for its list; the frame before DETACHED before its set's state is taken by the next frame (a buffer slept for if
 ; none was free yet: the pacing); this frame attached and detached at once if it can be. NOTHING waits for the RDP
 ; here: the next frame waits, if at all, at its set's first write (NesShowAcquire).
+; THE SOUND'S RULE AT THIS WAIT TOO (#NES_SHOW_END_WAIT = 3). The VI shows 59.83 pictures a second and the NES makes
+; 60.10, so a guest held to the VI makes 0.45 % too few samples: one picture in ~220 must be left out for the sound. The
+; rule that does it (NesShowGetFb, wait 1: no buffer free and the reserve low - the frame is not shown, the guest runs
+; on) was asked only at line 0, and there only once the RDP had finished the picture before. A game with little to do
+; reaches line 0 while the RDP still draws: it was never asked, every frame slept here until the VI freed a buffer, and
+; the 0.45 % came out of the sound - the AI ran empty for about a millisecond once every 20 frames (20 x 16.72 ms = 13
+; AI blocks of 25.6 ms, the beat of the two). Asked here as well, the frame before is left out instead. The checking
+; build waits (2), as at line 0: it hashes every picture.
 ; THE PLAIN TWIN:
 ;   Protected p.i = NesShowCur, q.i = NesShowCur ! 1            (the record: tr, w0, s0 as NesShowPollE)
 ;   NesFbCountP(p) = NesFbN : NesFbOverP(p) = NesFbOver : NesFbFirstP(p) = NesFbFirst : NesShowEnded(p) = 1
@@ -2012,7 +2025,7 @@ EndProcedure
 ;   If NesFbN > NesShowStat(6) : NesShowStat(6) = NesFbN : EndIf
 ;   NesShowStat(8) + PeekI(NesUnitBase + #NES_U_BANDLOST)
 ;   NesShowFrameNo(p) = WorkerFrames
-;   NesShowAdvance(2, 1)
+;   NesShowAdvance(#NES_SHOW_END_WAIT, 1)
 ;   If NesShowAtt(p) And NesShowDone(p) = 0 : NesShowDetach(p) : EndIf
 ;   (the checking builds' parts: NesShowFrameEndCheck(p), compiled - below)
 ;   NesShowSet(q)
@@ -2087,8 +2100,8 @@ nsfe_lost:
     la t0, global_nesshowframeno
     daddu t0, t0, s1
     sd t1, 0(t0)                     ; NesShowFrameNo(p) = WorkerFrames
-    addiu a0, zero, 2
-    jal nesshowadvance               ; NesShowAdvance(2, 1)
+    addiu a0, zero, #NES_SHOW_END_WAIT
+    jal nesshowadvance               ; NesShowAdvance(#NES_SHOW_END_WAIT, 1)
     addiu a1, zero, 1                ; (delay slot)
     la t0, global_nesshowatt
     daddu t0, t0, s1
