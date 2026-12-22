@@ -1,0 +1,79 @@
+; unit/burst.n64 - THE ARMED $2007 BURST: the CPU core's lean store for a $2007 write while NesBurstArmed is set
+; Part of the CPU core (cpu6502.n64, #NES_RDP_SHOW builds): included in the hot span after c65_wr_kept, or in the
+; cold part in the trace build (whose own hot bytes leave no room for it). Never on its own.
+;
+; WHAT: c65_wr_call sends a write here when the armed word (NesBurstArmed, cpu6502.n64: what it asserts and who clears
+; it) holds the PPU address increment. A write to $2007 or a mirror of it, whose increment keeps A12 low, is applied
+; here exactly as the burst in u_neswrite applies it - PpuBus, the two host caches, the CIRAM byte with its write log
+; and Nt aliases (u_ppuwrite's own code, entered at nes_mmc3_ppu_armed_entry), v += the increment, the open bus - but
+; without the call-out (c65_out / c65_in), without u_neswrite's stamp and without re-proving condition C, which the
+; armed word already asserts. Anything else goes on to the call-out (c65_wr_full).
+; WHAT IS LEFT OUT, and why the guest sees none of it: u_ppucut (with rendering off and v and v + increment outside the
+; palette it returns: unit/ppu.n64, ppu_cut_off); u_mappera12 at v (the MMC3 module's notice with A12 low and MapA12
+; = 0 changes nothing; the word is armed only with that module); the stamp's CpuCycles store and the call-out's
+; publication of PC, Left, the phase, FN, FC and NesInstructions (nothing reads them before the next call-out or window
+; end, which publish them again; the stamp is not used by the burst). WHY: in a world entry a game writes 2,000-3,000
+; name-table bytes with rendering off; each one paid the call-out and condition C's ~38 instructions and 12 loads.
+; In: t1 = NesBurstArmed (the increment), t0 = the address & $E007, t2 the address, a0 the value, ra the handler's
+; link, the core's registers live (cpu6502.n64's header). Out: t2 kept, v1 = the value; a4-a7, t0, t1, a0 clobbered.
+; THE PLAIN TWIN:
+;   If addr & $E007 = $2007 And (PpuV + NesBurstArmed) & $1000 = 0
+;     PpuBus = value : BgCacheAddr = -1 : RgbLastKey = -1 : OpenBus = value
+;     PpuWriteCiram(PpuV & $3FFF, value)           ; u_ppuwrite from its name-table store on (the log, the aliases)
+;     PpuV = PpuV + NesBurstArmed
+;   Else : the call-out : EndIf
+  ASM
+c65_wr_armed:
+    xori t0, t0, 0x2007
+    bnez t0, c65_wr_full             ; not $2007 or a mirror of it: the call-out (u_neswrite clears the armed word)
+    ld a4, global_ppuv-global_nesmmc3bias(a3)            ; (delay slot) v
+    daddu a5, a4, t1                 ; v + the increment
+    andi t0, a5, 0x1000
+    bnez t0, c65_wr_full             ; the increment would raise A12 (C's last term): the call-out decides
+    andi a6, a0, 0xFF                ; (delay slot) the value, as u_neswrite masks it
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+      ; the trace's write fold, as nes_mmc3_bus_write_timed makes it (build.py, trace_bus_writes): it reads Left and
+      ; the phase from their globals, which the call-out would have published; nescputracewrite keeps all but ra
+      sd ra, global_c65link-global_nesmmc3bias(a3)
+      sd a2, global_left-global_nesmmc3bias(a3)
+      sd v0, global_accessphase-global_nesmmc3bias(a3)
+      or t0, a1, zero                ; PC
+      or a1, a6, zero                ; the value
+      jal nescputracewrite
+      or a0, t2, zero                ; (delay slot) the address
+      or a1, t0, zero
+      ld ra, global_c65link-global_nesmmc3bias(a3)
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_CONSOLE_RECORD
+    ASM
+      la t0, global_nesrect          ; the console record's work split: one PPU bus write (NesRecT(8)), as u_ppuwrite
+      ld t1, 64(t0)
+      daddiu t1, t1, 1
+      sd t1, 64(t0)
+    EndASM
+  CompilerEndIf
+  ASM
+    sd a5, global_ppuv-global_nesmmc3bias(a3)            ; v += the increment
+    sd a6, global_ppubus-global_nesmmc3bias(a3)          ; PpuBus: the byte written
+    daddiu t0, zero, -1
+    sd t0, global_bgcacheaddr-global_nesmmc3bias(a3)     ; the host caches, as u_ppuregwrite and u_ppuwrite
+    sd t0, global_rgblastkey-global_nesmmc3bias(a3)
+    or v1, a6, zero                  ; the open bus: the byte written
+    andi a5, a1, 0xFFFF              ; PC, as c65_out leaves it
+    or a7, t2, zero                  ; the address (a read-modify-write's second store needs it)
+    sd t3, global_nesinstructions-global_nesmmc3bias(a3) ; NesInstructions and the link, kept over the store (it uses
+    sd ra, global_c65link-global_nesmmc3bias(a3)         ; t0-t3, a0, a1)
+    daddiu sp, sp, -48               ; u_ppuwrite's frame: the value at 16, the link at 0 (stored by the entry)
+    sd a6, 16(sp)
+    or a1, a6, zero
+    jal nes_mmc3_ppu_armed_entry     ; the CIRAM byte, the write log, the Nt aliases; it pops the frame
+    andi a0, a4, 0x3FFF              ; (delay slot) the name-table address
+    ld ra, global_c65link-global_nesmmc3bias(a3)
+    or a1, a5, zero
+    or t2, a7, zero
+    jr ra
+    ld t3, global_nesinstructions-global_nesmmc3bias(a3)
+  EndASM

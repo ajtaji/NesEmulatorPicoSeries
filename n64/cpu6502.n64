@@ -102,6 +102,24 @@ Global C65SaveS0.i, C65SaveS1.i, C65SaveS2.i, C65SaveS3.i, C65SaveS4.i, C65SaveS
 Global C65SaveS6.i, C65SaveS7.i, C65SaveFp.i, C65SaveRa.i
 Global C65Link.i, C65Ea.i, C65Value.i, C65Count.i, C65Fetch.i
 
+; THE ARMED $2007 BURST (unit/burst.n64; #NES_RDP_SHOW builds). NesBurstArmed is 0, or the PPU address increment
+; (1 or 32) when it is ARMED. WHAT ARMED ASSERTS: (1) the last device access of the CPU core (its last call-out) was a
+; $2007 write that met condition C (unit/write.n64, the burst's comment) and was applied by the burst, with the MMC3
+; module installed (CartMapper = 4: its PPU-bus notice, u_mappera12, is a no-op for an address with A12 low while MapA12
+; = 0); (2) since then the core has made no call-out (no device read or write, no work-RAM or mapper write, no poll
+; batch's status read) and the CPU window has not ended (no sync, no catch-up, no interrupt taken, no frame handed to
+; the host); (3) the increment is PPUCTRL bit 2's at that write. Then every term of C still holds at the next $2007
+; write - each changes only through a device access or a sync (PPUMASK, PPUCTRL, MapA12, MapIrq, the APU's IRQ, DmcBytes,
+; the NMI edge counted and the one taken, ApuInhibit / ApuFive, CpuInWindow) - and v is still in a name table ($2000-$2FFF, bit 14
+; aside), the burst having left it there; only the increment's A12 term is v's own, and the lean store tests it.
+; WHO CLEARS IT, and why each must: u_neswrite at entry (every device, work-RAM and mapper write: any may sync or change
+; a term of C or v); c65_rd_call (every device read the core makes: a read syncs, and a $2007 / $2002 read moves v or w);
+; c65_wend (every window end: the catch-up, the DMC stalls, the interrupts, the hand-over); c65_end (a stop's end);
+; c65_shape_status and c65_poll (the poll batches' compiled status calls). Who SETS it: only the burst's own exit in
+; u_neswrite. Every other place that syncs or touches a device is reached only through one of those (the run loop and the
+; host run between windows, and every window starts after a c65_wend or a c65_end).
+Global NesBurstArmed.i
+
 ; THE HOT UNIT'S PIN (diagnosis note N.70). The VR4300's I-cache is 16 KB, direct-mapped, 32-byte lines: an
 ; instruction's set is its address bits 5-13. The unit's hot span fills almost every set, so where any OTHER hot code
 ; can sit without evicting it depends on the unit's address modulo 16 KB - and before this pin every compile moved it
@@ -2122,6 +2140,13 @@ c65_rd_open:
     jr ra
     andi v1, v1, 0xFF
 c65_rd_call:                 ; a device: the call-out to u_nesreaddev
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesmmc3bias(a3)   ; a device read: the armed burst ends (NesBurstArmed)
+    EndASM
+  CompilerEndIf
+  ASM
     sd ra, global_c65link-global_nesmmc3bias(a3)
     sd t2, global_c65ea-global_nesmmc3bias(a3)
     jal c65_out
@@ -2214,6 +2239,16 @@ c65_wr_ea:
     jr ra
     or v1, a0, zero          ; the written byte is on the bus
 c65_wr_call:                 ; everything else: the call-out to NesWrite
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    ld t1, global_nesburstarmed-global_nesmmc3bias(a3)     ; armed (NesBurstArmed): a $2007 write takes the lean store
+    bnez t1, c65_wr_armed    ; (unit/burst.n64)
+    andi t0, t2, 0xE007      ; (delay slot) the register and the mirror bits, for c65_wr_armed; free on the call-out
+c65_wr_full:                 ; the call-out (c65_wr_armed comes back here for anything it does not take)
+    EndASM
+  CompilerEndIf
+  ASM
     sd ra, global_c65link-global_nesmmc3bias(a3)
     sd t2, global_c65ea-global_nesmmc3bias(a3)
     sd a0, global_c65value-global_nesmmc3bias(a3)
@@ -2234,6 +2269,11 @@ c65_wr_kept:
     ld ra, global_c65link-global_nesmmc3bias(a3)
     jr ra
     nop
+  EndASM
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE = 0
+    XIncludeFile "../n64/unit/burst.n64"   ; the armed burst's lean store, hot (the trace build has it in the cold part)
+  CompilerEndIf
+  ASM
 
     ; --- publish and reload the guest state around a call-out ---------------
 c65_out:                     ; leaf, before a call-out: the globals the device code reads (PC,
@@ -2328,7 +2368,17 @@ c65_restore:                 ; a3 = global_nesmmc3bias: the caller's registers b
     ;   CpuCycles+NesStall : NesStall=0 : NesRunStart=CpuCycles : Budget=n : Left=n : CpuInWindow=1 : go on
 c65_wend:
     jal c65_publish          ; the whole guest state, as c65_end publishes it
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesmmc3bias(a3)   ; (delay slot) the window ends: the armed burst ends
+    EndASM
+  CompilerElse
+    ASM
     nop
+    EndASM
+  CompilerEndIf
+  ASM
     la t0, global_cpucycles
     ld t1, global_nesrunstart-global_cpucycles(t0)
     ld t2, global_budget-global_cpucycles(t0)
@@ -2605,6 +2655,11 @@ c65_end:
       or a7, fp, zero
     EndASM
   CompilerEndIf
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesmmc3bias(a3)   ; the window ends (a stop): the armed burst ends
+    EndASM
+  CompilerEndIf
   ASM
     jal c65_publish
     nop
@@ -2680,6 +2735,13 @@ c65_poll:                    ; LDA / BIT abs whose device read ended the window
     slt t0, t0, t1
     beqz t0, c65_poll_done
     nop
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesmmc3bias(a3)   ; a compiled poll call: the armed burst ends
+    EndASM
+  CompilerEndIf
+  ASM
     jal c65_out
     nop
     jal nescurrentpoll       ; NesLoopRule = NesCurrentPoll(acc in a0)
@@ -3233,6 +3295,13 @@ c65_shape_charge:            ; leaf: t0 = count, t1 = cycles a poll, a0 = instru
     jr ra
     sd a0, 0(t1)
 c65_shape_status:            ; a0 = NesPollStatusDone(), the state published and reloaded
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesmmc3bias(a3)   ; a compiled status read: the armed burst ends
+    EndASM
+  CompilerEndIf
+  ASM
     sd ra, global_c65link-global_nesmmc3bias(a3)
     or t2, a1, zero          ; Ea = PC, as the reference's taken branch left it
     jal c65_out
@@ -3280,6 +3349,9 @@ c65_jmp_go:
     b c65_next
     daddiu a2, a2, -3
   EndASM
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE
+    XIncludeFile "../n64/unit/burst.n64"     ; the armed burst's lean store: in the trace build it lies here, cold (the
+  CompilerEndIf                              ; trace's own hot bytes leave no room for it in the hot span)
   XIncludeFile "../n64/unit/cold_slot.n64"   ; the cold slot: the mapper module's cold part (mapper modules)
   ASM
 

@@ -14,6 +14,13 @@ u_neswrite:
     andi a0, a0, 0xFFFF
     andi a1, a1, 0xFF
     la t0, global_nesopenbus
+  EndASM
+  CompilerIf #NES_CPU_ASM And #NES_RDP_SHOW
+    ASM
+    sd zero, global_nesburstarmed-global_nesopenbus(t0)  ; every bus write: the armed burst ends (cpu6502.n64)
+    EndASM
+  CompilerEndIf
+  ASM
     sltiu t1, a0, 0x2000
     bnez t1, nes_mmc3_bus_write_ram
     sd a1, 0(t0)
@@ -135,15 +142,37 @@ nes_mmc3_bus_write_stamp:
       srl t2, t2, 2                   ; 1 or 0
       subu t1, t1, t2
       addiu t1, t1, 1                 ; the increment: 32 or 1
-      addu t1, t8, t1
-      andi t1, t1, 0x1000
-      bnez t1, nes_mmc3_ppu_synced    ; the increment takes v to $3000: A12 would rise
-      nop
+      addu t2, t8, t1
+      andi t2, t2, 0x1000
+      bnez t2, nes_mmc3_ppu_synced    ; the increment takes v to $3000: A12 would rise
+      sd t1, 24(sp)                   ; (delay slot) the increment, for the armed word below
       jal u_ppuregwrite               ; PpuRegWrite(7, value): PpuBus, u_ppucut (returns: rendering off), u_ppuwrite, v
       ld a1, 16(sp)
+    EndASM
+    CompilerIf #NES_CPU_ASM
+      ASM
+      ; THE ARMED BURST (cpu6502.n64, NesBurstArmed; unit/burst.n64): C held at this write, so it holds at the core's
+      ; next $2007 write if nothing comes between; the core's lean store takes that write while the word is set.
+      ; Armed only with the MMC3 module (CartMapper = 4), whose PPU-bus notice the lean store leaves out.
+      ld t1, 24(sp)                   ; the increment
+      la t0, global_cartmapper
+      ld t2, 0(t0)
+      xori t2, t2, 4
+      bnez t2, nes_mmc3_ppu_burst_done   ; another module: not armed
+      ld ra, 0(sp)                    ; (delay slot)
+      sd t1, global_nesburstarmed-global_cartmapper(t0)
+nes_mmc3_ppu_burst_done:
+      jr ra                           ; no sync, no notice (a no-op under C), no close
+      daddiu sp, sp, 32
+      EndASM
+    CompilerElse
+      ASM
       ld ra, 0(sp)                    ; no sync, no notice (a no-op under C), no close
       jr ra
       daddiu sp, sp, 32
+      EndASM
+    CompilerEndIf
+    ASM
 nes_mmc3_ppu_synced:
       ld a0, 8(sp)
     EndASM
@@ -291,6 +320,14 @@ u_ppuwrite:
     nop
     j mapperchrwrite
     nop
+  EndASM
+  CompilerIf #NES_CPU_ASM And #NES_RDP_SHOW
+    ASM
+nes_mmc3_ppu_armed_entry:           ; the armed burst's entry (unit/burst.n64): a0 the name-table address, a1 the value,
+    sd ra, 0(sp)                    ; the 48-byte frame made by the caller with the value at 16(sp); its link stored here
+    EndASM
+  CompilerEndIf
+  ASM
 nes_mmc3_ppu_ciram_write:
     la t0, global_mapntslots
     srl t1, a0, 10
