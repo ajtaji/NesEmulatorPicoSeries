@@ -194,10 +194,26 @@ Measured (2026-12-22, the console record cartridge, no input, 4,200 fields; "bef
 | UxROM board, name tables | 22.3, 23.7, 17.8, 19.2 ms | 17.4 ms for the second, the others under 16.64 | 32 | 28 | 7 | 7 |
 | Reference game | 21.9, 21.2 ms | under 12, 16.6 ms | 3 | 0 | 0 | 0 |
 
-"At most" is the worst work of the frame's second, which the record keeps when a frame is not over budget. The UxROM board's other frames over budget are its pattern-table uploads, which no batch takes. In the record cartridge most of them came out slower, by up to 2.9 ms, and a few faster: their instructions are the same, but there the CHR pair routine and the drain were laid out at other addresses. In the shipped cartridge none of the routines a pattern-table write runs outside the unit moved.
+"At most" is the worst work of the frame's second, which the record keeps when a frame is not over budget. The UxROM board's other frames over budget are its pattern-table uploads, which no batch takes. As first built the batch made most of them slower, by up to 2.9 ms: the next part.
 
 Proof, against the tree with the section above: the guest digest, every shown picture's hash, the checkpoints, the final picture and the WAV identical for the reference game (fixed input, 3,600 guest frames: 780 batches, 9,765 turns), the CNROM game (no input, 4,050 guest frames: 806 batches, 9,684 turns) and the UxROM game (the same: 1,057 batches, 12,095 turns). Hot spans unchanged: shipped 16,336, trace 16,304, record 16,288 bytes.
 
 **The test of the rarer forms.** The three games run the loop with increment 1 and 9-cycle turns only. `tests/make_fill_test.py <out.nes> [--vertical]` writes a cartridge of our own (NROM, hand-written 6502, either fixed mirroring) for the rest: 36 numbered sections - DEX and DEY; the counter starting at 0, 1, 2 and every value from 3 to 40; increment 32; a branch that crosses a page and the two placements just beside it; v reaching `$3000` and running through `$3EFF` into the palette; the same bytes again; a `$2002` read between two fills; the frame's edge inside a fill with NMI off, with NMI on and with an NMI that switches itself off; the APU's frame interrupt possible, a DMC sample playing and rendering on (no batch); and the near misses (INX, INY, a NOP more, BPL, STX, `$2006`, a mirror of `$2007`, the loop in RAM, the loop over the end of an 8 KB slot). Each section leaves a marker byte where the PPU's address ended, a sum over `$2000`-`$2FFF` read back, the read buffer, the flags and the counters, in RAM and at the end on the screen.
 
 The checking build prints the batches by kind (`NES FILL KINDS`, `NES FILL ENDS`: batches, then turns). On the test, 400 guest frames, the same for both mirrorings: 1,289 batches, 15,482 turns - increment 1: 1,278 / 15,370, increment 32: 11 / 112; 9-cycle turns: 1,240 / 14,926, 10-cycle: 49 / 556; DEX: 1,138 / 13,887, DEY: 151 / 1,595; ended by the window: 1,182 / 14,747, by the counter: 106 / 729, by v's bound: 1 / 6; with Left = 1 after it, the least there can be: 4 / 35. Guest digest, every shown picture, the final picture and the WAV are identical to the tree without the batch.
+
+**A loop the batch does not take.** The same loop fills pattern tables, so an upload brings hundreds of its turns a frame to the recogniser, all refused. As first built each refusal ran the batch's tests, which lay on the I-cache sets of the bus's write path (`nes_mmc3_bus_write`, `u_ppuwrite`), and threw it out every turn. Two changes: `c65_bne_shape` asks at once whether v is in a name table, on lines it already took, and refuses a pattern-table fill there; and the batch is placed at 12416 modulo 16 KB, on the sets of the device reads, which a loop of writes never runs.
+
+Measured (2026-12-22, the shipped cartridge unmodified, the UxROM game without input, one run each; the emulator counts the cache misses by the word `WorkerFrames`, so a frame lies between the same two guest cycles in each build). Cache-miss time of the first upload frames, ms:
+
+| Guest frame | Without the batch | As first built | Now |
+|---|---:|---:|---:|
+| 5 | 9.99 | 12.05 | 10.00 |
+| 6 | 11.03 | 13.53 | 11.01 |
+| 7 | 11.53 | 14.13 | 11.52 |
+| 8 | 10.91 | 13.53 | 10.90 |
+| 9 | 9.62 | 10.69 | 9.63 |
+
+The CPU's working time over the same 53 guest frames: 729.7, 738.8, 720.0 ms. In the record cartridge, whose layout differs, the upload frames are -0.3 to 2.4 ms below the first build (median 1.3) and between 0.8 below and 0.9 ms above the tree without the batch (median 0.5 above). Underruns there 7, 7, 4; the CNROM and the reference game keep no frame over 16.64 ms.
+
+Proof, against the tree without the batch: the three games as above and both images of the test, every digest, picture hash, final picture and WAV identical, with the same batches and turns by kind. Hot spans unchanged.

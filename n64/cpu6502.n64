@@ -2999,23 +2999,35 @@ c65_bne_shape:               ; BNE -6: the LDA $2002 / INX / BNE wait (t1 = Base
   EndASM
   CompilerIf #NES_RDP_SHOW
     ASM
+    ; STA abs: the name-table fill loop, n turns at once (unit/fillbatch.n64) - but only with v in a name table, asked
+    ; here: the same loop fills pattern tables, a game's upload runs hundreds of its turns a frame, and each must leave
+    ; on the lines this test already took
     xori a0, t2, 0x8D
-    beqz a0, c65_fill_batch  ; STA abs: the name-table fill loop, n turns at once (unit/fillbatch.n64)
+    bnez a0, c65_bne_lda
+    ld a0, global_ppuv-global_nesmmc3bias(a3)
+    andi a0, a0, 0x3000
+    xori a0, a0, 0x2000
+    beqz a0, c65_fill_batch
+    nop
+    EndASM
+  CompilerElse
+    ASM
+    b c65_bne_lda
     nop
     EndASM
   CompilerEndIf
   ASM
+c65_bne_plain:               ; not the wait: the taken branch's last two cycles (as c65_shape_done)
+    b c65_next
+    daddiu a2, a2, -2
+c65_bne_lda:
     xori t2, t2, 0xAD
     bnez t2, c65_bne_plain   ; not LDA abs
     slti t0, a2, 13
     bnez t0, c65_bne_plain   ; Left > 12
     nop
-    bgtz s6, c65_bne_wait    ; X > 0: the rest of the pattern and the time
+    blez s6, c65_bne_plain   ; X > 0: the rest of the pattern and the time
     nop
-c65_bne_plain:               ; not the wait: the taken branch's last two cycles (as c65_shape_done)
-    b c65_next
-    daddiu a2, a2, -2
-c65_bne_wait:
     jal c65_shape_now        ; t0 = now, true when now < PpuStatusDeadline
     sd t1, global_c65count-global_nesmmc3bias(a3)
     beqz a0, c65_shape_done

@@ -9,7 +9,7 @@
 ; (unit/write.n64) is proven here, so each of the n writes is one the burst applies with no sync and no window end; and
 ; n is bounded so that Left stays above 0 after the last turn, so the CPU window ends where it would have ended, and
 ; everything that can become due is acted on at a window's end only.
-; IN: a1 the loop's head (the STA), t0 its host address, t1 the address after the BNE, a2 Left before the BNE's last two
+; IN: v in a name table (c65_bne_shape asked), a1 the loop's head (the STA), t0 its host address, t1 the address after the BNE, a2 Left before the BNE's last two
 ; cycles, the core's registers live. t1, t2, a0, a4-a7 scratch until the batch is certain; then t8, fp, v0, v1 (all set
 ; by the last turn) and ra (no link is live in a handler) as well.
 ; THE PLAIN TWIN:
@@ -27,20 +27,71 @@
 ;     EndIf
 ;   EndIf
   ASM
-c65_fill_batch:
+    ; THE PLACE: 12416 modulo 16 KB, the I-cache sets of the bus's device reads (unit/write.n64, u_nesreaddev). A loop
+    ; that only writes $2007 never runs those, so the tests below can fail on every turn of a loop the batch does not
+    ; take without throwing the write path out of the cache (measured: on the write path's sets they cost a pattern
+    ; upload 2 ms a frame). The tests that fail for a whole loop come first and fit those sets.
+    .alignabs 16384, 12416
+c65_fill_batch:                      ; v is in a name table (c65_bne_shape)
     lbu t2, 1(t0)
     xori t2, t2, 0x07
     bnez t2, c65_bne_plain
     lbu t2, 2(t0)
     xori t2, t2, 0x20
     bnez t2, c65_bne_plain           ; STA $2007
-    lbu t2, 4(t0)
+    or a4, t0, zero                  ; (delay slot) the loop's host address
+    ; condition C, as unit/write.n64's burst tests it (its comment says why each term), but v's terms: c65_bne_shape
+    ; and the bound below. The core runs inside a CPU window by construction, tested all the same.
+    la t0, global_mapirq
+    ld a5, 0(t0)
+    ld t2, global_workerirq-global_mapirq(t0)
+    or a5, a5, t2
+    ld t2, global_dmcbytes-global_mapirq(t0)
+    or a5, a5, t2
+    ld t2, global_mapa12-global_mapirq(t0)
+    or a5, a5, t2
+    ld t2, global_ppumask-global_mapirq(t0)
+    andi t2, t2, 24
+    or a5, a5, t2
+    ld a0, global_ppuctrl-global_mapirq(t0)
+    andi t2, a0, 128
+    or a5, a5, t2
+    bnez a5, c65_bne_plain
+    andi a0, a0, 4                   ; PPUCTRL bit 2
+    la t0, global_nesmmc3apuclock
+    ld a5, global_apuinhibit-global_nesmmc3apuclock(t0)
+    ld t2, global_apufive-global_nesmmc3apuclock(t0)
+    or a5, a5, t2
+    beqz a5, c65_bne_plain
+    nop
+    la t0, global_cpucycles
+    ld t2, global_cpuinwindow-global_cpucycles(t0)
+    beqz t2, c65_bne_plain
+    ld a5, global_workernmi-global_cpucycles(t0)
+    ld t2, global_nesseennmi-global_cpucycles(t0)
+    bne a5, t2, c65_bne_plain
+    nop
+    ; the module's PPU-bus notice must do nothing for these writes: MMC3's with A12 low and MapA12 = 0, or a plain return
+    la t0, global_cartmapper
+    ld t0, 0(t0)
+    xori t0, t0, 4
+    beqz t0, c65_fb_module
+    nop
+    la t0, u_mappera12
+    lw t0, 0(t0)
+    lui t2, 0x03E0
+    ori t2, t2, 8                    ; jr ra
+    bne t0, t2, c65_bne_plain
+    nop
+c65_fb_module:
+    ; the rest of the loop, and the turns there are
+    lbu t2, 4(a4)
     xori t2, t2, 0xD0
     bnez t2, c65_bne_plain
-    lbu t2, 5(t0)
+    lbu t2, 5(a4)
     xori t2, t2, 0xFA
     bnez t2, c65_bne_plain           ; BNE -6
-    lbu a7, 3(t0)                    ; the step
+    lbu a7, 3(a4)                    ; the step
     xori t2, a7, 0xCA
     beqz t2, c65_fb_counter          ; DEX: the counter is X
     or a5, s6, zero
@@ -59,56 +110,8 @@ c65_fb_counter:
     addiu a5, a5, -1                 ; the counter's turns but the last: the ordinary dispatch ends the loop
     slti t2, a5, 2
     bnez t2, c65_bne_plain
-    nop
-    ; condition C, as unit/write.n64's burst tests it (its comment says why each term), but its increment term: the
-    ; bound below. The core runs inside a CPU window by construction, tested all the same.
-    la t0, global_cpucycles
-    ld t1, global_cpuinwindow-global_cpucycles(t0)
-    beqz t1, c65_bne_plain
-    ld t1, global_workernmi-global_cpucycles(t0)
-    ld t2, global_nesseennmi-global_cpucycles(t0)
-    bne t1, t2, c65_bne_plain
-    nop
-    la t0, global_mapirq
-    ld t1, 0(t0)
-    ld t2, global_workerirq-global_mapirq(t0)
-    or t1, t1, t2
-    ld t2, global_dmcbytes-global_mapirq(t0)
-    or t1, t1, t2
-    ld t2, global_mapa12-global_mapirq(t0)
-    or t1, t1, t2
-    ld t2, global_ppumask-global_mapirq(t0)
-    andi t2, t2, 24
-    or t1, t1, t2
-    ld a0, global_ppuctrl-global_mapirq(t0)
-    andi t2, a0, 128
-    or t1, t1, t2
-    bnez t1, c65_bne_plain
-    andi a0, a0, 4                   ; PPUCTRL bit 2
-    la t0, global_nesmmc3apuclock
-    ld t1, global_apuinhibit-global_nesmmc3apuclock(t0)
-    ld t2, global_apufive-global_nesmmc3apuclock(t0)
-    or t1, t1, t2
-    beqz t1, c65_bne_plain
-    nop
     ld t1, global_ppuv-global_nesmmc3bias(a3)
-    andi t2, t1, 0x3000
-    xori t2, t2, 0x2000
-    bnez t2, c65_bne_plain           ; v not in a name table
     andi t1, t1, 0x0FFF
-    ; the module's PPU-bus notice must do nothing for these writes: MMC3's with A12 low and MapA12 = 0, or a plain return
-    la t0, global_cartmapper
-    ld t0, 0(t0)
-    xori t0, t0, 4
-    beqz t0, c65_fb_module
-    nop
-    la t0, u_mappera12
-    lw t0, 0(t0)
-    lui t2, 0x03E0
-    ori t2, t2, 8                    ; jr ra
-    bne t0, t2, c65_bne_plain
-    nop
-c65_fb_module:
     addiu t2, zero, 0x0FFF
     subu t2, t2, t1
     srl t1, a0, 2                    ; 1: the increment is 32
