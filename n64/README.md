@@ -155,3 +155,13 @@ Measured (2026-12-22, the console record cartridge from power-on without input, 
 | CNROM board | 1 | 1 | 21 | 21 | 16.624 ms | 16.624 ms |
 
 The five left on the MMC1 board are in the first 12 frames, around power-on uploads that take 38 to 47 ms each. The UxROM board's are in or just after uploads of 22 to 33 ms. The work a frame is unchanged. Proof: with the reference game's fixed input, 3,600 guest frames, the guest digest, the checkpoints, the final picture and the 4,791,340-byte WAV are identical to the tree before the change, both with the show check and without it (where 12 pictures are left out), and with the show check every frame's picture hash is identical. The hot spans are unchanged: shipped 16,336, trace 16,304, record 16,288 bytes.
+
+## The wait-loop test reads the first byte first
+
+Every taken `BNE -6` is tested for the `LDA $2002 / INX / BNE` wait, which the core runs as a batch (`c65_bne_shape`). The test asked for the time before it looked at the loop's first byte. That code lies on the I-cache sets of the bus write's hot lines, and the common name-table fill, `STA $2007 / DEX / BNE`, also ends in `BNE -6`: every turn of a fill threw the write path out of the cache and was thrown out by it. The first byte is now read before the time, and a loop that is not the wait leaves at once.
+
+What is recognised has not changed. A loop was taken, and is taken, when all of these hold: idle batching on, X above 0, more than 12 cycles left, PC in `$8000`-`$FFFA` with the six bytes in one 8 KB slot, the time before the status deadline, and the bytes `AD 02 20 E8 D0 FA`. Each test only reads (the scratch words the time and the pointer leave are set again by whoever uses them), so their order cannot change the set.
+
+Measured (2026-12-22, the console record cartridge, no input, before and after in the same emulator): the CNROM game's four fill frames 29.9, 26.9, 29.7 and 26.9 ms -> 21.5, 19.7, 21.7 and 19.7; the UxROM game's six name-table fills 18.9 to 28.0 ms -> two under 16.64 and 17.8 to 23.7; underruns 1 -> 0 and 8 -> 7. In the record cartridge only, the reference game's fill frame went from 19.6 to 21.9 ms: there the armed store lies in the cold part, which moved onto more of the name-table store's cache sets. The shipped cartridge keeps that store in the hot span, where nothing moved. The next section removes most of either.
+
+Proof, against the parent: the guest digest, every shown picture's hash, the checkpoints, the final picture and the WAV identical for the reference game (fixed input, 3,600 guest frames), the CNROM and the UxROM game (no input, 4,050 guest frames each). Hot spans unchanged: shipped 16,336, trace 16,304, record 16,288 bytes.

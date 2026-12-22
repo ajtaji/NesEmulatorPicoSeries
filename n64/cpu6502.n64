@@ -2969,22 +2969,40 @@ c65_irq_none:
   ASM
     ; --- the batching shapes, continued (0-500 cycles a guest frame) ---
 c65_bne_shape:               ; BNE -6: the LDA $2002 / INX / BNE wait (t1 = Base)
+    ; THE FIRST PATTERN BYTE BEFORE THE TIME (LDA abs, $AD). Every taken BNE -6 comes here, and most are not the wait:
+    ; the common name-table fill (STA $2007 / DEX / BNE) is one a turn. c65_shape_now, _ptr and _done lie on the
+    ; I-cache sets of u_neswrite's hot lines (unit/write.n64), so a turn that went through them threw the write path
+    ; out of the cache and the write threw them out, 280 cycles a turn (measured). The wait is recognised when ALL the tests
+    ; hold; each only reads (c65_shape_now's and _ptr's stores are scratch, set again by whoever reads them), so their
+    ; order cannot change which loops are taken. A loop that is not the wait leaves from here, by c65_bne_plain.
     la t0, global_nesidleenabled
     ld t0, 0(t0)
-    beqz t0, c65_shape_done
+    beqz t0, c65_bne_plain
     nop
-    blez s6, c65_shape_done  ; X > 0
+    blez s6, c65_bne_plain   ; X > 0
     slti t0, a2, 13
-    bnez t0, c65_shape_done  ; Left > 12
+    bnez t0, c65_bne_plain   ; Left > 12
     andi t0, a1, 0x8000
-    beqz t0, c65_shape_done  ; PC >= $8000
+    beqz t0, c65_bne_plain   ; PC >= $8000
     ori t0, zero, 0xFFFB
     sltu t0, a1, t0
-    beqz t0, c65_shape_done  ; PC <= $FFFA
+    beqz t0, c65_bne_plain   ; PC <= $FFFA
     andi t0, a1, 0x1FFF
     sltiu t0, t0, 0x1FFB
-    beqz t0, c65_shape_done  ; (PC & $1FFF) <= $1FFA: every pattern byte in PC's 8 KB slot
+    beqz t0, c65_bne_plain   ; (PC & $1FFF) <= $1FFA: every pattern byte in PC's 8 KB slot
+    srl t0, a1, 10
+    andi t0, t0, 0x18        ; PC's 8 KB slot x 8 (c65_shape_ptr's address, without its store)
+    addu t0, t0, a3
+    ld t0, 0(t0)
+    addu t0, t0, a1
+    lbu t2, 0(t0)
+    xori t2, t2, 0xAD
+    beqz t2, c65_bne_wait    ; LDA abs: the rest of the pattern and the time
     nop
+c65_bne_plain:               ; not the wait: the taken branch's last two cycles (as c65_shape_done)
+    b c65_next
+    daddiu a2, a2, -2
+c65_bne_wait:
     jal c65_shape_now        ; t0 = now, true when now < PpuStatusDeadline
     sd t1, global_c65count-global_nesmmc3bias(a3)
     beqz a0, c65_shape_done
