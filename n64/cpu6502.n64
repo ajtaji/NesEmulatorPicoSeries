@@ -2270,8 +2270,8 @@ c65_wr_kept:
     jr ra
     nop
   EndASM
-  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE = 0
-    XIncludeFile "../n64/unit/burst.n64"   ; the armed burst's lean store, hot (the trace build has it in the cold part)
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE = 0 And #NES_CONSOLE_RECORD = 0
+    XIncludeFile "../n64/unit/burst.n64"   ; the armed burst's lean store, hot (the trace and record builds: the cold part)
   CompilerEndIf
   ASM
 
@@ -3349,9 +3349,9 @@ c65_jmp_go:
     b c65_next
     daddiu a2, a2, -3
   EndASM
-  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE
-    XIncludeFile "../n64/unit/burst.n64"     ; the armed burst's lean store: in the trace build it lies here, cold (the
-  CompilerEndIf                              ; trace's own hot bytes leave no room for it in the hot span)
+  CompilerIf #NES_RDP_SHOW And (#NES_CPU_TRACE Or #NES_CONSOLE_RECORD)
+    XIncludeFile "../n64/unit/burst.n64"     ; the armed burst's lean store: in the trace and record builds it lies here,
+  CompilerEndIf                              ; cold (their own hot bytes leave no room for it in the hot span)
   XIncludeFile "../n64/unit/cold_slot.n64"   ; the cold slot: the mapper module's cold part (mapper modules)
   ASM
 
