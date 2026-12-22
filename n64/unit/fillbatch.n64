@@ -1,0 +1,378 @@
+; unit/fillbatch.n64 - THE NAME-TABLE FILL LOOP AS A BATCH: STA $2007 / DEX (or DEY) / BNE back to the STA
+; Part of the CPU core's cold part (cpu6502.n64, #NES_RDP_SHOW builds). Entered from c65_bne_shape, where every taken
+; BNE -6 comes, with the first pattern byte found to be $8D. It leaves by c65_bne_plain (not a loop it takes, nothing
+; changed) or by c65_next (n turns done).
+;
+; WHAT: n whole turns of the loop in one go. WHY: a game that clears its name tables with rendering off runs 2,000-3,000
+; turns of it in one frame, and a turn cost ~700-1,000 cycles through the dispatch and the bus.
+; WHY THE GUEST SEES NOTHING OF IT: n64/README.md, "The fill loop as a batch", point by point. In short: condition C
+; (unit/write.n64) is proven here, so each of the n writes is one the burst applies with no sync and no window end; and
+; n is bounded so that Left stays above 0 after the last turn, so the CPU window ends where it would have ended, and
+; everything that can become due is acted on at a window's end only.
+; IN: a1 the loop's head (the STA), t0 its host address, t1 the address after the BNE, a2 Left before the BNE's last two
+; cycles, the core's registers live. t1, t2, a0, a4-a7 scratch until the batch is certain; then t8, fp, v0, v1 (all set
+; by the last turn) and ra (no link is live in a handler) as well.
+; THE PLAIN TWIN:
+;   If bytes(PC + 1..2) = $07 $20 And byte(PC + 3) = $CA (X) Or $88 (Y) And bytes(PC + 4..5) = $D0 $FA
+;     T = 9 + Bool(the BNE's next address is on another page than PC)
+;     inc = 1, or 32 when PPUCTRL bit 2
+;     If condition C And (CartMapper = 4 Or the module's a12 entry is a plain return)
+;       n = Min((Left - 2 - 1) / T, counter - 1, ($0FFF - (PpuV & $0FFF)) / inc)
+;       If n >= 2
+;         For k = 0 To n - 1 : PpuWrite(PpuV + k * inc, A) : Next        ; the name-table path: CIRAM, the log, the aliases
+;         PpuV + n * inc : PpuBus = A : BgCacheAddr = -1 : RgbLastKey = -1
+;         counter - n : FN = counter : FZ = counter : OpenBus = $FA : AccessPhase = 3
+;         Left - n * T : NesInstructions + 3 * n
+;       EndIf
+;     EndIf
+;   EndIf
+  ASM
+c65_fill_batch:
+    lbu t2, 1(t0)
+    xori t2, t2, 0x07
+    bnez t2, c65_bne_plain
+    lbu t2, 2(t0)
+    xori t2, t2, 0x20
+    bnez t2, c65_bne_plain           ; STA $2007
+    lbu t2, 4(t0)
+    xori t2, t2, 0xD0
+    bnez t2, c65_bne_plain
+    lbu t2, 5(t0)
+    xori t2, t2, 0xFA
+    bnez t2, c65_bne_plain           ; BNE -6
+    lbu a7, 3(t0)                    ; the step
+    xori t2, a7, 0xCA
+    beqz t2, c65_fb_counter          ; DEX: the counter is X
+    or a5, s6, zero
+    xori t2, a7, 0x88
+    bnez t2, c65_bne_plain           ; neither DEX nor DEY
+    or a5, s7, zero                  ; DEY: the counter is Y
+c65_fb_counter:
+    xor t1, t1, a1
+    srl t1, t1, 8
+    sltu t1, zero, t1
+    addiu a6, t1, 9                  ; T: STA 4, DEX 2, BNE taken 3, one more when the branch crosses a page
+    daddiu a4, a2, -3                ; Left after this BNE, less 1: Left must stay above 0 after the last turn
+    sll t1, a6, 1
+    slt t2, a4, t1
+    bnez t2, c65_bne_plain           ; not two turns left in the window
+    addiu a5, a5, -1                 ; the counter's turns but the last: the ordinary dispatch ends the loop
+    slti t2, a5, 2
+    bnez t2, c65_bne_plain
+    nop
+    ; condition C, as unit/write.n64's burst tests it (its comment says why each term), but its increment term: the
+    ; bound below. The core runs inside a CPU window by construction, tested all the same.
+    la t0, global_cpucycles
+    ld t1, global_cpuinwindow-global_cpucycles(t0)
+    beqz t1, c65_bne_plain
+    ld t1, global_workernmi-global_cpucycles(t0)
+    ld t2, global_nesseennmi-global_cpucycles(t0)
+    bne t1, t2, c65_bne_plain
+    nop
+    la t0, global_mapirq
+    ld t1, 0(t0)
+    ld t2, global_workerirq-global_mapirq(t0)
+    or t1, t1, t2
+    ld t2, global_dmcbytes-global_mapirq(t0)
+    or t1, t1, t2
+    ld t2, global_mapa12-global_mapirq(t0)
+    or t1, t1, t2
+    ld t2, global_ppumask-global_mapirq(t0)
+    andi t2, t2, 24
+    or t1, t1, t2
+    ld a0, global_ppuctrl-global_mapirq(t0)
+    andi t2, a0, 128
+    or t1, t1, t2
+    bnez t1, c65_bne_plain
+    andi a0, a0, 4                   ; PPUCTRL bit 2
+    la t0, global_nesmmc3apuclock
+    ld t1, global_apuinhibit-global_nesmmc3apuclock(t0)
+    ld t2, global_apufive-global_nesmmc3apuclock(t0)
+    or t1, t1, t2
+    beqz t1, c65_bne_plain
+    nop
+    ld t1, global_ppuv-global_nesmmc3bias(a3)
+    andi t2, t1, 0x3000
+    xori t2, t2, 0x2000
+    bnez t2, c65_bne_plain           ; v not in a name table
+    andi t1, t1, 0x0FFF
+    ; the module's PPU-bus notice must do nothing for these writes: MMC3's with A12 low and MapA12 = 0, or a plain return
+    la t0, global_cartmapper
+    ld t0, 0(t0)
+    xori t0, t0, 4
+    beqz t0, c65_fb_module
+    nop
+    la t0, u_mappera12
+    lw t0, 0(t0)
+    lui t2, 0x03E0
+    ori t2, t2, 8                    ; jr ra
+    bne t0, t2, c65_bne_plain
+    nop
+c65_fb_module:
+    addiu t2, zero, 0x0FFF
+    subu t2, t2, t1
+    srl t1, a0, 2                    ; 1: the increment is 32
+    sll t0, t1, 2
+    addu a0, t0, t1                  ; a0 = the increment's shift, 5 or 0
+    srlv t2, t2, a0                  ; the writes whose increment leaves v below $3000
+    ddiv a4, a6
+    mflo a4                          ; the turns that end inside the window
+    slt t1, a5, a4
+    beqz t1, c65_fb_min
+    nop
+    or a4, a5, zero
+c65_fb_min:
+    slt t1, t2, a4
+    beqz t1, c65_fb_n
+    nop
+    or a4, t2, zero
+c65_fb_n:
+    slti t1, a4, 2
+    bnez t1, c65_bne_plain
+    nop
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    ; ---- THE TRACE'S FOLDS OF THE n TURNS (checking build). The digest folds every instruction and every device write
+    ; at its own guest cycle; a batch runs none one at a time, so they are folded here, in the order and with the
+    ; values the dispatch would have given: first the BNE that brought us here (its c65_next has not run), then for
+    ; each turn the write (as nes_mmc3_bus_write_timed), the STA, the DEX / DEY and the BNE. Each event carries its
+    ; own cycle, so one past a slice's end opens the next slice, inside a batch as anywhere (nes_trace_store). The
+    ; registers are put back afterwards and the batch below computes them itself: a wrong count, cycle or flag there is
+    ; folded by the next instruction and by every one after it. The BNE of the last turn is not folded again at
+    ; c65_next: its NesInstructions is the last one folded.
+    ; Frame: 0 n, 8 T, 16 the step's opcode, 24 PC, 32 Left, 40 NesInstructions, 48 X, 56 Y, 64 FN, 72 FZ, 80 shift.
+    daddiu sp, sp, -96
+    sd a4, 0(sp)
+    sd a6, 8(sp)
+    sd a7, 16(sp)
+    sd a1, 24(sp)
+    sd a2, 32(sp)
+    sd t3, 40(sp)
+    sd s6, 48(sp)
+    sd s7, 56(sp)
+    sd t8, 64(sp)
+    sd fp, 72(sp)
+    sd a0, 80(sp)
+    la t0, global_nesfillbatches
+    ld t1, 0(t0)
+    daddiu t1, t1, 1
+    sd t1, 0(t0)
+    la t0, global_nesfillturns
+    ld t1, 0(t0)
+    daddu t1, t1, a4
+    sd t1, 0(t0)
+    or t2, a4, zero                  ; the turns to fold (the folds keep t0, t1, t2, a0, a3)
+    daddiu a2, a2, -2                ; the BNE's last two cycles
+    or a4, s5, zero
+    or a5, s6, zero
+    or a6, s7, zero
+    jal nescputracestep              ; the BNE that brought us here
+    or a7, fp, zero
+c65_fb_fold:
+    sd a2, global_left-global_nesmmc3bias(a3)
+    addiu v0, zero, 3
+    sd v0, global_accessphase-global_nesmmc3bias(a3)
+    ori a0, zero, 0x2007
+    jal nescputracewrite             ; the write: address, value, the cycle, the phase
+    andi a1, s5, 0xFF
+    ld a1, 24(sp)
+    addiu a1, a1, 3                  ; the STA done
+    daddiu a2, a2, -4
+    daddiu t3, t3, 1
+    andi v1, s5, 0xFF
+    or a4, s5, zero
+    or a5, s6, zero
+    or a6, s7, zero
+    jal nescputracestep
+    or a7, fp, zero
+    ld v1, 16(sp)                    ; the step's opcode, on the bus
+    addiu a1, a1, 1
+    daddiu a2, a2, -2
+    daddiu t3, t3, 1
+    xori t0, v1, 0xCA
+    bnez t0, c65_fb_fold_y
+    nop
+    addiu s6, s6, -1
+    andi s6, s6, 0xFF
+    b c65_fb_fold_step
+    or fp, s6, zero
+c65_fb_fold_y:
+    addiu s7, s7, -1
+    andi s7, s7, 0xFF
+    or fp, s7, zero
+c65_fb_fold_step:
+    or t8, fp, zero
+    or a4, s5, zero
+    or a5, s6, zero
+    or a6, s7, zero
+    jal nescputracestep
+    or a7, fp, zero
+    ld a1, 24(sp)                    ; the BNE taken: PC at the head, 3 cycles (4 across a page), its offset on the bus
+    ld t0, 8(sp)
+    addiu t0, t0, -6
+    dsubu a2, a2, t0
+    daddiu t3, t3, 1
+    addiu v1, zero, 0xFA
+    or a4, s5, zero
+    or a5, s6, zero
+    or a6, s7, zero
+    jal nescputracestep
+    or a7, fp, zero
+    addiu t2, t2, -1
+    bnez t2, c65_fb_fold
+    nop
+    ld a4, 0(sp)
+    ld a6, 8(sp)
+    ld a7, 16(sp)
+    ld a2, 32(sp)
+    ld t3, 40(sp)
+    ld s6, 48(sp)
+    ld s7, 56(sp)
+    ld t8, 64(sp)
+    ld fp, 72(sp)
+    ld a0, 80(sp)
+    daddiu sp, sp, 96
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_CONSOLE_RECORD
+    ASM
+    la t0, global_nesrect            ; the console record's PPU bus writes (NesRecT(8)): n more
+    ld t1, 64(t0)
+    daddu t1, t1, a4
+    sd t1, 64(t0)
+    EndASM
+  CompilerEndIf
+  ASM
+    ; ---- the core's registers after n turns (t8 / fp / v0 / v1 at the end: the stores use them) ----
+    multu a4, a6
+    mflo t1
+    dsubu a2, a2, t1                 ; Left - n x T
+    sll t1, a4, 1
+    addu t1, t1, a4
+    daddu t3, t3, t1                 ; NesInstructions + 3n
+    xori t1, a7, 0xCA
+    bnez t1, c65_fb_y
+    nop
+    b c65_fb_stepped
+    subu s6, s6, a4                  ; X - n (n < X: no wrap)
+c65_fb_y:
+    subu s7, s7, a4                  ; Y - n
+c65_fb_stepped:
+    sd a7, global_c65value-global_nesmmc3bias(a3)        ; the step's opcode, for the flags at the end
+    andi a6, s5, 0xFF                ; the byte
+    ; ---- the PPU's scalars after n writes ----
+    sd a6, global_ppubus-global_nesmmc3bias(a3)
+    daddiu t0, zero, -1
+    sd t0, global_bgcacheaddr-global_nesmmc3bias(a3)
+    sd t0, global_rgblastkey-global_nesmmc3bias(a3)
+    ld t1, global_ppuv-global_nesmmc3bias(a3)
+    sllv t0, a4, a0
+    daddu t0, t1, t0
+    sd t0, global_ppuv-global_nesmmc3bias(a3)            ; v + n x the increment (bit 14 as it was: no carry reaches it)
+    andi t1, t1, 0x0FFF              ; t1 = v's name-table bits
+    sd a0, global_c65count-global_nesmmc3bias(a3)        ; the increment's shift
+    addiu a5, zero, 1
+    sllv a5, a5, a0                  ; the increment
+    ; ---- the bytes, one 1 KB table at a time (a page's CIRAM slot and its aliases are the same over it) ----
+c65_fb_page:                         ; t1 = v & $0FFF, a4 = the writes left
+    srl t0, t1, 7
+    andi t0, t0, 0x18
+    la t2, global_mapntslots
+    daddu t2, t2, t0
+    ld t8, 0(t2)                     ; the table's CIRAM slot
+    andi v1, t1, 1023                ; the offset in it
+    addiu t0, zero, 1023
+    subu t0, t0, v1
+    ld t2, global_c65count-global_nesmmc3bias(a3)
+    srlv t0, t0, t2
+    addiu ra, t0, 1                  ; the writes from here to the table's end
+    slt t0, a4, ra
+    beqz t0, c65_fb_m
+    nop
+    or ra, a4, zero
+c65_fb_m:                            ; ra = m, the writes in this table
+    subu a4, a4, ra
+    sd a4, global_c65ea-global_nesmmc3bias(a3)
+    sllv t0, ra, t2
+    addu t1, t1, t0
+    sd t1, global_c65link-global_nesmmc3bias(a3)         ; v & $0FFF for the next table
+    ; CIRAM and the write log (unit/write.n64, nes_mmc3_ppu_ciram_write): a byte that does not change stores nothing
+    sll fp, t8, 10
+    addu fp, fp, v1                  ; the CIRAM offset
+    la t2, global_mapciram
+    daddu t2, t2, fp
+    la a7, global_nesntlog
+    ld t1, 0(a7)                     ; the log's room
+    or v0, ra, zero
+c65_fb_byte:
+    lbu t0, 0(t2)
+    beq t0, a6, c65_fb_same
+    nop
+    sb a6, 0(t2)
+  EndASM
+  CompilerIf #NES_CONSOLE_RECORD
+    ASM
+    srl t0, fp, 6                    ; the record's name-table mark: the 64-byte block written (NesNtDirty)
+    daddiu a0, zero, 1
+    dsllv a0, a0, t0
+    la t0, global_nesntdirty
+    ld a4, 0(t0)
+    or a4, a4, a0
+    sd a4, 0(t0)
+    EndASM
+  CompilerEndIf
+  ASM
+    daddiu t1, t1, -1
+    bltz t1, c65_fb_same             ; no room: not stored, the room goes on below 0 (as one at a time)
+    sll t0, fp, 8
+    or t0, t0, a6                    ; the entry
+    ld a4, 8(a7)
+    daddiu a4, a4, 4
+    andi a4, a4, 0xFFF
+    sd a4, 8(a7)
+    lw a0, 20(a7)                    ; the ring (KSEG1)
+    daddu a0, a0, a4
+    sw t0, 0(a0)                     ; uncached
+c65_fb_same:
+    addiu v0, v0, -1
+    daddu t2, t2, a5
+    bnez v0, c65_fb_byte
+    addu fp, fp, a5
+    sd t1, 0(a7)
+    ; the Nt image of every logical table on that slot. Nt is CIRAM through the slots at every moment, so a byte that did
+    ; not change is written with the value it has.
+    la a7, global_nt
+    daddu a7, a7, v1
+    la t2, global_mapntslots
+    addiu fp, t2, 32
+c65_fb_alias:
+    ld t0, 0(t2)
+    bne t0, t8, c65_fb_alias_next
+    addiu t2, t2, 8
+    or v0, ra, zero
+    or t1, a7, zero
+c65_fb_alias_byte:
+    sb a6, 0(t1)
+    addiu v0, v0, -1
+    bnez v0, c65_fb_alias_byte
+    daddu t1, t1, a5
+c65_fb_alias_next:
+    bne t2, fp, c65_fb_alias
+    addiu a7, a7, 1024
+    ld a4, global_c65ea-global_nesmmc3bias(a3)
+    bgtz a4, c65_fb_page
+    ld t1, global_c65link-global_nesmmc3bias(a3)
+    ; ---- the flags, the phase and the bus of the last turn ----
+    ld t0, global_c65value-global_nesmmc3bias(a3)
+    xori t0, t0, 0xCA
+    beqz t0, c65_fb_flags
+    or fp, s6, zero
+    or fp, s7, zero
+c65_fb_flags:
+    or t8, fp, zero                  ; N and Z from the counter
+    addiu v0, zero, 3                ; the STA's access phase
+    addiu v1, zero, 0xFA             ; the BNE's offset, the last byte on the bus
+    b c65_next
+    daddiu a2, a2, -2                ; the last two cycles of the BNE that brought us here
+  EndASM

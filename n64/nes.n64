@@ -546,6 +546,9 @@ EndProcedure
 CompilerEndIf
 CompilerIf #VERIFY_FRAME>0
 Procedure NesHostFrameEnd(lastFrame.i)                ; the checkpoint frame
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM And #NES_RDP_SHOW
+    LpmDebugPrint("NES FILL BATCHES "+Str(NesFillBatches)+" TURNS "+Str(NesFillTurns))   ; unit/fillbatch.n64
+  CompilerEndIf
   HostDrainCapture() : LpmDebugPrint("NES CHECKPOINT "+Str(lastFrame))
 EndProcedure
 CompilerEndIf

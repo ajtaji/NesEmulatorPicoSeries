@@ -119,6 +119,9 @@ Global C65Link.i, C65Ea.i, C65Value.i, C65Count.i, C65Fetch.i
 ; u_neswrite. Every other place that syncs or touches a device is reached only through one of those (the run loop and the
 ; host run between windows, and every window starts after a c65_wend or a c65_end).
 Global NesBurstArmed.i
+CompilerIf #NES_CPU_TRACE
+  Global NesFillBatches.i, NesFillTurns.i  ; the checking build's counts: fill batches run, the turns they covered
+CompilerEndIf
 
 ; THE HOT UNIT'S PIN (diagnosis note N.70). The VR4300's I-cache is 16 KB, direct-mapped, 32-byte lines: an
 ; instruction's set is its address bits 5-13. The unit's hot span fills almost every set, so where any OTHER hot code
@@ -2978,10 +2981,6 @@ c65_bne_shape:               ; BNE -6: the LDA $2002 / INX / BNE wait (t1 = Base
     la t0, global_nesidleenabled
     ld t0, 0(t0)
     beqz t0, c65_bne_plain
-    nop
-    blez s6, c65_bne_plain   ; X > 0
-    slti t0, a2, 13
-    bnez t0, c65_bne_plain   ; Left > 12
     andi t0, a1, 0x8000
     beqz t0, c65_bne_plain   ; PC >= $8000
     ori t0, zero, 0xFFFB
@@ -2996,8 +2995,21 @@ c65_bne_shape:               ; BNE -6: the LDA $2002 / INX / BNE wait (t1 = Base
     ld t0, 0(t0)
     addu t0, t0, a1
     lbu t2, 0(t0)
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    xori a0, t2, 0x8D
+    beqz a0, c65_fill_batch  ; STA abs: the name-table fill loop, n turns at once (unit/fillbatch.n64)
+    nop
+    EndASM
+  CompilerEndIf
+  ASM
     xori t2, t2, 0xAD
-    beqz t2, c65_bne_wait    ; LDA abs: the rest of the pattern and the time
+    bnez t2, c65_bne_plain   ; not LDA abs
+    slti t0, a2, 13
+    bnez t0, c65_bne_plain   ; Left > 12
+    nop
+    bgtz s6, c65_bne_wait    ; X > 0: the rest of the pattern and the time
     nop
 c65_bne_plain:               ; not the wait: the taken branch's last two cycles (as c65_shape_done)
     b c65_next
@@ -3367,6 +3379,9 @@ c65_jmp_go:
     b c65_next
     daddiu a2, a2, -3
   EndASM
+  CompilerIf #NES_RDP_SHOW
+    XIncludeFile "../n64/unit/fillbatch.n64" ; the name-table fill loop as a batch (from c65_bne_shape)
+  CompilerEndIf
   CompilerIf #NES_RDP_SHOW And (#NES_CPU_TRACE Or #NES_CONSOLE_RECORD)
     XIncludeFile "../n64/unit/burst.n64"     ; the armed burst's lean store: in the trace and record builds it lies here,
   CompilerEndIf                              ; cold (their own hot bytes leave no room for it in the hot span)
