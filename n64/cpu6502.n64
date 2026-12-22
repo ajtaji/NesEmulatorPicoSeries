@@ -121,6 +121,7 @@ Global C65Link.i, C65Ea.i, C65Value.i, C65Count.i, C65Fetch.i
 Global NesBurstArmed.i
 CompilerIf #NES_CPU_TRACE
   Global NesFillBatches.i, NesFillTurns.i  ; the checking build's counts: fill batches run, the turns they covered
+  Global Dim NesFillKind.i(20)             ; the same by kind, a pair each (unit/fillbatch.n64, c65_fb_kind)
 CompilerEndIf
 
 ; THE HOT UNIT'S PIN (diagnosis note N.70). The VR4300's I-cache is 16 KB, direct-mapped, 32-byte lines: an

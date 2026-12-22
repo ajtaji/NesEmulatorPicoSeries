@@ -154,6 +154,51 @@ c65_fb_n:
     sd t8, 64(sp)
     sd fp, 72(sp)
     sd a0, 80(sp)
+    ; the batch's kinds (NesFillKind, a pair of batches and turns each): 0 increment 1, 1 increment 32; 2 a turn of 9
+    ; cycles, 3 of 10; 4 DEX, 5 DEY; ended 6 by the window, 7 by the counter, 8 by v's bound (the first that gives n, in
+    ; that order); 9 with Left = 1 after it, the least there can be
+    jal c65_fb_kind
+    sltu t1, zero, a0
+    jal c65_fb_kind
+    addiu t1, a6, -7
+    xori t1, a7, 0xCA
+    sltu t1, zero, t1
+    jal c65_fb_kind
+    addiu t1, t1, 4
+    daddiu a7, a2, -3
+    ddiv a7, a6
+    mflo a7                          ; the window's bound
+    addiu t1, zero, 6
+    beq a7, a4, c65_fb_kind_end
+    nop
+    addiu t1, zero, 7
+    beq a5, a4, c65_fb_kind_end      ; the counter's
+    nop
+    addiu t1, zero, 8
+c65_fb_kind_end:
+    jal c65_fb_kind
+    nop
+    multu a4, a6
+    mflo t1
+    daddiu a7, a2, -3
+    bne a7, t1, c65_fb_kinds_done    ; Left - 2 - n x T = 1
+    nop
+    jal c65_fb_kind
+    addiu t1, zero, 9
+    b c65_fb_kinds_done
+    nop
+c65_fb_kind:                         ; leaf: kind t1, one batch and its a4 turns more (t0, t1)
+    la t0, global_nesfillkind
+    sll t1, t1, 4
+    daddu t0, t0, t1
+    ld t1, 0(t0)
+    daddiu t1, t1, 1
+    sd t1, 0(t0)
+    ld t1, 8(t0)
+    daddu t1, t1, a4
+    jr ra
+    sd t1, 8(t0)
+c65_fb_kinds_done:
     la t0, global_nesfillbatches
     ld t1, 0(t0)
     daddiu t1, t1, 1

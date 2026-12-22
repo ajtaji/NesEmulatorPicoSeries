@@ -548,6 +548,8 @@ CompilerIf #VERIFY_FRAME>0
 Procedure NesHostFrameEnd(lastFrame.i)                ; the checkpoint frame
   CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM And #NES_RDP_SHOW
     LpmDebugPrint("NES FILL BATCHES "+Str(NesFillBatches)+" TURNS "+Str(NesFillTurns))   ; unit/fillbatch.n64
+    LpmDebugPrint("NES FILL KINDS INC1 "+Str(NesFillKind(0))+" "+Str(NesFillKind(1))+" INC32 "+Str(NesFillKind(2))+" "+Str(NesFillKind(3))+" T9 "+Str(NesFillKind(4))+" "+Str(NesFillKind(5))+" T10 "+Str(NesFillKind(6))+" "+Str(NesFillKind(7))+" DEX "+Str(NesFillKind(8))+" "+Str(NesFillKind(9))+" DEY "+Str(NesFillKind(10))+" "+Str(NesFillKind(11)))
+    LpmDebugPrint("NES FILL ENDS WINDOW "+Str(NesFillKind(12))+" "+Str(NesFillKind(13))+" COUNTER "+Str(NesFillKind(14))+" "+Str(NesFillKind(15))+" V "+Str(NesFillKind(16))+" "+Str(NesFillKind(17))+" LEFT1 "+Str(NesFillKind(18))+" "+Str(NesFillKind(19)))
   CompilerEndIf
   HostDrainCapture() : LpmDebugPrint("NES CHECKPOINT "+Str(lastFrame))
 EndProcedure
