@@ -105,11 +105,14 @@ nes_mmc3_bus_write_stamp:
       ld t2, global_workernmi-global_cpucycles(t0)
       ld t3, global_nesseennmi-global_cpucycles(t0)
       beqz t1, nes_mmc3_ppu_synced    ; outside a CPU window
-      xor t2, t2, t3
-      bnez t2, nes_mmc3_ppu_synced    ; an NMI edge not yet taken
       andi t1, a0, 7
       xori t1, t1, 7
       bnez t1, nes_mmc3_ppu_synced    ; not $2007
+      ld t8, global_ppuv-global_cpucycles(t0)   ; v
+      sltiu t1, t8, 0x2000
+      bnez t1, nes_pattern_write      ; a pattern-table write: its own condition, no sync (unit/upload.n64); in: t0, t2, t8
+      xor t2, t2, t3                  ; (delay slot) not 0: an NMI edge not yet taken
+      bnez t2, nes_mmc3_ppu_synced
       nop
       la t3, global_mapirq
       ld t1, 0(t3)                    ; MapIrq

@@ -10,6 +10,7 @@
 ;               with CHR-RAM runs both.
 ;   sets 48-51  c65_bne_shape, c65_bne_plain: the slot's end (MMC3's register write), the interrupt's rare half.
 ;   sets 52-55  ppu_cut_off: rendering off only; the split lines' record, which is there too, needs rendering on.
+;   sets 56-61  nes_pattern_write: the slot's last lines (MMC3's PPU-bus notice and work-RAM write); its boards are not MMC3.
 ; (They lay on sets 128-138, 148-159, 325-329 and 291-295: the opcode slots, the time advance, c65_wend.)
   CompilerIf #NES_UNIT
   CompilerIf #NES_CPU_ASM
@@ -132,4 +133,166 @@ ppu_cut_off_new:
     b ppu_cut_lined                 ; it enters the palette: the band ends before the move
     nop
     EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW               ; (the reference core's holder too: it runs the same bus)
+; ======================================================================================================================
+; nes_pattern_write - A PATTERN-TABLE WRITE WITHOUT THE SYNC (n64/README.md, "Pattern writes on the burst: the argument").
+; WHAT: a $2007 write with v below $2000 is applied at once: the bus latch, the two host caches, the CHR-RAM byte with its
+; decoded row and pair word, v's increment. The PPU and the APU stay where they were, as they do over code that touches no
+; device; the CPU window ends after the write as it always did (nes_mmc3_bus_write_close, then c65_wend), so the window grid,
+; and with it every interrupt, is the same by construction.
+; THE CONDITION, asked at every write (nothing is remembered): rendering off; NMI off and no edge waiting; no DMC sample
+; playing; NTSC; a board whose PPU-bus notice and PPU ticks do nothing (nes_pattern_boards, or MMC1 outside SUROM's split
+; state, MapIrqEnable = 0). Anything else goes on at nes_mmc3_ppu_synced, as before.
+; THE ONE DUTY OF THE SYNC KEPT: both horizons to -1. A status poll's horizon left standing would make the next window ends
+; skip their catch-up, and a frame interrupt falling due there would be taken late.
+; IN: from u_neswrite, inside a CPU window: t0 = @CpuCycles, t2 = WorkerNmi ! NesSeenNmi, t8 = v (< $2000), a1 the value,
+; a2 the stamp, the 32-byte frame (0 ra, 8 the address, 16 the value). OUT: through nes_mmc3_bus_write_close.
+; NesPatternBoard: 0 not asked yet, 1 plain, 2 MMC1, 3 no. Set at the first pattern write (the cartridge's mapper does not
+; change); it lies beside BgCacheAddr, on the line every PPU write stores to.
+; THE PLAIN TWIN:
+;   If PpuMask & 24 = 0 And PpuCtrl & 128 = 0 And WorkerNmi = NesSeenNmi And DmcBytes = 0 And CartPal = 0 And
+;      (board plain Or (CartMapper = 1 And MapIrqEnable = 0))
+;     NesStatusHorizon = -1 : NesCpuHorizon = -1 : BgCacheAddr = -1 : RgbLastKey = -1 : PpuBus = value
+;     v = PpuV : PpuV = v + 1 (or 32, PPUCTRL bit 2) : If ChrWritable : MapperChrWrite(v, value) : EndIf : CpuEndWindow()
+;   Else : the synced path : EndIf
+; ======================================================================================================================
+  CompilerIf #NES_CPU_ASM
+  ASM
+    .alignabs 16384, 1792
+  EndASM
+  CompilerEndIf
+  ASM
+nes_pattern_write:
+    bnez t2, nes_pw_nmi
+    ld t1, global_ppumask-global_cpucycles(t0)
+    andi t1, t1, 24
+    bnez t1, nes_pw_render
+    ld t3, global_ppuctrl-global_cpucycles(t0)
+    andi t1, t3, 128
+    bnez t1, nes_pw_nmi
+    ld t1, global_dmcbytes-global_cpucycles(t0)
+    bnez t1, nes_pw_dmc
+    ld t1, global_cartpal-global_cpucycles(t0)
+    bnez t1, nes_pw_pal
+    ld t1, global_nespatternboard-global_cpucycles(t0)
+    addiu t1, t1, -1
+    bnez t1, nes_pw_ask             ; MMC1, or not asked yet, or no
+    daddiu t1, zero, -1
+nes_pw_go:                          ; t1 = -1
+    sd t1, global_nesstatushorizon-global_cpucycles(t0)   ; as the sync revoked them
+    sd t1, global_nescpuhorizon-global_cpucycles(t0)
+    sd t1, global_bgcacheaddr-global_cpucycles(t0)
+    sd t1, global_rgblastkey-global_cpucycles(t0)
+    sd a1, global_ppubus-global_cpucycles(t0)
+    andi t3, t3, 4                  ; PPUCTRL bit 2: the increment is 32
+    beqz t3, nes_pw_step
+    addiu t1, t8, 1                 ; (delay slot) v + 1 ...
+    addiu t1, t8, 32                ; ... or + 32: at most $201F, no wrap
+nes_pw_step:
+    sd t1, global_ppuv-global_cpucycles(t0)
+  EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+    jal nes_pw_count                ; checking build: 0 taken; 6 of them with an interrupt waiting; 7 with CHR-ROM
+    move v1, zero
+    ld t1, global_workerirq-global_cpucycles(t0)
+    beqz t1, nes_pw_counted
+    nop
+    jal nes_pw_count
+    addiu v1, zero, 48
+nes_pw_counted:
+    ld t1, global_chrwritable-global_cpucycles(t0)
+    bnez t1, nes_pw_counted_rom
+    nop
+    jal nes_pw_count
+    addiu v1, zero, 56
+nes_pw_counted_rom:
+    EndASM
+  CompilerEndIf
+  ASM
+    ld t1, global_chrwritable-global_cpucycles(t0)
+    beqz t1, nes_pw_close           ; CHR-ROM: the write goes nowhere
+    nop
+    jal u_mapperchrwrite            ; (keeps the stack; the frame holds the caller's ra)
+    move a0, t8
+nes_pw_close:
+    j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
+    nop
+nes_pw_ask:
+    ld t1, global_nespatternboard-global_cpucycles(t0)
+    beqz t1, nes_pw_board           ; the first pattern write
+    addiu t1, t1, -2
+    bnez t1, nes_pw_no              ; a board whose notice or ticks do something
+    ld t1, global_mapirqenable-global_cpucycles(t0)
+    bnez t1, nes_pw_no              ; MMC1 in the split state: the PRG half follows v's bit 12
+    nop
+    b nes_pw_go
+    daddiu t1, zero, -1
+nes_pw_board:                       ; NesPatternBoard from CartMapper, then the test again
+    ld t1, global_cartmapper-global_cpucycles(t0)
+    addiu t3, zero, 1
+    beq t1, t3, nes_pw_board_set
+    addiu v0, zero, 2               ; (delay slot) MMC1
+    la v1, nes_pattern_boards
+nes_pw_board_next:
+    lw t3, 0(v1)
+    bltz t3, nes_pw_board_set       ; the list's end: no
+    addiu v0, zero, 3               ; (delay slot)
+    bne t3, t1, nes_pw_board_next
+    daddiu v1, v1, 4                ; (delay slot)
+    addiu v0, zero, 1
+nes_pw_board_set:
+    sd v0, global_nespatternboard-global_cpucycles(t0)
+    b nes_pattern_write
+    nop
+  EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+nes_pw_render:
+    b nes_pw_refused
+    addiu v1, zero, 8
+nes_pw_nmi:
+    b nes_pw_refused
+    addiu v1, zero, 16
+nes_pw_dmc:
+    b nes_pw_refused
+    addiu v1, zero, 24
+nes_pw_pal:
+    b nes_pw_refused
+    addiu v1, zero, 32
+nes_pw_no:
+    addiu v1, zero, 40
+nes_pw_refused:
+    jal nes_pw_count
+    nop
+    j nes_mmc3_ppu_synced
+    nop
+nes_pw_count:                       ; a leaf: NesPatternCount(v1 / 8) + 1 (v0, a3, v1)
+    la v0, global_nespatterncount
+    daddu v0, v0, v1
+    ld a3, 0(v0)
+    daddiu a3, a3, 1
+    jr ra
+    sd a3, 0(v0)
+    EndASM
+  CompilerElse
+    ASM
+nes_pw_render:
+nes_pw_nmi:
+nes_pw_dmc:
+nes_pw_pal:
+nes_pw_no:
+    j nes_mmc3_ppu_synced           ; the sync, then the write, as before
+    nop
+    EndASM
+  CompilerEndIf
+  ; THE BOARDS, by mapper number: the latch boards (modules/discrete.n64) and the simple boards (modules/board.n64) but 68,
+  ; whose notice drops writes to its name-table ROM. build.py reads this list and refuses a build in which it is not exactly
+  ; the modules whose slot entries +16 (PPU ticks) and +24 (PPU-bus notice) are plain returns.
+  ASM
+    .align 4
+nes_pattern_boards:
+    .word 0, 2, 3, 7, 11, 66, 8, 13, 34, 41, 71, 79, 113, 144, 228, 232, 0xFFFFFFFF
+  EndASM
   CompilerEndIf

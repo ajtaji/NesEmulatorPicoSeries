@@ -252,9 +252,9 @@ When the emulator stops (a bad opcode or a worker error) the whole screen turns 
 
 ## Pattern writes on the burst: the argument
 
-Not built yet. This is what a `$2007` write below `$2000` (CHR-RAM) may stop doing at once, why the guest cannot tell, and what stays as it is. The tests and the digest it will be held to are below.
+This is what a `$2007` write below `$2000` (CHR-RAM) may stop doing at once, why the guest cannot tell, and what stays as it is. Step B1 is built (`nes_pattern_write`, `unit/upload.n64`); step B2 is not. The tests and the digest it will be held to are below.
 
-**What it is worth now** (shipped cartridge, after the cache sets above; cycles a write by routine from the profile, the gains reasoned):
+**What it was expected to be worth** (shipped cartridge, after the cache sets above; cycles a write by routine from the profile, the gains reasoned; what B1 gave is at the end):
 
 | Cycles a write | MMC1 board | UxROM board |
 |---|---:|---:|
@@ -276,7 +276,9 @@ At 93.75 cycles a microsecond: MMC1, 2,117 writes a frame, 30.4 ms today, B1 -7.
 1. inside a CPU window, `$2007` or a mirror, v below `$2000`;
 2. rendering off (PPUMASK bits 3-4 clear); NMI off and none pending; NTSC;
 3. no DMC sample playing (`DmcBytes` = 0);
-4. a board whose PPU-bus notice and PPU ticks both do nothing: the latch boards, the simple boards but the one with the name-table ROM, MMC1 while `MapIrqEnable` is 0 (not SUROM's split state).
+4. a board whose PPU-bus notice and PPU ticks both do nothing. By mapper number: 0, 2, 3, 7, 11, 66 (`modules/discrete.n64`) and 8, 13, 34, 41, 71, 79, 113, 144, 228, 232 (`modules/board.n64`; its 68, the name-table ROM board, is not among them). The list is in the code (`nes_pattern_boards`), and `build.py` refuses a build in which it is not exactly the modules whose two slot entries are plain returns. And mapper 1, the MMC1, while `MapIrqEnable` is 0.
+
+*`MapIrqEnable` on the MMC1.* The board has no interrupt. Its module uses the word as the scheduler's gate for one thing (`modules/mmc1.n64`, `mmc1_update`): it is 1 exactly while the PRG is larger than 256 KB, the CHR mode is 4 KB and the two CHR registers differ in bit 4 - the only state in which the PPU's address line A12 picks the PRG half. Both of the module's PPU entries, the ticks and the notice, begin by testing that word and return at once when it is 0; so 0 is the statement that they do nothing, taken from the word they themselves ask. It changes only at a write to the board's registers, which brings every device to itself.
 
 The frame interrupt is not in it, pending or not, I set or clear.
 
@@ -286,10 +288,15 @@ The frame interrupt is not in it, pending or not, I set or clear.
 - *The horizons.* A sync sets `NesStatusHorizon` and `NesCpuHorizon` to -1; a window's end skips its catch-up while one is ahead. The write must still set both to -1, or a poll before it would hide the frame interrupt from the next window ends. This is the one duty of the sync that cannot be dropped.
 - *The window's end.* Kept in B1: Left = 0, `c65_wend` runs. In B2 it is re-opened in place, below.
 - *The band's cut test* (`ppu_cut_off`). With rendering off a cut is due only when v moves into, out of or within the palette. From below `$2000`, plus 1 or 32, it cannot. Not needed.
-- *The register write.* `PpuBus`, the two host caches, v + 1 or 32: kept, written directly.
+- *The register write.* `PpuBus`, the two host caches, v + 1 or 32: kept, written directly. `PpuBus`, the open-bus latch, is a plain value here: it has no time and no decay. It is written by a register write and by a register read, read by a register read (`$2002`'s low five bits, the palette's top two bits, the write-only registers) and by the poll batch's compare; nothing in the PPU's or the APU's advance touches it. So the write and the advance commute on it. (If the latch is ever given a decay, its time must be the write's own cycle, not the sync's.)
 - *The CHR store and the pair word.* Kept, at once, for each changed byte. The pair word waits for the show's queued jobs first (`NesShowDrain`), as today: those jobs belong to bands closed before rendering went off, and closing them was a synced PPUMASK write.
 - *The notice.* A plain return on the boards of 4.
 - *The bus.* `NesOpenBus`, `AccessPhase`: kept.
+
+**The frame's hand-over.** A frame is over for the host in three steps, and only the first two move, by less than a window. (1) The PPU's advance passes line 240: the last band is closed and the picture handed on (`NesShowFrameEnd`). (2) It passes the last line: `WorkerFrames` + 1. (3) The window's end sees `WorkerFrames` changed and leaves for the host (`c65_wend_frame`). Step 3 is at a window's end today too, never at the write, and it is the same window's end: the window is capped at the frame's due, and the catch-up at that end passes the wrap, since `NesMmc3RenderLimit` lies before it. So the host sees the same frame count at the same instruction. Steps 1 and 2 run inside the advance; whether the write or the window's end right behind it asks for that advance, it passes the same lines in the same order with the same state.
+- *The picture:* its bands were closed by synced writes, or are bands with rendering off, which show the backdrop alone. The pattern bytes a queued band reads are safe as before: a write that changes a pair word waits for the queued jobs first.
+- *The sound:* the samples are made from the log of APU writes and frame steps, each entry with its own cycle, and a sample is counted when the APU's clock has passed it. The check points inside the advance (every 16 lines) may count a sample or two sooner or later, so a job for the RSP can be cut elsewhere; the samples and the AI's blocks of 512 are the same bytes.
+- *What may differ:* on the shipped cartridge a picture is left out when the sound's reserve is low, and that is decided by the host's clock. Any change of speed can move it; this one too.
 
 **The pending frame interrupt: why the same instruction.** Interrupts are taken only at a window's end, and CLI, PLP and RTI end a window at once only for the mapper's interrupt (`c65_irq_check`). A frame interrupt pending when I is cleared is therefore taken at the end of the window then open. That window began at the end of the last device access and is 128 cycles long, or shorter by the NMI's or the frame's due, rounded up to an instruction. In B1 every pattern write still ends its window at the same instruction; the next window's length is computed by the same code from the same inputs (the module's constant 128, the dues, which only a sync in a new frame, a PPUCTRL write or a status read changes). So by induction every window begins and ends where it did, and the interrupt with it. The cases of the test, one by one:
 
@@ -327,3 +334,15 @@ The frame interrupt is not in it, pending or not, I set or clear.
 | `--board 4`, both | 400 | 173,807 | E8EC84A497ABEC58 |
 
 Every upload image ends with 0 bad sections. The mirroring changes the guest digest, not the grid. With the grid digest added, the guest digest, pictures, final picture and WAV of the three games and the fill images are the ones before it, and the shipped and the record cartridges are byte for byte the same.
+
+**Step B1 as built** (2026-12-23). Eleven checking runs against the references above: guest digest, every shown picture, final picture, WAV and every line of the grid digest identical, the upload images with 0 bad sections. The checking build prints how the pattern writes went (`NES PATTERN WRITES`):
+
+| Run | Without the sync | of them, an interrupt waiting | Refused: rendering | NMI | DMC | board |
+|---|---:|---:|---:|---:|---:|---:|
+| `make_upload_test.py --board 2`, both | 43,716 | 15,969 | 71 | 34,575 | 256 | 0 |
+| `--board 1`, both | 43,844 | 15,968 | 71 | 34,575 | 256 | 0 |
+| `--board 4`, both | 0 | 0 | 71 | 34,575 | 256 | 44,484 |
+| the UxROM game | 38,592 | 0 | 0 | 0 | 0 | 0 |
+| the fill images, the CNROM and the reference game | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Measured on the shipped cartridge from outside, one run a game and build: a pattern write costs 930 cycles instead of 1,344 on the MMC1 board and 1,320 instead of 1,750 on the UxROM board, all in. Ordinary frames and the fills are unchanged. In the record cartridge the MMC1 game's upload frames 3-7 went from 24.0, 34.0, 33.6, 31.7, 38.1 to 19.1, 22.3, 21.9, 22.7, 31.6 ms and its underruns from 4 to 1; the UxROM game's frames over 16.64 ms from 25 to 12, its worst frame from 28.5 to 21.9 ms, no underrun before or after. Hot span: 16 bytes more (shipped 16,352, 32 to spare).

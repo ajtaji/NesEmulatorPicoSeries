@@ -32,6 +32,7 @@ CODE = [
     ("c65_bne_shape", ("c65_bne_plain", 8), "every taken BNE -6 of a fill or an upload (was on the time advance's)"),
     (("u_mapperchrwrite", "mapperchrwrite"), ("mmc3_chr_write_done", 8), "the CHR-RAM store"),
     (("u_neschrpairat", "neschrpairat"), ("nes_pair_at_done", 8), "the changed row's pair word (was on STA abs's set)"),
+    ("nes_pattern_write", "nes_pw_ask", "a pattern write without the sync"),
     ("c65_fill_batch", "c65_fb_module", "the fill batch's tests, refused once a turn when it cannot run"),
 ]
 # DATA. (variable, bytes, why). The stack is what the write path's frames reach: every build enters the unit at one depth.
@@ -56,6 +57,15 @@ DATA = [
     ("PpuLine", 8, "the raster's line"),
     ("NesMmc3ApuClock", 16, "the APU's clock and limit"),
     ("WorkerClock", 8, "the devices' clock"),
+    ("PpuMask", 8, "the pattern write's condition: rendering"),
+    ("PpuCtrl", 8, "NMI and the increment"),
+    ("DmcBytes", 8, "a sample playing"),
+    ("CartPal", 8, "PAL"),
+    ("MapIrqEnable", 8, "MMC1's split state"),
+    ("ChrWritable", 8, "CHR-RAM"),
+    ("RgbLastKey", 8, "stored at every PPU write"),
+    ("NesStatusHorizon", 8, "revoked at every write"),
+    ("NesCpuHorizon", 8, "the same"),
 ]
 # checked against the stack only: a table a write reads two entries of
 STACK_ONLY = [("NesPairSpread", 512, "the CI4 bytes of four pixels")]

@@ -183,6 +183,20 @@ def check_hot_unit(symbols):
     print(f"NES hot unit: {span} bytes hot span from ${start:08X}, {16384 - span} bytes to spare")
 
 
+def check_pattern_boards(source, built):
+    """The boards a pattern write needs no sync on (unit/upload.n64, nes_pattern_boards) are exactly the modules of this
+    build whose slot entries +16 (the PPU ticks) and +24 (the PPU-bus notice) are plain returns: read from the bytes each
+    module's compile put into the slot. MMC1 is not in the list (its entries test the split state; the code asks it)."""
+    text = source.read_text(encoding="utf-8")
+    row = text[text.index("\nnes_pattern_boards:\n"):].split(".word", 1)[1].splitlines()[0]
+    listed = {int(x, 0) for x in row.split(",")} - {0xFFFFFFFF}
+    plain = {m for m, (hot, _) in built.items() if all(hot[at:at + 4] == b"\x03\xE0\x00\x08" for at in (16, 24))}
+    if listed & set(built) != plain:
+        raise RuntimeError(f"nes_pattern_boards lists {sorted(listed & set(built))}, but the modules with a plain PPU-bus notice "
+                           f"and plain PPU ticks are {sorted(plain)}")
+    print(f"NES pattern writes without the sync: boards {sorted(plain)} and MMC1 outside its split state")
+
+
 IMAGE_BASE = 0x80000400       # the RDRAM image's load address (nes.bin is the image from there)
 
 # THE MAPPER MODULES (mapper-modules design note, sections 2-3): mapper -> the module's source name, modules/<name>.n64
@@ -687,6 +701,7 @@ def build(args, *, controller_trace=()):
                           "the default module's")
             finally:
                 shutil.rmtree(mods, ignore_errors=True)
+            check_pattern_boards(app / "unit" / "upload.n64", built)
             # The store is a cartridge file, outside the RDRAM image: the last compile, with the real store and the
             # default module in place, must give the first compile's RDRAM image and symbols, byte for byte.
             write_settings(carried[0])
