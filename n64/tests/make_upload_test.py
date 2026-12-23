@@ -358,9 +358,9 @@ def finish():
         else:
             op(0xA5, NMODE); br(0xF0, "nback"); op(0xC9, 1); br(0xD0, "nread"); op(0x8D, 7, 0x20); lab("nread"); op(0xAD, 2, 0x20); lab("nback")
         op(0x68); op(0xAA); op(0x68); op(0x40)
-    rows = (n + 1) // 2
-    lab("rowhi"); op(*[(0x2000 + (4 + r) * 32 + 1) >> 8 for r in range(rows)])
-    lab("rowlo"); op(*[(0x2000 + (4 + r) * 32 + 1) & 255 for r in range(rows)])
+    rows = (n + 1) // 2                                                            # (more than 24 rows: the later ones over the first)
+    lab("rowhi"); op(*[(0x2000 + (4 + r % 24) * 32 + 1) >> 8 for r in range(rows)])
+    lab("rowlo"); op(*[(0x2000 + (4 + r % 24) * 32 + 1) & 255 for r in range(rows)])
     lab("exp"); op(*[(1 if s is not None else 0) | (2 if c is not None else 0) for s, c in EXPECT])
     lab("explo"); op(*[(s or 0) & 255 for s, c in EXPECT]); lab("exphi"); op(*[(s or 0) >> 8 for s, c in EXPECT]); lab("expn"); op(*[c or 0 for s, c in EXPECT])
     lab("pal"); op(*([0x0F, 0x30, 0x10, 0x00] * 8))

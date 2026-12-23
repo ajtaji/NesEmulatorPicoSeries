@@ -485,3 +485,129 @@ The record cartridge against B1's before its mend: the MMC1 game's upload frames
 | 13 | 115,665 | FA1EBBDA39801F54 | D726A160CE089820 | 0 | 180-187 |
 
 With that first B1 the guest digest, the grid digest and the sound of all four were the same; only those pictures differed.
+
+## The copy loop as a batch: the argument
+
+Not built yet. An upload is a loop of a load through an index, `STA $2007`, a step, a count and a branch, one byte a turn. This is what n turns of it at once would have to leave exactly as they are.
+
+**The fifth upload frame is not an upload frame.** The MMC1 game's frames 3-7 take 18.0, 17.8, 17.7, 19.8 and 30.0 ms on the record cartridge. Frames 3-6 hold pattern writes and nothing else (~2,100 a frame, one every 14 cycles). Frame 7 ends the upload and clears the name tables: 1,110 name-table writes (the record's count for that frame) take 13.9 ms, ~1,170 cycles each, more than a pattern write; at most ~1,400 pattern writes fit beside them (29,781 cycles less 1,110 turns of 9, by 14) and take the other half. 1,020 of the 1,110 are turns of the six-byte fill: the fill batch is asked at every one and refuses every one, because the frame interrupt is pending with I set, which its condition C excludes; so does the burst, and each write brings every device to itself. The game never stops the frame interrupt. (From the shipped cartridge's profile by picture: `c65_fill_batch` entered 1,020 times, `c65_fb_module` never; `nes_mmc3_ppu_synced` 1,121 times; `u_mapperchrput` 340 times in that picture.) Rendering goes on after it, in frame 8. A copy batch takes ~8 ms off this frame; the rest needs the same step for name-table writes that B1 was for pattern writes. See "What it is worth".
+
+**The grammar.** By a static search of 857 cartridges, 224 of them with CHR-RAM: loops with one load through an index, one `STA $2007`, one or two index steps, at most one compare or memory counter, one branch back. 212 of the 224 hold at least one (805 of all). "Holds" does not say which loop carries the patterns. Each row: cartridges with CHR-RAM (all), alone and together with the rows above.
+
+| Form (`(zp),Y`, `abs,X` or `abs,Y`; load, store, then) | Alone | Together | Taken |
+|---|---:|---:|---|
+| INX or INY / BNE | 77 (194) | 77 (194) | yes |
+| INX DEY or INY DEX / BNE | 159 (488) | 177 (556) | yes |
+| INX CPX # or INY CPY # / BNE | 129 (418) | 198 (688) | yes |
+| the same / BCC | 40 (175) | 202 (725) | yes |
+| DEX or DEY / BNE or BPL | 46 (107) | 205 (745) | yes |
+| INX DEY or INY DEX / BPL | 25 (88) | 206 (748) | yes |
+| CPX or CPY with a zero-page byte | 17 (82) | 206 (757) | no: adds none with CHR-RAM |
+| DEC zp as the counter | 28 (91) | 206 (759) | no: writes the zero page, where the pointer lies |
+| `zp,X` as the load | 29 (97) | 206 (765) | no: adds none with CHR-RAM |
+| a step before the load or the store, or the store first | 61 (251) | 212 (805) | no: six cartridges more, another shape of the state |
+
+A turn of a taken form is 13 to 16 cycles, one more when the branch crosses a page and one more when the load does. Also outside: two stores a turn, two steps of the index, a call in the loop, a store by a mirror of `$2007`.
+
+**The UxROM game's loop is not in it.** `LDA (zp),Y / LDX zp / BPL +3 / JSR / STA $2007 / CPY zp / BEQ +3 / INY / BNE`: the call turns the byte's bits round when a flag in the zero page is set. With the flag clear a turn is 25 cycles, and 1,180 writes a frame are just that. No other cartridge of the 857 holds it. It could only be a form of its own.
+
+**Where the batch would hang.** Not on the branch, where the fill batch hangs (`c65_bne_shape`: hot code, and there are 32 bytes left), but on the pattern write itself (`nes_pattern_write`). There B1's condition has just been proven; no other loop pays anything; and the batch begins and ends at the same place, right behind a store. The write that is there is done as today. Then the bytes at PC are read: a step first, else no batch (~5 cycles a write); then the steps, the compare, the branch, whose target must be the load, and behind the load the `STA $2007` that ends where PC stands. All of it in `$8000`-`$FFFF`, in PC's 8 KB slot, through the bank mapped now. The n turns that follow are run as: steps, branch taken, load, store. After the last store the core goes back to its own `nes_mmc3_bus_write_close` and `c65_wend`.
+
+**The window grid: why the fill batch's cut cannot serve.** A name-table write under condition C ends no window; so the fill batch may run while `Left` stays above 0, and every window ends where it did. A pattern write ends the window at every store. The grid of an upload is one window end behind each STA and nothing else, since a turn (at most 18 cycles) is shorter than a window (128). The fill batch's cut would allow no turn at all. So this batch must pass window ends, and the rule is:
+
+> Every window end the batch passes is one at which today's code would do nothing but open the next window of 128 cycles. The last one is not passed: today's code does it.
+
+With e(0) the cycle behind the write that is there and e(k) behind the k-th store after it, the ends passed are e(0) to e(n - 1). What `c65_wend` does at one, and what makes it nothing:
+
+| `c65_wend` | Nothing when | Asked |
+|---|---|---|
+| the catch-up of the PPU (lines 224, 240, 241, the frame's end) | e <= `NesMmc3RenderLimit` | bounds n |
+| the catch-up of the APU: the frame interrupt's due | e < `NesMmc3ApuLimit` | bounds n |
+| the DMC's stalls | no sample plays (B1), `WorkerDmcCycles` = `NesSeenDmc` | once |
+| an NMI edge waiting | NMI off, none pending (B1) | once |
+| an interrupt with I clear | none pending, or I set | once: nothing in the batch raises one, no catch-up being due, or changes I |
+| a guest frame to hand over, a stop | `WorkerFrames` = `NesDeliveredFrame`, not stopped | once: `WorkerFrames` changes in a catch-up only |
+| the next budget | 128: the module's constant on the boards of the list and on MMC1 with `MapIrqEnable` = 0, no sample playing | once |
+| ... capped at the NMI's or the frame's due | e + 128 <= the earlier of `NesNmiDue`, `NesFrameDue` | bounds n |
+| a stall (OAM DMA) added | `NesStall` = 0 | once |
+| the wait-loop rule at PC | none for the address behind the STA: the same address at every end | once |
+
+Both limits must be known (not -1); behind a sync they are not, and the write that finds them so is left to today's code, whose window end computes them. The limits and the dues change in a catch-up, a sync or a register write only, and the batch has none. The bounds rise with e, so the last end passed decides for all.
+
+*What each passed end leaves:* `CpuCycles`, `WorkerClock` and `NesRunStart` = e, both horizons -1, a window of 128. The last ones are overwritten by the last real end but for what it reads: the batch leaves `NesRunStart` = e(n - 1), `Budget` = the cycles from there to the last store less its four, `Left` = 0, `CpuInWindow` = 1. That is the state of a single turn at that point, so the last end finds e(n) by its own sum, and everything due by then - an interrupt falling due in the last turn, line 240 - is acted on there, at the cycle and PC it is today. An interrupt pending with I set stays pending; the window open when a CLI follows is the one opened at the last real end.
+
+*The judge.* The grid digest folds one event a window end. In the checking build the batch folds the ends it passes itself, with the cycle and PC it computed; a wrong count, cycle or missing end differs there at once. That a passed end was truly void it cannot show by a fold of its own, so the checking build also asks, at each, every condition of the table again from the variables, and stops the cartridge if one fails; and what a wrongly passed end would have done (an interrupt, a frame, the PPU's lines) then comes late, which every later event contains.
+
+**What n turns must leave, point by point.**
+
+1. *A* is the last byte loaded. *X and Y:* each step n times, modulo 256. *N and Z:* from the last instruction of the turn that sets them, but the batch ends behind a store, so they are the load's: N and Z of the last byte. *C* is the last compare's (of the turn before the last load), and unchanged without one. V, D, I, S are not touched. The branch is taken n times: n is at most the turns after which it would not be, counted from the register or the compare as it stands: r - 1 for a counter r (0 counts 256) under BNE; ((# - index) modulo 256) - 1 for a compare under BNE; # - index - 1, when the index is below #, under BCC; r for a down-counter below `$80` under BPL. The leaving turn is the ordinary dispatch's.
+2. *Cycles.* The load 4 (`abs`) or 5 (`(zp),Y`), one more when the base's low byte plus the index passes 255; the store 4; a step or compare 2 each; the branch 3, or 4 when the instruction behind it lies on another page than the load. The branch's extra is the same on every turn. The load's begins at one turn, or ends where the index wraps: n is cut there, and the next batch has the other length. Cycles are then n times one number. The instruction count moves n times the turn's.
+3. *The source.* The pointer is read once, its high byte at (zp + 1) and 255; the loop writes no zero page. The address is taken modulo 65,536. Taken: `$8000`-`$FFFF`, through the bank of each 8 KB slot, n cut at the slot's end; `$0000`-`$1FFF`, n cut at each 2 KB mirror's end. Everything else is refused, below. No bank can change: the loop's only store is `$2007`. The loop cannot change its source or itself for the same reason.
+4. *The PPU's address, the read buffer, the latches.* v + n times 1 or 32, by PPUCTRL bit 2; n is cut so that every write has v below `$2000`. The `$2007` read buffer and the address toggle are not touched. `PpuBus` = the last byte. The two host caches -1.
+5. *The CPU's bus.* `NesOpenBus` = the last byte stored, `AccessPhase` = the STA's 3, as behind any store. The load's own values of both are overwritten by the store of its turn.
+6. *The bytes*, in order, each by `u_mapperchrput` as today: the compare, the store, the waiting tile, its flush when another tile begins, the drain in that flush. A flush reads nothing of the CPU's or the devices' clocks. *Per run, not per byte:* the board (`NesPatternBoard`, a constant of the cartridge; `MapIrqEnable`, a mapper write), rendering, NMI, the sample (register writes and catch-ups), `U_LIVE` (set by a cut, cleared by the PPU's advance), `ChrWritable` (the cartridge's), the CHR banks (a mapper write). None of those can happen between two stores of the batch.
+7. *The devices.* They lag, as behind any B1 write, and no longer than today: a passed end moves no device either. The PPU is brought on at the same window end as today, since the batch cannot pass `NesMmc3RenderLimit`; so the lines, the frame's hand-over and the sound's cadence come at the same guest cycle.
+
+**What ends or refuses a batch.** *Refuses*, before anything is changed; the turn runs as today:
+
+| | Why |
+|---|---|
+| any refusal of B1: rendering on, a line held back, NMI on or pending, a sample playing, PAL, the board | the write itself is on the synced path then and never comes to the test |
+| an interrupt pending with I clear | it is taken behind this very store |
+| a limit unknown; fewer than two turns before a bound | nothing to gain, or nothing proven |
+| the loop not whole in PC's 8 KB slot, or in RAM or work RAM | its bytes could lie in another bank or be changed by the program; code in RAM is the one that has self-modified operands |
+| the source at `$2000`-`$7FFF` | a register read acts on a device and ends a window (it is the call-out in the core); expansion space and disabled work RAM answer the open bus; enabled work RAM would be possible (97 of ~4,100 absolute sources) and is left out |
+| a counter or an increment in memory | the loop writes the zero page, perhaps its own pointer |
+| an index step missing, two of one index, a compare of the register that is not stepped | not the grammar |
+
+*Ends* it, at the turn before: the frame interrupt's due; the PPU's lines 224, 240, 241; 128 cycles before the frame's or the NMI's due; the last turn; v reaching `$2000`; the index's page crossing or wrap; the end of the source's 8 KB slot or 2 KB mirror. NMI due cannot arise: with NMI off there is none, and the flag's line is the PPU's. The loop copying the bytes it is made of is no case: they are ROM.
+
+**What it shares with the fill batch:** the reading of the loop through the bank mapped now, the counter's rule, the branch's page, the folds of the trace. The six-byte fill with v below `$2000` (it clears patterns; 190 of the 224 cartridges hold the bytes) fits here with no load: 9 or 10 cycles, A constant.
+
+**What it is worth** (cycles a write, all in, on the shipped cartridge after the deferred decode; the last column reasoned):
+
+| | MMC1 | with the batch | UxROM | with a form of its own |
+|---|---:|---:|---:|---:|
+| the guest's loop | 147 | ~20 | 381 | ~25 |
+| call-out and back | 78 | - | 78 | - |
+| the window's end | 199 | - | 201 | - |
+| the bus write | 80 | - | 104 | - |
+| the sync's rest, the write without the sync | 71 | ~2 | 70 | ~3 |
+| the byte | 36 | 36 | 35 | 35 |
+| the tile's flush | 51 | 51 | 59 | 59 |
+| drain, show | 20 | 20 | 44 | 44 |
+| the rest of the frame | 93 | 93 | 177 | 177 |
+| **all in** | **774** | **~222** | **1,148** | **~343** |
+
+(~20 is a load from the source, the step, the loop of the batch itself; ~2 is ~400 cycles of recognising and bounding, once in ~200 turns.) MMC1, 2,117 writes a frame: 17.5 ms to ~5.0. UxROM, 1,180: 14.4 ms to ~4.3, only with its own form; as the grammar stands the UxROM game gains nothing.
+
+The MMC1 game's frame 7: 30.0 ms, less ~8.3 (1,400 pattern writes at 552 less) = ~21.7. Still over. The 1,110 name-table writes with the interrupt pending are 13.9 ms; the same argument - the write and the lagging advance commute, the horizons to -1, the window's end kept - and the same cut would serve them, by the fill batch's own store: ~13 ms less, ~8 in all. This is not in the order for the copy batch; without it frame 7 stays over the budget. 71 of the 224 cartridges with CHR-RAM show no write that stops the frame interrupt.
+
+**The tests.** `tests/make_copy_test.py <out.nes> [--board 1|2|4]`, 67 sections. MMC3 is there for the refusal.
+
+| Point | Sections |
+|---|---|
+| each of 20 taken forms (load, steps, branch), begun at 15 cycles, 40 turns with the source's page crossed inside | 01-14 |
+| 1 to 20 turns by DEX, DEY and BPL | 15-17 |
+| a page of 256; eight pages through the frame's lines and end, 4 phases | 18, 19 |
+| the index wrapping, with a compare and with its own counter | 1A, 1B |
+| increment 32; v through `$1FFF`; the same bytes again | 1C-1E |
+| the source over a slot's end, from the switched to the fixed bank, in another bank, by a pointer at `$FF` / `$00` | 1F-22 |
+| the source in RAM, its mirror, over the mirrors' edge | 23-25 |
+| the source reaching the PPU's registers, `$5FF8`-`$6007`, the loop's own bytes | 26-28 |
+| the branch over a page at 15 phases; the loop over a slot's end; in RAM, its operand changed between runs and by itself | 29-2C |
+| INC and DEC of the pointer, DEC zp, CPY zp, a step first, the store first, a mirror of `$2007`, two stores, two steps, one turn under BCC and BPL | 2D-31 |
+| the UxROM game's shape, its call taken and not, at 15 phases | 32, 33 |
+| the interrupt pending through 13-, 14- and 15-cycle loops, then 0-95 NOPs and CLI, PLP, RTI | 34-37 |
+| falling due inside: I clear, acknowledged or masked by the handler; I set and CLI after; with pages crossed; 15 phases | 38-3B |
+| NMI at 15 phases; vertical blank passed with NMI off, the flag read behind the copy; a sample playing | 3C-3E |
+| name-table writes with the interrupt pending, by the fill and by a copy, then 0-47 NOPs and CLI; the interrupt due inside a fill | 3F-41 |
+| rendering on; a line held back, at 8 places | 42, 43 |
+
+The references, on the code as it is (400 guest frames; pictures as for the decode test):
+
+| Board | Events | Grid digest | Pictures | Bad sections | Pattern writes without the sync (an interrupt waiting) |
+|---|---:|---|---|---:|---:|
+| 2 | 219,587 | C7D407E81E3451C5 | 15CC239C10CCDF81 | 0 | 87,222 (22,060) |
+| 1 | 220,070 | FA38E22C31A14B6E | 3A743FA9C9C30B83 | 0 | 87,222 (22,059) |
+| 4 | 220,042 | B4B46ED0A3CCAE54 | 186C77CA02D1D1AE | 0 | 0 |
