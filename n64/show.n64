@@ -3136,7 +3136,7 @@ nsst_on:
     jal nesshowrdpadopt
     nop
     jal nesshowrdpmodefill
-    addiu a0, zero, 0x1801           ; (delay slot) LpmRgb16(31, 0, 0)
+    ori a0, zero, 0xF801             ; (delay slot) full red, LpmRgb16(255, 0, 0)
     move a0, zero
     move a1, zero
     addiu a2, zero, 320

@@ -247,3 +247,5 @@ Measured (2026-12-22, the shipped cartridge unmodified, no input, one run a game
 A pattern-table write costs 1,344 cycles instead of 2,207 on the MMC1 board and 1,750 instead of 2,529 on the UxROM board, all in. In the record cartridge the MMC1 game's frames 4-7 went from 39.8, 38.8, 37.6, 46.7 to 34.0, 33.6, 31.7, 38.1 ms and its underruns from 5 to 4, its mean work up by 0.13 ms; the UxROM game's worst frame from 33.4 to 28.5 ms, its underruns from 4 to 0.
 
 Proof: the reference game (fixed input, 3,600 guest frames), the CNROM and UxROM games (4,050) and both images of `tests/make_fill_test.py`: guest digest, every shown picture, checkpoints, final picture, WAV and the batches by kind identical. The stand-alone demo cartridge is byte for byte the one before.
+
+When the emulator stops (a bad opcode or a worker error) the whole screen turns red. It was meant to from the start, but the colour was a tenth of full red, nearly black; since 2026-12-22 it is full red (`NesShowStopped`, `show.n64`).
