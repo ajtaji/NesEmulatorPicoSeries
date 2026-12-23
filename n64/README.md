@@ -816,7 +816,9 @@ The UxROM game on the shipped cartridge, pictures 4-6, cycles a write without th
 
 Pictures more than 0.25 ms longer: the one after the power-on picture (0.28 and 0.24 of 488 and 278 ms), and two groups in which the same work falls on other pictures (UxROM 10-14: 27.49 ms in all before, 27.51 after; 166-167 now, 206-207 before; MMC1 10-11 now, 27-28 before).
 
-Record cartridge, the MMC1 game: no underrun, one frame over 16.64 ms (331: 19.6 to 19.4), mean work 5.09 and 5.09 ms, upload frames 3-6 from 15.9, 7.0, 7.3, 8.5 to 15.1, 7.0, 7.3, 8.5. The UxROM game: **recorded to guest frame 2,280 only**, of 4,140; the N64 emulator the run was made in stopped there with a fault it reports as its own. To there no underrun, one frame over 16.64 ms (659: 17.2 to 17.0), upload frames 5-8 from 14.7, 11.9, 15.3, 11.9 to 14.4, 11.3, 14.7, 11.4, and in every second without an upload the worst frame within 0.01 ms of the build before. Its frames 3999-4015, the other ones over the budget, are not measured in this layout.
+Record cartridge, the MMC1 game: no underrun, one frame over 16.64 ms (331: 19.6 to 19.4), mean work 5.09 and 5.09 ms, upload frames 3-6 from 15.9, 7.0, 7.3, 8.5 to 15.1, 7.0, 7.3, 8.5. The UxROM game, 4,140 guest frames: no underrun, five frames over 16.64 ms as before (659, 3999, 4007, 4011, 4015: 17.2, 16.9, 18.1, 18.2, 17.3 to 17.0, 16.8, 18.0, 18.1, 17.3), mean work 6.84 and 6.84 ms (6.842, 6.835), upload frames 5-8 from 14.7, 11.9, 15.3, 11.9 to 14.4, 11.3, 14.7, 11.4. Four frames are 0.9 to 1.6 ms longer (3055, 3275, 3495, 3935: at most 15.3) and five 0.9 to 1.2 ms shorter (3019, 3235, 3455, 3895, 4115): the field shown late, at other frames again.
+
+*This one record run was made on the N64 emulator's serial RSP path.* Its threaded path, which every other run here used, stops on this cartridge at field 2,378 of 4,200, twice at the same instruction: a fault of the emulator, under repair. To guest frame 2,280, where the stopped run's record ends, the two records are the same word for word in every second's entry, every event and every picture hash. The figures of the full run stand to be confirmed by a threaded run once the emulator is repaired.
 
 ## What the upload steps left open
 
@@ -826,8 +828,8 @@ Record cartridge, the MMC1 game: no underrun, one frame over 16.64 ms (331: 19.6
 
 **Not taken by a batch, or still synced.** MMC1's fills where condition C holds: the fill batch asks for a module whose notice is a plain return, and the armed store is MMC3's only. Loops over the first or last bytes of a slot, code in RAM, sources at `$6000`-`$7FFF`, CPX or CPY with the zero page, DEC counters in the zero page, a step before the load or the store. The UxROM game's own loop, by decision. MMC3 and its variants, MMC2, MMC5, board 68, the boards with an interrupt that counts CPU cycles, PAL, NMI on, a sample playing, rendering on (in vblank too). Stores other than the 4-cycle absolute ones, name-table writes whose window end is kept and the copy batch's last store go to the scheduler's end as before.
 
-**Argued, not built.** Handing the sound on where a window's end is passed or kept: the last build recorded in full has no underrun in either game.
+**Argued, not built.** Handing the sound on where a window's end is passed or kept: neither game's record has an underrun.
 
-**What is left over the budget.** The drain at line 240 in the frame that turns rendering on (UxROM 14, 666, 2332, 2987: up to 8.6 ms of work). The wait for the picture before in frames that animate patterns (3999-4015: up to 18.2 ms in the build before this step). The guest's own loop instructions, 275 cycles a write in the UxROM game.
+**What is left over the budget.** The drain at line 240 in the frame that turns rendering on (UxROM 14, 666, 2332, 2987: up to 8.6 ms of work). The wait for the picture before in frames that animate patterns (3999-4015: up to 18.1 ms). The guest's own loop instructions, 275 cycles a write in the UxROM game.
 
 **Room.** 32 bytes of the hot span in the shipped cartridge, 80 in the record cartridge. In front of the unit some 13.6 KB, in pieces.
