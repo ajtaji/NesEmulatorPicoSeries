@@ -818,8 +818,6 @@ Pictures more than 0.25 ms longer: the one after the power-on picture (0.28 and 
 
 Record cartridge, the MMC1 game: no underrun, one frame over 16.64 ms (331: 19.6 to 19.4), mean work 5.09 and 5.09 ms, upload frames 3-6 from 15.9, 7.0, 7.3, 8.5 to 15.1, 7.0, 7.3, 8.5. The UxROM game, 4,140 guest frames: no underrun, five frames over 16.64 ms as before (659, 3999, 4007, 4011, 4015: 17.2, 16.9, 18.1, 18.2, 17.3 to 17.0, 16.8, 18.0, 18.1, 17.3), mean work 6.84 and 6.84 ms (6.842, 6.835), upload frames 5-8 from 14.7, 11.9, 15.3, 11.9 to 14.4, 11.3, 14.7, 11.4. Four frames are 0.9 to 1.6 ms longer (3055, 3275, 3495, 3935: at most 15.3) and five 0.9 to 1.2 ms shorter (3019, 3235, 3455, 3895, 4115): the field shown late, at other frames again.
 
-*This one record run was made on the N64 emulator's serial RSP path.* Its threaded path, which every other run here used, stops on this cartridge at field 2,378 of 4,200, twice at the same instruction: a fault of the emulator, under repair. To guest frame 2,280, where the stopped run's record ends, the two records are the same word for word in every second's entry, every event and every picture hash. The figures of the full run stand to be confirmed by a threaded run once the emulator is repaired.
-
 ## What the upload steps left open
 
 **Refusals that never fired.** The copy batch's questions asked once a run: a stall, a stop, a frame waiting, an interrupt with I clear, a wait-loop rule. The end behind a single write: a stall, a stop, a frame waiting (I clear and the wait-loop rule have fired in the test images). A name-table write with the interrupt pending and I clear. No copy was ever ended by its source's slot. Of the judge's numbers only 42 and 49 have been seen to fire in a control build.
