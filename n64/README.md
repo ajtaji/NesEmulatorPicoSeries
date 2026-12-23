@@ -380,49 +380,66 @@ It costs two loads and a branch, ~6 cycles in the pattern write itself. On the s
 
 ## The decode deferred: the argument
 
-Not built yet. A byte written into CHR-RAM is decoded at once today, so a tile is decoded once for each of its 16 bytes to be right once. This is what may wait, for whom it must be done, and how the code will know.
+A byte written into CHR-RAM is decoded at once, so a tile is decoded once for each of its 16 bytes to be right once. This is what may wait, for whom it must be done, and how the code knows. (2026-12-23: the readers listed again from the source, and the plan changed from a list of tiles to ONE waiting tile; why is under "What bounds it".)
 
-**What a changed byte produces** (`unit/chrwrite.n64`, `unit/chrpair.n64`): (1) the byte in the CHR image, (2) the byte in each 1 KB window that shows its bank (`NesMapChr`), (3) the decoded row (`NesDecodedBase`), (4) the row in each window that shows the bank (`NesMapPattern`), (5) the row's CI4 word in the tile pairs, uncached, (6) the tile's empty-row byte, uncached; and before 5 and 6 a wait for the show's queued jobs (`NesShowDrain`). **1 and 2 stay at once. 3 to 6 and the wait are what may be put off.**
+**What a changed byte produces** (`unit/chrwrite.n64`, `unit/chrpair.n64`): (1) the byte in the CHR image, (2) the byte in each 1 KB window that shows its bank (`NesMapChr`), (3) the decoded row (`NesDecodedBase`), (4) the row in each window that shows the bank (`NesMapPattern`), (5) the row's CI4 word in the tile pairs, uncached (`NesChrPairBase`), (6) the tile's empty-row byte, uncached (`NesChrMaskBase`), (7) the row serials of the old renderer (`NesVideoSerial`, `NesVideoReset`); and before 5 and 6 a wait for the show's queued jobs (`NesShowDrain`). **1 stays at once. 2 to 7 and the wait are put off.**
 
-**Every reader of 3 to 6.**
+**The rule.** One tile may wait: its place in the CHR image and one bit for each of its rows that changed (`NesChrPendTile`, `NesChrPendRows`). It is brought up to date - THE FLUSH, `u_chrflush` - at the first of:
 
-| Reader | Reads | When |
+1. a changed byte in another tile (before that tile starts to wait);
+2. a PPUMASK write that sets bit 3 or 4, before the write is applied and before the band cut it makes;
+3. a `$2007` read, before it reads (2 is late too);
+4. the write itself, when rendering is on or a line is held back (`U_LIVE` not 0): then the row is decoded at once, as before.
+
+So a tile waits only while PPUMASK bits 3 and 4 are both clear, and at most one does.
+
+**How the readers were found.** Not from memory: the names of everything 2 to 7 are stored in (`NesMapChr`, `NesDecodedBase` / `Decoded`, `NesMapPattern`, `NesChrPairBase` / `NesChrPairs`, `NesChrMaskBase` / `NesChrMask`, `NesVideoSerial`, `NesVideoReset`), the pointers derived from them (`NesMmc3ChrBias`, `NesMmc3PatternBias`, `NesChrWindow`, `Pattern`, the RSP program's `nb_mask` and `nb_pair`) and the two procedures (`PpuDecode`, `NesChrPairAt`) were searched for in every one of the port's 121 source files, by the commit's own list of them; each place that is not a comment was then read. Those the runtime cartridge's build contains:
+
+| Reader (where) | Reads | The call that has flushed before it reads |
 |---|---|---|
-| the RSP's band job, a split line's job | 6 | after the job is queued at a band's close; it takes the bytes of every band, and uses them only where the background or the sprites are on (PPUMASK bits 3, 4) |
-| the RDP, drawing that job | 5 | later still; only tiles of a band with rendering on |
-| sprite 0's row (`ppu_s0_row`) | 4 | a visible line's start, sprites on |
-| the background under sprite 0 (`ppu_tile_opacity`) | 4 | a visible line's spans, both on |
-| the old renderer on a fallback line, and its sprite row | 4, 3 | the same moments; a layer that is off is not read |
-| a CHR bank switch on a CHR-RAM board (`MapperChr`) | 3 | copies the bank's rows into the window |
-| the checking builds' twin | 3 | a band's close, rendering on |
+| the RSP: a band's empty-row bytes (`rspband.n64rsp`: steps A, B, X, XS, S) | 6 | the job is queued by `NesShowBand`. It uses the bytes only of layers that are on (PPUMASK bits 3, 4 of the record or of the segment); a band or segment with one on has lines or spans behind the PPUMASK write: flush 2. With both off it takes them and draws nothing |
+| the RSP: a pair's row (step Q, the front sprites under the priority rule) | 5 | the same, sprites on |
+| the RDP: the pairs, loaded by the words the band job wrote (`nb_pair`) | 5 | the same. TMEM may hold a pair across bands of a frame; the flush's drain starts the frame's RSP state again, as a write's does |
+| a split line's record and its segments (`NesSegPublish`) | 5, 6 | a segment with rendering on: flush 2. A line held back from before rendering went off: nothing waits (it was on), and 4 keeps it so until the line is queued |
+| the show's drain, the frame's hand-over, the words' list (`NesShowDrain`, `NesShowFrameEnd`, `NesShowPoll`) | none | they run or pass on the jobs above and read no tile themselves; the flush calls the drain first, so a job queued before it reads the old tile |
+| sprite 0's row (`ppu_s0_row`) | 4 | reached only with PPUMASK bit 4 set, at a line's start: flush 2 |
+| the background under it (`ppu_tile_opacity`) | 4 | only with bit 3 set: flush 2 |
+| the old renderer on fallback lines: `NesPackedBgTile`, `NesMmc3BatchTile`, `NesExgBgTile` (`ppu.n64`), the sprite row (`sprites.n64`) | 4, 3 | bits 3 and 4 as in the band jobs. A line's first cut draws `[0, dot)` with the state before the write; when that was rendering off it reads no tile, and the flush came before the cut |
+| a CHR bank switch (`MapperChr`; `mmc3_registers.n64`, `mmc3_chr_ram`) | 1, 3 | none is needed: it copies 1, which is never late, and the waiting tile's old rows from 3. The flush writes the tile's bytes and rows into every window that shows its bank THEN. No reader can come between |
+| a `$2007` read (`PpuRead`) | 2 | flush 3 |
+| the row serials (`mappedrows.n64`, the old renderer's kept rows) | 7 | not used where the RDP draws; raised at each flush |
+| the check of the pairs, the empty-row bytes' and the pairs' first build (`chrpairs.n64`) | 3, 5 | at the load only, before the guest runs |
+| the emitter's twin (`twin.n64`), the PPU check (`unit/ppu_check.n64`) | 3, 4 | not in this build: the builds without the RDP show keep the decode at once |
 
-Not readers: a `$2007` read (it reads 2); the PRG side; the name-table ROM board (it copies 1). There is no save state; the battery save holds work RAM only.
+The others the search found belong to builds that keep the decode at once (`mapper_windows.n64`, `mmc1.n64`, `mapper_mmc3_update.n64`, `mmc2_video.n64`, `mmc5_video.n64`, `visible.n64`, `tiles.n64`: the per-mapper cores) or read 1 alone (the name-table ROM boards). The record cartridge folds no CHR. There is no save state; the battery save holds work RAM only. PPUMASK itself is stored at one place, `nes_ppu_mask_store`; a write ignored in the power-up warm-up does not reach it, and does not flush.
 
-**The rule: only with rendering off, and done before it goes on.** A write is put off only while PPUMASK bits 3 and 4 are both clear and no split or fallback line is open (`U_LIVE` = 0). Whatever was put off is done at the PPUMASK write that sets either of them, before the write is applied and before the band cut it makes. So *something is waiting only while rendering is off*, and each reader follows:
+**Why nothing else can come between.** Everything that reads needs PPUMASK bit 3 or 4, or is flush 3. A waiting tile and a held line can both exist only if the line began with rendering off (it was cut by a move of v through the palette): such a line shows no tile. TQROM's mixed CHR (119) needs no exception: the store refuses its ROM banks first, as before, and the tile's place is the image's.
 
-- *The band jobs and the RDP.* A band that shows tiles has rendering on from its first line to its last: PPUMASK changes cut bands and split lines. All of it begins after the work was done - with one exception, the next point. Bands queued before rendering went off still hold the tiles as they were; the work, when it is done, first waits for them, as a write does now. A band with rendering off takes stale empty-row bytes and draws nothing with them.
-- *The line on which rendering goes off.* It is queued at its dot 256, after the PPUMASK write, so it still wants the old tiles when the first writes come. Therefore a write is put off only while `U_LIVE` = 0 ("Drawing still outstanding", above); else it takes the synced path and decodes at once. Then rendering switched off and on again within one line leaves nothing waiting either.
-- *Sprite 0, the background under it, the old renderer.* Each tests the PPUMASK bit of the layer it reads. A line begun with rendering off has no sprite pixels even if rendering goes on inside it.
-- *The bank switch.* The mark is on the tile's place in the CHR image, not on its PPU address. A switch may copy an old row into a window; the work, when it is done, writes the row to the image's decoded table and to every window that shows the bank then. A window that no longer shows it needs nothing. The raw bytes the switch copies are never late.
-- *A write with rendering on* (in vertical blank, or on a visible line) decodes at once, as today. Nothing is waiting then, so it cannot meet an old mark.
+**What bounds it.** One tile, about 450 cycles, 5 microseconds. The plan before this one kept a list of up to 512 tiles (3.3 ms; 1,024 on the CPROM, 6.6 ms), to be done at the PPUMASK write that turns rendering on and, so that this frame would not be a new worst one, at each frame's hand-over when the show had no job queued. *That moment does not exist:* a frame with rendering off still queues its one backdrop band, `NesShowBusy` is set by every queued job, and only a drain clears it. So the list would have fallen due whole:
 
-**How the code knows.** One mark byte a tile, and a list of the marked tiles with its length: 512 tiles for 8 KB, 1,024 for the CPROM's 16 KB. The first changed byte of a tile appends it; later ones find the mark. The PPUMASK write tests the length, one word. Boards with CHR-ROM beside the RAM (119) or more than 16 KB keep today's path.
+| | MMC1 game | UxROM game |
+|---|---|---|
+| frames that upload (record cartridge, work) | 3-7: 19.1, 22.3, 21.9, 22.7, 31.6 ms | 5-8: 18.2, 15.7, 19.3, 15.4 ms; later 654-661 and others |
+| rendering goes on | in frame 7 or 8, right behind the upload (first new picture: 8) | after the upload; the first new picture is 10 |
+| tiles a list would hold there | all 512: 8,192 bytes in five frames | up to 512 |
+| the list's flush in that frame | +2.5 to 3.3 ms, in or beside the worst frame of the run | +2.5 to 3.3 ms |
+| one waiting tile | +0.005 ms | +0.005 ms |
 
-**What bounds it.** The work is per tile, not per byte: about 600 cycles (8 rows decoded, 8 pair words, one empty-row byte, the windows). A frame that uploads n bytes marks at most n / 16 tiles and the two at its ends, so what it puts off is less than a fifth of what it pays now. The danger is several frames' uploads falling due in the frame that turns rendering on. Its bound is the whole CHR-RAM: 512 tiles, 3.3 ms; the CPROM 1,024, 6.6 ms. To keep even that from one frame, the work is also done at each frame's hand-over (line 240) when rendering is off and the show has no job queued: then every frame pays for its own uploads - at most ~0.9 ms at 2,117 writes - and the PPUMASK write finds only the last frame's. If the show is busy there, the work waits; the bound above holds.
+A hand-over that waited for the show would have carried ~130 tiles a frame (2,117 / 16), 0.6 ms, and left as many for the frame that turns rendering on. With one tile waiting there is nothing to carry, nothing to size by the board, and the frames that write pay as they write.
 
-**What it is worth** (cycles a write on the shipped cartridge by routine, after step B1; the new costs reasoned):
+*What the single tile gives up:* a loop that visits tiles in turn (increment 32, or byte by byte over several tiles) flushes at every write. Because only the changed rows are decoded, such a write costs about what it costs today. A list would have saved there too; no upload measured does it.
+
+**The window's byte.** "No other window shows the bank" can be argued on a board without CHR banks (its eight windows are eight banks) but not on MMC1 or MMC3, whose registers may show one bank twice at any time; it would need a word kept at every bank switch. It is not needed: 2 is put off with the rest, since its only reader is the `$2007` read, and the walk over the eight windows is done once a tile.
+
+**What it is worth** (cycles a write on the shipped cartridge by routine, after B1 with its mend; the new costs reasoned):
 
 | Cycles a write | MMC1 board | UxROM board |
 |---|---:|---:|
-| all in, today | 930 | 1,320 |
-| the CHR store and the pair word, today | 238 | 257 |
-| kept: compare, two stores, the mark | ~45 | ~45 |
-| the work per tile, spread over its writes | ~35 | ~35 |
-| **saved** | **~158** | **~177** |
-
-MMC1, 2,117 writes a frame: 21.0 ms, -3.6: 17.4 ms. UxROM, 1,180 writes: 16.6 ms, -2.2: 14.4 ms. (The two stores need a word that says no other window shows the bank, set where banks are switched; with the walk over the eight windows kept, as now, it is ~50 cycles a write less.)
-
-**Not argued, so at once as today:** writes with rendering on or a split line open; boards with ROM and RAM in one CHR; the load's own decode.
+| all in, today | 937 | 1,333 |
+| the CHR store and the pair word, today | 232 | 258 |
+| kept: compare, one store, the tile's row bit | ~30 | ~30 |
+| the flush, spread over a tile's 16 writes | ~28 | ~28 |
+| **saved** | **~174** | **~200** |
 
 **The tests.** `tests/make_decode_test.py <out.nes> [--board 1|2|4|13]` (UxROM, MMC1, MMC3, CPROM) shows about a hundred different pictures: tiles rewritten and drawn in the same frame by background, by sprites and by both; rewritten twice; rewritten and put back; single bytes and planes; rows emptied and filled; one tile of a pair; increment 32; rewritten inside a picture with rendering switched off and on, at eight places and twice in a picture, tiles in use above and below; PPUMASK writes that do not turn rendering on; on and off inside vertical blank; drawn after three frames that show nothing; the whole 8 KB; under a pending frame interrupt, with NMI on; read back through `$2007` before the draw; vertical-blank writes with rendering left on, in turn with it off; 8 x 16 sprites; sprite 0's hit after its tile or the background's was emptied or filled; a PRG bank switched inside a tile; and on the three boards with CHR banks: the bank switched away and back between the write and the draw, one tile through both pattern tables, a switch inside the picture; and on every board rendering switched off early on a line whose left end shows the tiles rewritten right behind it. The references, taken on the code before B1 (400 guest frames; the pictures' digest is the first 16 digits of the SHA-256 of the run's `NES PIC` lines):
 
