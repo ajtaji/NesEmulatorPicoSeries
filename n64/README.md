@@ -249,3 +249,81 @@ A pattern-table write costs 1,344 cycles instead of 2,207 on the MMC1 board and 
 Proof: the reference game (fixed input, 3,600 guest frames), the CNROM and UxROM games (4,050) and both images of `tests/make_fill_test.py`: guest digest, every shown picture, checkpoints, final picture, WAV and the batches by kind identical. The stand-alone demo cartridge is byte for byte the one before.
 
 When the emulator stops (a bad opcode or a worker error) the whole screen turns red. It was meant to from the start, but the colour was a tenth of full red, nearly black; since 2026-12-22 it is full red (`NesShowStopped`, `show.n64`).
+
+## Pattern writes on the burst: the argument
+
+Not built yet. This is what a `$2007` write below `$2000` (CHR-RAM) may stop doing at once, why the guest cannot tell, and what stays as it is. The tests and the digest it will be held to are below.
+
+**What it is worth now** (shipped cartridge, after the cache sets above; cycles a write by routine from the profile, the gains reasoned):
+
+| Cycles a write | MMC1 board | UxROM board |
+|---|---:|---:|
+| all in, today | 1,344 | 1,750 |
+| the sync: `u_workeradvance`, APU, PPU (its line and draw steps included) | 239 | 257 |
+| the band's cut test and its entry | 43 | 44 |
+| the notice, the synced path's frame, the register's dispatch | ~39 | ~39 |
+| the window end's two limits, computed again after every sync | 55 | 48 |
+| the new condition | -25 | -25 |
+| **step B1: no sync, the window's end kept** | **~350** | **~360** |
+| **step B2: the window re-opened in place** (205 -> ~45) | **~160** | **~160** |
+
+At 93.75 cycles a microsecond: MMC1, 2,117 writes a frame, 30.4 ms today, B1 -7.9, B2 -3.6: 18.8 ms. UxROM, 1,180 writes, 22.0 ms, B1 -4.6, B2 -2.0: 15.4 ms.
+
+**The idea.** A device that lags is nothing new. Guest code that touches no device leaves the PPU and the APU where they were; every access brings them to itself first, and every window's end brings them as far as their limits ask (`NesMmc3RenderLimit`: lines 224, 240, 241 and the frame's end; `NesMmc3ApuLimit`: the next event that can raise the frame interrupt). So the only question is whether the pattern write itself may happen before the lagging advance instead of after it. Then the write needs no sync, and the window can end after it exactly as today, by today's code.
+
+**The condition**, asked at every write; nothing is remembered from one write to the next, so there is no burst to end:
+
+1. inside a CPU window, `$2007` or a mirror, v below `$2000`;
+2. rendering off (PPUMASK bits 3-4 clear); NMI off and none pending; NTSC;
+3. no DMC sample playing (`DmcBytes` = 0);
+4. a board whose PPU-bus notice and PPU ticks both do nothing: the latch boards, the simple boards but the one with the name-table ROM, MMC1 while `MapIrqEnable` is 0 (not SUROM's split state).
+
+The frame interrupt is not in it, pending or not, I set or clear.
+
+**Each thing a pattern write does today.**
+
+- *The sync.* The advance over the skipped stretch reads PPUMASK, PPUCTRL, OAM and v, and writes the line, the dot, the status, the frame count, the APU's counters. With rendering off it reads no CHR and moves no v. It copies v into two records (a line's v at dot 0, a band's first v), which are used only while v addresses the palette, or with rendering on; v is below `$2000` before the write and below `$2020` after it, and PPUMASK and `$2006` writes sync. The write reads v, PPUCTRL and the CHR banks, which no advance changes with rendering off. So the two commute. *How late:* until the next other access, or the first window's end past a limit - as late as code that touches no device is today: at most line 224 for the PPU, never past the frame interrupt's due for the APU.
+- *The horizons.* A sync sets `NesStatusHorizon` and `NesCpuHorizon` to -1; a window's end skips its catch-up while one is ahead. The write must still set both to -1, or a poll before it would hide the frame interrupt from the next window ends. This is the one duty of the sync that cannot be dropped.
+- *The window's end.* Kept in B1: Left = 0, `c65_wend` runs. In B2 it is re-opened in place, below.
+- *The band's cut test* (`ppu_cut_off`). With rendering off a cut is due only when v moves into, out of or within the palette. From below `$2000`, plus 1 or 32, it cannot. Not needed.
+- *The register write.* `PpuBus`, the two host caches, v + 1 or 32: kept, written directly.
+- *The CHR store and the pair word.* Kept, at once, for each changed byte. The pair word waits for the show's queued jobs first (`NesShowDrain`), as today: those jobs belong to bands closed before rendering went off, and closing them was a synced PPUMASK write.
+- *The notice.* A plain return on the boards of 4.
+- *The bus.* `NesOpenBus`, `AccessPhase`: kept.
+
+**The pending frame interrupt: why the same instruction.** Interrupts are taken only at a window's end, and CLI, PLP and RTI end a window at once only for the mapper's interrupt (`c65_irq_check`). A frame interrupt pending when I is cleared is therefore taken at the end of the window then open. That window began at the end of the last device access and is 128 cycles long, or shorter by the NMI's or the frame's due, rounded up to an instruction. In B1 every pattern write still ends its window at the same instruction; the next window's length is computed by the same code from the same inputs (the module's constant 128, the dues, which only a sync in a new frame, a PPUCTRL write or a status read changes). So by induction every window begins and ends where it did, and the interrupt with it. The cases of the test, one by one:
+
+- *Pending through the upload, then CLI, PLP or RTI after any number of cycles:* the flag was set before; nothing sets or clears it; the grid is the same.
+- *Due inside the upload, I clear.* Today the write whose cycle is at or after the due syncs the APU, the flag rises, and the window's end after that instruction takes it. In B1 the same window's end finds its cycle at or after `NesMmc3ApuLimit` (the due), runs the APU to it and finds the flag. A due between the write's cycle and the instruction's end was found by the window's end already. If the due falls between two writes, neither ends a window early for it, today or then. The limit is the same number however late it is computed: the APU's clock plus what is left to the step, and both move together.
+- *Due inside, I set, CLI after:* the two above.
+- *CLI, some instructions, then a pattern write:* the write ends the window and the interrupt is taken behind it, because the window's end is today's own.
+- *NMI:* outside the condition (2).
+
+**B2, the window re-opened in place.** After the write, instead of `c65_wend`, the core sets what `c65_wend` would leave - NesRunStart = now, Budget = Left = 128 - when it can see that `c65_wend` would do nothing else: both limits known and ahead of now, no interrupt pending or I set, no stall, no frame to hand over, not stopped, `NesNmiCapAt` - now - 128 at or above 0, no wait-loop rule in PC's page. Anything else goes to `c65_wend`. The window's start and length are the ones it would have given, so the grid is the same. This one is a copy of a decision, not the decision itself; the grid digest is what guards it, and it is to be built only after B1 stands.
+
+**What stays outside, and why.**
+
+- *Rendering on*, also in vertical blank: the raster fetches from v and CHR and moves v; the pre-render line reloads it. Not argued.
+- *NMI on.* For NTSC the same reasoning holds (the edge's cycle is computed back from the dot, whenever the PPU is brought there, and the window is capped at its due), but it is a second proof; left out of B1.
+- *PAL.* Neither the NMI nor the frame's end is predicted there: they are found when a sync passes them, so fewer syncs move them.
+- *A DMC sample playing:* its fetches stall the CPU and are found by syncs. Not argued.
+- *MMC3 and its variants, with CHR-RAM:* v going through `$1000` clocks the counter, with a filter on how long the line was low. *MMC2, MMC5, the name-table ROM board:* their notice acts on the address. *The CPU-cycle interrupt boards:* their counter runs in the PPU ticks. *MMC1's split state:* the PRG bank follows v's bit 12.
+- *v at `$2000` and above:* the name-table burst has its own condition and is not changed. A write that takes v from `$1FFF` to `$2000` is inside; the next one is judged by that other rule.
+
+**The grid digest.** The checking build folds the guest cycle and PC of every window the core opens or ends and of every interrupt taken into one number, and prints it once a guest frame (`NES GRID frame events digest`, `cputrace.n64`). B1 and B2 must leave every line the same. A change that ends other windows would still pass the guest digest as long as no interrupt was near; it cannot pass this one.
+
+**The tests.** `tests/make_upload_test.py <out.nes> [--board 1|2|4] [--vertical]` writes MMC1, UxROM and MMC3 cartridges of our own with CHR-RAM: the upload loops, their start at each of 15 cycles, writes further apart than a window; the frame interrupt pending through an upload and then CLI, PLP and RTI 0-95 NOPs later at both parities, CLI and then a write 0-40 NOPs later, the interrupt due inside an upload at 15 phases with I clear or set; NMI inside an upload at 15 phases, its handler counting, writing `$2007` or reading `$2002`; v through `$1FFF`, `$2FFF`, `$3EFF` and `$3FFF`, increment 32, the mirroring read back through the other tables; `$2007` and `$2002` reads, a bank switch, OAM DMA, a pad strobe, an APU write between two writes; a DMC sample; rendering on in vertical blank and on visible lines, off on the same lines, and switched off and on inside a picture whose tiles are rewritten; MMC1's CHR banks swapped between uploads; MMC3's counter at 0-3 with v going through `$1000`. The program checks its own sums and interrupt counts and shows the number of bad sections; where each interrupt was taken is the digests' to say.
+
+**The references** (2026-12-22, before any change to a pattern write; the last line of each run, equal lines before it):
+
+| Run | Guest frames | Events | Grid digest |
+|---|---:|---:|---|
+| the reference game, fixed input | 3,600 | 782,335 | F4C53B8D301E7765 |
+| the CNROM game, no input | 4,050 | 858,297 | CD85EF90223E1082 |
+| the UxROM game, no input | 4,050 | 1,059,000 | AE88C7AC4250BEFC |
+| `make_fill_test.py`, both mirrorings | 400 | 220,944 | 8B67AE230FD1CF9B |
+| `make_upload_test.py --board 2`, both | 400 | 171,840 | 0302BC2381A465CA |
+| `--board 1`, both | 400 | 172,797 | F98C65708A25BA29 |
+| `--board 4`, both | 400 | 173,807 | E8EC84A497ABEC58 |
+
+Every upload image ends with 0 bad sections. The mirroring changes the guest digest, not the grid. With the grid digest added, the guest digest, pictures, final picture and WAV of the three games and the fill images are the ones before it, and the shipped and the record cartridges are byte for byte the same.

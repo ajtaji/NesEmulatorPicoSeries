@@ -37,6 +37,13 @@
 ; guest only. They were recorded side by side once, the window digest equal to
 ; its old references on every frame (N.42); the guest digest's references
 ; were recorded in that run.
+; THE GRID DIGEST (NesGridHash, a third one): where every CPU window the core runs opens and ends and where every
+; interrupt is taken - the guest cycle and the guest PC of each, and nothing else. Interrupts and DMC stalls are acted on
+; at window ends only, so "the window grid is the same" means exactly this number is the same; the window digest above
+; cannot say it alone (it folds every instruction too, and its entries are keyed by the host's frames). Folded by
+; NesGridFold from three places: the window's end in place (cpu6502.n64, c65_wend; t1 = 1), the core's entry (CpuRun;
+; 2) and the interrupt's push (mmc3_cpu_interrupt.n64; the vector). A batch of wait-loop windows folds none of its own: the
+; entry behind it holds the cycle it left. The checking cart prints it once a guest frame: "NES GRID frame events digest".
 ; An instruction is folded once: the step is skipped when NesInstructions has
 ; not moved since the last fold (a window that ends at the check folds the
 ; same instruction twice otherwise).
@@ -66,6 +73,52 @@
 Global NesCpuTraceHash.i, NesCpuTraceGuest.i, NesCpuTraceLast.i = -1, NesCpuTraceSteps.i
 Global NesCpuTraceSlot.i, NesCpuTraceSlotEnd.i = #NES_TRACE_SLICE   ; the current slice, the cycle it ends at
 Global Dim NesCpuTraceFrames.i(4096)
+
+Global NesGridHash.i, NesGridEvents.i
+
+; NesGridFold: one event of the grid digest. IN: t1 its kind (1, 2 or the interrupt's vector); CpuCycles and PC published.
+; Keeps every register but ra (and HI / LO).
+; THE PLAIN TWIN: For x = kind, CpuCycles, PC : NesGridHash = (NesGridHash ! x) * $100000001B3 : Next : NesGridEvents + 1
+ProcedureNaked NesGridFold()
+  ASM
+    daddiu sp, sp, -32
+    sd t0, 0(sp)
+    sd t1, 8(sp)
+    sd t2, 16(sp)
+    sd t3, 24(sp)
+    ori t2, zero, 0x100
+    dsll32 t2, t2, 0
+    ori t2, t2, 0x1B3                 ; the FNV-1a 64-bit prime
+    la t3, global_nesgridhash
+    ld t0, 0(t3)
+    xor t0, t0, t1
+    dmultu t0, t2
+    la t1, global_cpucycles
+    ld t1, 0(t1)
+    mflo t0
+    xor t0, t0, t1
+    nop
+    dmultu t0, t2
+    la t1, global_pc
+    ld t1, 0(t1)
+    andi t1, t1, 0xFFFF
+    mflo t0
+    xor t0, t0, t1
+    nop
+    dmultu t0, t2
+    ld t1, global_nesgridevents-global_nesgridhash(t3)
+    daddiu t1, t1, 1
+    sd t1, global_nesgridevents-global_nesgridhash(t3)
+    mflo t0
+    sd t0, 0(t3)
+    ld t0, 0(sp)
+    ld t1, 8(sp)
+    ld t2, 16(sp)
+    ld t3, 24(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM
+EndProcedure
 
 ProcedureNaked NesCpuTraceGlobals()
   ASM

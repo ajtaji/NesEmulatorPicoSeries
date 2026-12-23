@@ -545,6 +545,9 @@ Procedure.i NesHostFrameCheck(lastFrame.i, start.i)   ; the checking builds' lin
       NesHostFramePrint(lastFrame, start)
     EndIf
   CompilerEndIf
+  CompilerIf #NES_CPU_TRACE And #VERIFY_FRAME>0
+    LpmDebugPrint("NES GRID "+Str(lastFrame)+" "+Str(NesGridEvents)+" "+Hex(NesGridHash))   ; cputrace.n64
+  CompilerEndIf
   CompilerIf #NES_MEASURE_QUEUE
     If HostTelemetryEnabled And (lastFrame%60)=0
       elapsed=(LpmCpuCount()-start) & $FFFFFFFF

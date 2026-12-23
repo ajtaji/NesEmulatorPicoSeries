@@ -13,6 +13,18 @@ ProcedureNaked.i CpuInterrupt(vector.i)
     bnez t1, nes_mmc3_interrupt_ignored
     nop
 nes_mmc3_interrupt_push:
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    jal nesgridfold                 ; checking build only: the grid digest (cputrace.n64): the interrupt, where it is taken
+    or t1, a0, zero
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+    EndASM
+  CompilerEndIf
+  ASM
     ld t1, global_s-global_pc(t0)
     la t2, global_m
     ld t3, 0(t0)

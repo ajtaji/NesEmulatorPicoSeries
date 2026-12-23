@@ -178,6 +178,14 @@ ProcedureNaked.i CpuRun(n.i)
     sd s7, global_c65saves7-global_nesmmc3bias(a3)
     sd fp, global_c65savefp-global_nesmmc3bias(a3)
     sd ra, global_c65savera-global_nesmmc3bias(a3)
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    jal nesgridfold          ; checking build only: the grid digest (cputrace.n64)
+    addiu t1, zero, 2
+    EndASM
+  CompilerEndIf
+  ASM
     la s0, c65_slots
     la s1, global_m
     jal c65_reload           ; the guest state from its globals (a2 = Left = n)
@@ -2390,6 +2398,14 @@ c65_wend:
     dsubu a0, t1, a2         ; now = NesRunStart + Budget - Left
     sd a0, 0(t0)
     sd zero, global_cpuinwindow-global_cpucycles(t0)
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    jal nesgridfold          ; checking build only: the grid digest (cputrace.n64)
+    addiu t1, zero, 1
+    EndASM
+  CompilerEndIf
+  ASM
     ld t1, global_nesstatushorizon-global_cpucycles(t0)
     slt t1, t1, a0
     beqz t1, c65_wend_stalls ; a horizon still ahead: no catch-up (as the run loop)
