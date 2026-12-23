@@ -1,0 +1,252 @@
+; unit/chrdefer.n64 - a CHR-RAM byte written, and its tile decoded later (n64/README.md, "The decode deferred: the argument")
+; In place of unit/chrwrite.n64 and the pair word of unit/chrpair.n64 wherever the RDP draws the picture (#NES_RDP_SHOW, the
+; unit). In unit/upload.n64, on the upload path's I-cache sets.
+; WHAT: the byte goes into the CHR image at once. Its decoded row, the row's pair word, the tile's empty-row byte and the
+; 1 KB windows wait, for ONE tile: NesChrPendTile its byte offset in the CHR image, NesChrPendRows a bit for each changed row
+; (0: nothing waits). u_chrflush brings it up to date: before another tile waits (here), at a PPUMASK write that turns
+; rendering on and at a $2007 read (unit/ppu_cold.n64), at line 240 when the show has nothing left to draw (ppu_cut_last,
+; mmc3_registers.n64), and at once behind a write made with rendering on or with a line of
+; the picture held back (U_LIVE; u_mapperchrwrite). So a tile waits only while nothing can read it.
+; THE PLAIN TWIN:
+;   u_mapperchrput(a, v):  o = MapChrSlots(a >> 10) << 10 | (a & 1023)
+;     If PeekA(CartChr + o) = v : return : EndIf
+;     PokeA(CartChr + o, v)
+;     If (o & ~15) <> NesChrPendTile : Flush() : NesChrPendTile = o & ~15 : EndIf
+;     NesChrPendRows = NesChrPendRows | (1 << (o & 7))
+;   u_mapperchrwrite(a, v):  If CartMapper = 119 And MapChrSlots(a >> 10) < MapChrBytes / 1024 - 8 : return : EndIf   ; TQROM's ROM
+;     Put(a, v) : If (PpuMask & 24) Or U_LIVE : Flush() : EndIf
+;   u_chrflush():  If NesChrPendRows = 0 : return : EndIf
+;     If NesShowBusy : NesShowDrain() : EndIf               ; jobs queued or words handed that still read the tile
+;     For r = 0 To 7 : If NesChrPendRows & (1 << r)
+;       h = spread(CartChr(tile + r)) | spread(CartChr(tile + r + 8)) << 1        ; as PpuDecode
+;       Decoded(tile + r x 2) = h : pair word (chrpairs.n64) at f(tile) + r x 8 = PairSpread(h & 255) << 16 | PairSpread(h >> 8)
+;     EndIf : Next
+;     the empty-row byte = bit r set when Decoded row r is not 0
+;     every slot s with MapChrSlots(s) = tile >> 10: the tile's 16 bytes into NesMapChr and its 8 rows into NesMapPattern
+;     NesVideoSerial + 1 : NesVideoReset = it : NesChrPendRows = 0
+; CLOBBERS a2-a7, t0-t3, t8, t9, v0, v1; u_chrflush keeps a0, a1. The arrays are 8-byte aligned (MapCopy asks it too).
+  ASM
+u_mapperchrput:                      ; a0 the PPU address (below $2000), a1 the byte; rendering off, no line held back
+    la t8, global_neschrpendtile
+    srl t0, a0, 10
+    sll t0, t0, 3
+    daddu t0, t0, t8
+    ld t0, global_mapchrslots-global_neschrpendtile(t0)
+    ld t1, global_cartchr-global_neschrpendtile(t8)
+    andi t2, a0, 1023
+    sll t0, t0, 10
+    or t0, t0, t2                    ; o, the byte's place in the CHR image
+    daddu t1, t1, t0
+    lbu t3, 0(t1)
+    beq t3, a1, nes_chr_put_done     ; the same byte
+    andi t2, t0, 7                   ; (delay slot) its row
+    sb a1, 0(t1)
+    daddiu t3, zero, -16
+    and t0, t0, t3                   ; its tile
+    ld t3, 0(t8)
+    ld t1, 8(t8)
+    bne t0, t3, nes_chr_put_next
+    addiu t3, zero, 1                ; (delay slot)
+nes_chr_put_row:
+    sllv t3, t3, t2
+    or t1, t1, t3
+    jr ra
+    sd t1, 8(t8)                     ; the row waits
+nes_chr_put_done:
+    jr ra
+    nop
+nes_chr_put_next:                    ; another tile: the waiting one first
+    beqz t1, nes_chr_put_open
+    nop
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd t0, 8(sp)
+    sd t2, 16(sp)
+  EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+      jal nes_pw_count                ; checking build: flushed for another tile
+      addiu v1, zero, 104
+    EndASM
+  CompilerEndIf
+  ASM
+    jal u_chrflush
+    nop
+    ld ra, 0(sp)
+    ld t0, 8(sp)
+    ld t2, 16(sp)
+    daddiu sp, sp, 32
+    la t8, global_neschrpendtile
+nes_chr_put_open:
+  EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+      move t3, ra                     ; (no frame here; the count changes v0, v1, a3)
+      jal nes_pw_count                ; checking build: tiles that waited
+      addiu v1, zero, 80
+      move ra, t3
+    EndASM
+  CompilerEndIf
+  ASM
+    sd t0, 0(t8)
+    addiu t3, zero, 1
+    b nes_chr_put_row
+    move t1, zero
+
+u_chrflush:                          ; the waiting tile brought up to date
+    la t8, global_neschrpendtile
+    ld a6, 8(t8)
+    beqz a6, nes_chr_flush_done      ; nothing waits
+    ld a5, 0(t8)                     ; the tile
+    ld t0, global_nesshowbusy-global_neschrpendtile(t8)
+    beqz t0, nes_chr_flush_free
+    sd zero, 8(t8)                   ; (delay slot)
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    jal nesshowdraincall             ; (every register kept)
+    nop
+    ld ra, 0(sp)
+    daddiu sp, sp, 16
+nes_chr_flush_free:
+    ld a3, global_cartchr-global_neschrpendtile(t8)
+    ld a4, global_nesdecodedbase-global_neschrpendtile(t8)
+    lw a7, global_neschrpairbase-global_neschrpendtile+4(t8)   ; KSEG1, sign-extended
+    daddu a3, a3, a5                 ; the tile's 16 bytes
+    daddu a4, a4, a5                 ; its 8 decoded rows
+    srl t0, a5, 5
+    sll t0, t0, 6
+    andi t1, a5, 16
+    srl t1, t1, 2
+    or t0, t0, t1
+    daddu a7, a7, t0                 ; its row 0 in the pairs: f(tile); 8 bytes a row
+    la t9, NesChrBitSpread
+    la v1, global_nespairspread
+    daddiu a2, a3, 8
+    move v0, zero                    ; the empty-row byte, from the top down
+nes_chr_flush_row:
+    andi t0, a6, 1
+    lhu t2, 0(a4)
+    beqz t0, nes_chr_flush_kept      ; a row that did not change
+    srl v0, v0, 1                    ; (delay slot)
+    lbu t2, 0(a3)
+    lbu t3, 8(a3)
+    sll t2, t2, 1
+    sll t3, t3, 1
+    daddu t2, t2, t9
+    daddu t3, t3, t9
+    lhu t2, 0(t2)
+    lhu t3, 0(t3)
+    sll t3, t3, 1
+    or t2, t2, t3                    ; the decoded row: pixel i in bits 2i + 1:2i
+    sh t2, 0(a4)
+    andi t0, t2, 255
+    sll t0, t0, 1
+    daddu t0, t0, v1
+    lhu t0, 0(t0)
+    srl t1, t2, 8
+    sll t1, t1, 1
+    daddu t1, t1, v1
+    lhu t1, 0(t1)
+    sll t0, t0, 16
+    or t0, t0, t1
+    sw t0, 0(a7)                     ; its pair word, uncached: in RDRAM for the RDP at once
+nes_chr_flush_kept:
+    sltu t2, zero, t2
+    sll t2, t2, 7
+    or v0, v0, t2
+    daddiu a3, a3, 1
+    daddiu a4, a4, 2
+    srl a6, a6, 1
+    bne a3, a2, nes_chr_flush_row
+    daddiu a7, a7, 8                 ; (delay slot)
+    lw t0, global_neschrmaskbase-global_neschrpendtile+4(t8)
+    srl t1, a5, 4
+    daddu t0, t0, t1
+    sb v0, 0(t0)                     ; the empty-row byte, uncached, for the RSP's DMA
+    ; the windows that show its bank
+    ld t0, -8(a3)
+    ld t1, 0(a3)                     ; the 16 bytes
+    ld t2, -16(a4)
+    ld t3, -8(a4)                    ; the 8 rows
+    srl a6, a5, 10                   ; the bank
+    andi a5, a5, 1023
+    la a3, global_nesmapchr
+    la a4, global_nesmappattern
+    daddu a3, a3, a5
+    daddu a4, a4, a5
+    addiu t9, t8, global_mapchrslots-global_neschrpendtile
+    addiu v1, t9, 64
+nes_chr_flush_window:
+    ld v0, 0(t9)
+    addiu t9, t9, 8
+    bne v0, a6, nes_chr_flush_window_next
+    daddiu a3, a3, 1024              ; (delay slot)
+    sd t0, -1024(a3)
+    sd t1, -1016(a3)
+    sd t2, 0(a4)
+    sd t3, 8(a4)
+nes_chr_flush_window_next:
+    bne t9, v1, nes_chr_flush_window
+    daddiu a4, a4, 1024              ; (delay slot)
+    ld t0, global_nesvideoserial-global_neschrpendtile(t8)
+    daddiu t0, t0, 1
+    sd t0, global_nesvideoserial-global_neschrpendtile(t8)
+    sd t0, global_nesvideoreset-global_neschrpendtile(t8)
+nes_chr_flush_done:
+    jr ra
+    nop
+nes_chr_flush_end:
+
+u_mapperchrwrite:                    ; MapperChrWrite: any CHR-RAM write behind the sync; a0, a1 as above
+    la t8, global_neschrpendtile
+    ld t0, global_cartmapper-global_neschrpendtile(t8)
+    addiu t0, t0, -119
+    bnez t0, nes_chr_write_any
+    srl t1, a0, 10                   ; (delay slot)
+    ; TQROM (119): the module numbers a CHR-RAM bank ROM banks + (bank & 7) - the 8 KB of RAM behind the ROM in the
+    ; CHR arena (library/runtime.n64) - so a slot holding a ROM bank (below the RAM's first) is not written
+    sll t1, t1, 3
+    daddu t1, t1, t8
+    ld t1, global_mapchrslots-global_neschrpendtile(t1)
+    ld t0, global_mapchrbytes-global_neschrpendtile(t8)
+    dsrl t0, t0, 10
+    daddiu t0, t0, -8
+    sltu t1, t1, t0
+    bnez t1, nes_chr_flush_done
+    nop
+nes_chr_write_any:
+    ld t0, global_ppumask-global_neschrpendtile(t8)
+    ld t1, global_nesunitbase-global_neschrpendtile(t8)
+    ld t1, #NES_U_LIVE(t1)
+    andi t0, t0, 24
+    or t1, t0, t1
+    beqz t1, u_mapperchrput          ; nothing can read it: it waits
+    nop
+    daddiu sp, sp, -16
+    sd ra, 0(sp)
+    jal u_mapperchrput
+    sd t0, 8(sp)
+  EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+      la t0, global_neschrpendrows
+      ld t0, 0(t0)
+      ld t1, 8(sp)
+      beqz t0, nes_chr_write_counted  ; checking build: rows decoded at once, 11 rendering on, 12 a line held back
+      addiu v1, zero, 96
+      beqz t1, nes_chr_write_line
+      nop
+      addiu v1, zero, 88
+nes_chr_write_line:
+      jal nes_pw_count
+      nop
+nes_chr_write_counted:
+    EndASM
+  CompilerEndIf
+  ASM
+    jal u_chrflush                   ; rendering on, or a line held back: at once
+    nop
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 16
+  EndASM

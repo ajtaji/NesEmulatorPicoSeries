@@ -256,7 +256,53 @@ ProcedureNaked MapperChrWrite(addr.i,value.i)
   ASM
     j u_mapperchrwrite
     nop
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ; ppu_cut_last - line 240 (unit/ppu.n64, ppu_adv_next_line): a waiting CHR-RAM tile (unit/chrdefer.n64) brought up to
+    ; date BEFORE the frame's last band is queued, if the show has nothing to draw (NesShowBusy = 0: an upload has drained
+    ; it in this frame) - so without a wait. Left for later, the tile would find that band queued, and the PPUMASK write
+    ; that turns rendering on would wait for the picture before. Then ppu_cut_close, with its registers.
+    ; IN: v0 = s6 = NesUnitData, t3 = 240. The advance's caller-saved registers are free here (compiled calls follow).
+    ASM
+ppu_cut_last:
+      la t8, global_neschrpendtile
+      ld t9, 8(t8)
+      beqz t9, ppu_cut_last_close
+      ld t9, global_nesshowbusy-global_neschrpendtile(t8)
+      bnez t9, ppu_cut_last_close
+      nop
+      daddiu sp, sp, -16
+      sd ra, 0(sp)
+    EndASM
+    CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+      ASM
+        jal nes_pw_count            ; checking build: flushed at the hand-over
+        addiu v1, zero, 128
+      EndASM
+    CompilerElse
+      ASM
+        nop
+        nop
+      EndASM
+    CompilerEndIf
+    ASM
+      jal u_chrflush
+      nop
+      ld ra, 0(sp)
+      daddiu sp, sp, 16
+      move v0, s6
+      addiu t3, zero, 240
+ppu_cut_last_close:
+      j ppu_cut_close
+      nop
+      .space 260
+    EndASM
+  CompilerElse
+    ASM
     .space 336
+    EndASM
+  CompilerEndIf
+  ASM
     jr ra                           ; never reached: the procedure's end
     nop
   EndASM

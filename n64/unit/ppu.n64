@@ -493,7 +493,17 @@ ppu_adv_next_line:
     addiu t0, zero, 240
     bne s1, t0, ppu_adv_line_count
     move v0, s6
-    jal ppu_cut_close               ; the visible lines are over: close the frame's last band
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+      jal ppu_cut_last              ; the visible lines are over: a waiting CHR-RAM tile, then the frame's last band closed
+    EndASM
+  CompilerElse
+    ASM
+      jal ppu_cut_close             ; the visible lines are over: close the frame's last band
+    EndASM
+  CompilerEndIf
+  ASM
     addiu t3, zero, 240
   EndASM
   CompilerIf #NES_TWIN_CHECK
@@ -755,7 +765,16 @@ nes_ppu_ctrl_nmi:
     jr ra
     nop
 nes_ppu_write_mask:
-    ld t0, global_ppumask-global_ppubus(a2)
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+      ld t1, global_neschrpendrows-global_ppubus(a2)
+      bnez t1, nes_ppu_mask_waiting ; a CHR-RAM tile waits for its decoding (cold part): done if this turns rendering on
+    EndASM
+  CompilerEndIf
+  ASM
+    ld t0, global_ppumask-global_ppubus(a2)   ; (the branch's delay slot)
+nes_ppu_mask_known:
     beq t0, a1, nes_ppu_mask_store
     move a3, ra
   EndASM

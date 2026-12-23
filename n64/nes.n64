@@ -45,12 +45,13 @@ Declare.i NesCurrentPoll(acc.i)
 CompilerIf #NES_UNIT
   ; THE VARIABLES' PLACE (n64/README.md, "The upload path's cache sets"). The compiler lays the named sections' variables
   ; first, then the scalars by name, then the arrays by size; the stack's working top is fixed (D-cache sets 489-501). These
-  ; 832 bytes move every variable after them by 52 sets AGAINST THE STACK and by nothing against each other: MapChrSlots
+  ; 832 bytes (the gap, the waiting tile, BgCacheAddr's line) move every variable after them by 52 sets AGAINST THE STACK and by nothing against each other: MapChrSlots
   ; leaves the stack's sets and NesPairSpread does not enter them. BgCacheAddr, stored at every PPU write, is here
   ; because its place by name is on NesMmc3Bias's set; the staged shared source declares BgCacheGap in its stead
   ; (build.py), so that no scalar after it moves.
   Section nes_place Align 16
-  Global Dim NesPlaceGap.a(815)
+  Global Dim NesPlaceGap.a(799)
+  Global NesChrPendTile.i = -1, NesChrPendRows.i   ; the CHR-RAM tile that waits for its decoding (unit/chrdefer.n64)
   Global BgCacheAddr.i = -1
   Global NesPatternBoard.i              ; the pattern write's board (unit/upload.n64, nes_pattern_write); on BgCacheAddr's line
   EndSection
@@ -571,6 +572,7 @@ Procedure NesHostFrameEnd(lastFrame.i)                ; the checkpoint frame
     LpmDebugPrint("NES FILL BATCHES "+Str(NesFillBatches)+" TURNS "+Str(NesFillTurns))   ; unit/fillbatch.n64
     LpmDebugPrint("NES FILL KINDS INC1 "+Str(NesFillKind(0))+" "+Str(NesFillKind(1))+" INC32 "+Str(NesFillKind(2))+" "+Str(NesFillKind(3))+" T9 "+Str(NesFillKind(4))+" "+Str(NesFillKind(5))+" T10 "+Str(NesFillKind(6))+" "+Str(NesFillKind(7))+" DEX "+Str(NesFillKind(8))+" "+Str(NesFillKind(9))+" DEY "+Str(NesFillKind(10))+" "+Str(NesFillKind(11)))
     LpmDebugPrint("NES PATTERN WRITES TAKEN "+Str(NesPatternCount(0))+" (IRQ WAITING "+Str(NesPatternCount(6))+" CHR ROM "+Str(NesPatternCount(7))+") REFUSED RENDERING "+Str(NesPatternCount(1))+" NMI "+Str(NesPatternCount(2))+" DMC "+Str(NesPatternCount(3))+" PAL "+Str(NesPatternCount(4))+" BOARD "+Str(NesPatternCount(5))+" LINE "+Str(NesPatternCount(8)))   ; unit/upload.n64
+    LpmDebugPrint("NES CHR TILES WAITED "+Str(NesPatternCount(10))+" ROWS AT ONCE RENDERING "+Str(NesPatternCount(11))+" LINE "+Str(NesPatternCount(12))+" FLUSHES NEXT TILE "+Str(NesPatternCount(13))+" RENDERING ON "+Str(NesPatternCount(14))+" READ "+Str(NesPatternCount(15))+" HAND-OVER "+Str(NesPatternCount(16)))   ; unit/chrdefer.n64
     LpmDebugPrint("NES FILL ENDS WINDOW "+Str(NesFillKind(12))+" "+Str(NesFillKind(13))+" COUNTER "+Str(NesFillKind(14))+" "+Str(NesFillKind(15))+" V "+Str(NesFillKind(16))+" "+Str(NesFillKind(17))+" LEFT1 "+Str(NesFillKind(18))+" "+Str(NesFillKind(19)))
   CompilerEndIf
   HostDrainCapture() : LpmDebugPrint("NES CHECKPOINT "+Str(lastFrame))

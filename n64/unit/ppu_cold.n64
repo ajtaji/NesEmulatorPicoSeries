@@ -699,11 +699,75 @@ ppu_cut_lost:
   EndASM
   CompilerIf #NES_RDP_SHOW
     ASM
-    .space 120                      ; ppu_cut_off lay here, on c65_wend's I-cache sets (unit/upload.n64 has it; the gap
-    EndASM                          ; keeps the cold part's other addresses)
+    ; (ppu_cut_off lay here, on c65_wend's I-cache sets: unit/upload.n64 has it. The two pieces below are in its place;
+    ; the gap behind them keeps the cold part's other addresses)
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW
+    ASM
+nes_ppu_mask_waiting:                 ; $2001 with a CHR-RAM tile waiting (unit/chrdefer.n64): rendering is off; t0 = PPUMASK
+      andi t1, a1, 24
+      beqz t1, nes_ppu_mask_known     ; it stays off
+      nop
+      daddiu sp, sp, -16
+      sd ra, 0(sp)
+    EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+      jal nes_pw_count                ; checking build: flushed as rendering goes on
+      addiu v1, zero, 112
+    EndASM
+  CompilerEndIf
+    ASM
+      jal u_chrflush                  ; it goes on: the tile first, then the cut and the write
+      nop
+      ld ra, 0(sp)
+      daddiu sp, sp, 16
+      la a2, global_ppubus
+      j nes_ppu_mask_known
+      ld t0, global_ppumask-global_ppubus(a2)
+nes_ppu_read_data:                    ; a $2007 read: a waiting tile's bytes into the windows first
+      ld t0, global_neschrpendrows-global_ppubus(a2)
+      beqz t0, nes_ppu_read_data_now
+      nop
+      daddiu sp, sp, -16
+      sd ra, 0(sp)
+    EndASM
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+    ASM
+      jal nes_pw_count                ; checking build: flushed for a $2007 read
+      addiu v1, zero, 120
+    EndASM
+  CompilerEndIf
+    ASM
+      jal u_chrflush
+      nop
+      ld ra, 0(sp)
+      daddiu sp, sp, 16
+      la a2, global_ppubus
+      b nes_ppu_read_data_now
+      nop
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW
+    CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+      ASM
+      .space 0
+      EndASM
+    CompilerElse
+      ASM
+      .space 16
+      EndASM
+    CompilerEndIf
+    ASM
+nes_ppu_read_data_now:
+    EndASM
+  CompilerElse
+    ASM
+nes_ppu_read_data:
+    EndASM
   CompilerEndIf
   ASM
-nes_ppu_read_data:
     daddiu sp, sp, -32
     sd ra, 0(sp)
     addiu a0, zero, 28              ; the cut's decision reads the register as the handlers hold it (ppu_cut_off)

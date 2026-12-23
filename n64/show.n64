@@ -107,7 +107,6 @@ Global Dim NesShowStat.i(16)
 CompilerIf #NES_SHOW_CHECK
   Global NesShowHash.i
   Global NesShowBorder.i, NesShowBorderBad.i   ; the pixels outside the kept columns ORed; frames with any not black
-  Global Dim NesShowChr.i(3)            ; a CHR-RAM row write's pair word and empty-row byte: start, ticks, writes
 CompilerEndIf
 CompilerIf #NES_CONSOLE_RECORD
   ; THE CONSOLE RECORD'S WORK SPLIT (console_record.n64, version 3): Count ticks and counts since the power-on, each
@@ -712,9 +711,6 @@ Procedure.i NesShowInit()
   NesShowSetupP = -1 : NesShowNoFbVi = -1
   NesSegInit(NesShowNtBase)
   NesShowSet(0)
-  CompilerIf #NES_SHOW_CHECK
-    NesShowChr(1) = 0 : NesShowChr(2) = 0 ; (the load's own row writes are not the guest's)
-  CompilerEndIf
   CompilerIf #VERIFY_FRAME > 0
     LpmDebugPrint("NES SHOW: the RSP program " + Str(need - 128) + " bytes; set 1's area $" + Hex(a1 & $FFFFFFFF))
   CompilerEndIf
@@ -3105,9 +3101,9 @@ EndProcedure
 ;   fb = NesShowGetFb(2)
 ;   LpmRdpAttach(fb)
 ;   NesShowRdpAdopt()
-;   LpmRdpModeFill(LpmRgb16(31, 0, 0)) : LpmRdpFillRect(0, 0, 320, 240)
+;   LpmRdpModeFill(LpmRgb16(255, 0, 0)) : LpmRdpFillRect(0, 0, 320, 240)
 ;   LpmRspqRdpDetachShow(NesShowProg, fb)
-; HOW: LpmRgb16(31, 0, 0) = (31 & 248) << 8 | 1 = $1801 (lpm_display.n64's formula); the mode through
+; HOW: LpmRgb16(255, 0, 0) = (255 & 248) << 8 | 1 = $F801 (lpm_display.n64's formula); the mode through
 ; NesShowRdpModeFill (the macro written out), the rectangle through LpmRdpFillRectCall. s0 fb (saved).
 ProcedureNaked NesShowStopped()
   ASM
@@ -3163,7 +3159,6 @@ Procedure NesShowReport()
   NesSegReport()
   NesNtReport()
   CompilerIf #NES_SHOW_CHECK
-    LpmDebugPrint("NES SHOW CHR ROW WRITES " + Str(NesShowChr(2)) + " TICKS " + Str(NesShowChr(1)))
     LpmDebugPrint("NES SHOW BORDER FRAMES NOT BLACK " + Str(NesShowBorderBad) + " CROP " + Str(#NES_CROP_X) + " " + Str(#NES_CROP_Y))
   CompilerEndIf
 EndProcedure

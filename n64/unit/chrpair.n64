@@ -17,14 +17,6 @@
 nes_pair_at_free:
     EndASM
   CompilerEndIf
-  CompilerIf #NES_SHOW_CHECK And #NES_RDP_SHOW
-    ASM
-      mfc0 t9, $9                      ; Count at the row write's start (the measure: show.n64, NesShowChr)
-      nop
-      la t3, global_nesshowchr
-      sd t9, 0(t3)
-    EndASM
-  CompilerEndIf
   ASM
     la t9, global_nesdecodedbase
     ld t9, 0(t9)                     ; the decoded table in use (its base pointer)
@@ -102,21 +94,6 @@ nes_pair_at_free:
       lw t8, 4(t8)                     ; the table's KSEG1 base
       daddu t3, t3, t8
       sb t9, 0(t3)                     ; uncached, for the RSP's DMA
-    EndASM
-  CompilerEndIf
-  CompilerIf #NES_SHOW_CHECK And #NES_RDP_SHOW
-    ASM
-      mfc0 t9, $9                      ; Count at the end: the row write's pair word and empty-row byte
-      nop
-      la t3, global_nesshowchr
-      ld t8, 0(t3)
-      subu t9, t9, t8
-      ld t8, 8(t3)
-      daddu t8, t8, t9
-      sd t8, 8(t3)                     ; [1] ticks summed
-      ld t8, 16(t3)
-      daddiu t8, t8, 1
-      sd t8, 16(t3)                    ; [2] row writes
     EndASM
   CompilerEndIf
   ASM

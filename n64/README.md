@@ -380,7 +380,7 @@ It costs two loads and a branch, ~6 cycles in the pattern write itself. On the s
 
 ## The decode deferred: the argument
 
-A byte written into CHR-RAM is decoded at once, so a tile is decoded once for each of its 16 bytes to be right once. This is what may wait, for whom it must be done, and how the code knows. (2026-12-23: the readers listed again from the source, and the plan changed from a list of tiles to ONE waiting tile; why is under "What bounds it".)
+A byte written into CHR-RAM was decoded at once, so a tile was decoded once for each of its 16 bytes to be right once. This is what may wait, for whom it must be done, and how the code knows. (2026-12-23: the readers listed again from the source, and the plan changed from a list of tiles to ONE waiting tile; why is under "What bounds it".)
 
 **What a changed byte produces** (`unit/chrwrite.n64`, `unit/chrpair.n64`): (1) the byte in the CHR image, (2) the byte in each 1 KB window that shows its bank (`NesMapChr`), (3) the decoded row (`NesDecodedBase`), (4) the row in each window that shows the bank (`NesMapPattern`), (5) the row's CI4 word in the tile pairs, uncached (`NesChrPairBase`), (6) the tile's empty-row byte, uncached (`NesChrMaskBase`), (7) the row serials of the old renderer (`NesVideoSerial`, `NesVideoReset`); and before 5 and 6 a wait for the show's queued jobs (`NesShowDrain`). **1 stays at once. 2 to 7 and the wait are put off.**
 
@@ -389,7 +389,8 @@ A byte written into CHR-RAM is decoded at once, so a tile is decoded once for ea
 1. a changed byte in another tile (before that tile starts to wait);
 2. a PPUMASK write that sets bit 3 or 4, before the write is applied and before the band cut it makes;
 3. a `$2007` read, before it reads (2 is late too);
-4. the write itself, when rendering is on or a line is held back (`U_LIVE` not 0): then the row is decoded at once, as before.
+4. the write itself, when rendering is on or a line is held back (`U_LIVE` not 0): then the row is decoded at once, as before;
+5. line 240, before the frame's last band is queued, if the show has nothing left to draw (`NesShowBusy` = 0; `ppu_cut_last`): no reader asks for it, it saves a wait - see "What bounds it".
 
 So a tile waits only while PPUMASK bits 3 and 4 are both clear, and at most one does.
 
@@ -415,7 +416,7 @@ The others the search found belong to builds that keep the decode at once (`mapp
 
 **Why nothing else can come between.** Everything that reads needs PPUMASK bit 3 or 4, or is flush 3. A waiting tile and a held line can both exist only if the line began with rendering off (it was cut by a move of v through the palette): such a line shows no tile. TQROM's mixed CHR (119) needs no exception: the store refuses its ROM banks first, as before, and the tile's place is the image's.
 
-**What bounds it.** One tile, about 450 cycles, 5 microseconds. The plan before this one kept a list of up to 512 tiles (3.3 ms; 1,024 on the CPROM, 6.6 ms), to be done at the PPUMASK write that turns rendering on and, so that this frame would not be a new worst one, at each frame's hand-over when the show had no job queued. *That moment does not exist:* a frame with rendering off still queues its one backdrop band, `NesShowBusy` is set by every queued job, and only a drain clears it. So the list would have fallen due whole:
+**What bounds it.** One tile, about 450 cycles, 5 microseconds. The plan before this one kept a list of up to 512 tiles (3.3 ms; 1,024 on the CPROM, 6.6 ms), to be done at the PPUMASK write that turns rendering on and, so that this frame would not be a new worst one, at each frame's hand-over when the show had no job queued. *Behind the hand-over that moment does not exist:* a frame with rendering off still queues its one backdrop band at line 240, `NesShowBusy` is set by every queued job, and only a drain clears it. A list due at the PPUMASK write would have fallen due whole:
 
 | | MMC1 game | UxROM game |
 |---|---|---|
@@ -427,11 +428,13 @@ The others the search found belong to builds that keep the decode at once (`mapp
 
 A hand-over that waited for the show would have carried ~130 tiles a frame (2,117 / 16), 0.6 ms, and left as many for the frame that turns rendering on. With one tile waiting there is nothing to carry, nothing to size by the board, and the frames that write pay as they write.
 
+*The wait for the drain* is the larger cost. The last tile of an upload is flushed by the PPUMASK write, and if a band was queued since the last drain, that write waits until everything queued is drawn. Just before the frame's own band is queued the show IS idle when the frame has drained, as a frame that uploads has: flush 5 takes the tile there, without a wait. An upload that ends in a frame with no flush of its own still leaves its last tile, and the drain, to the PPUMASK write.
+
 *What the single tile gives up:* a loop that visits tiles in turn (increment 32, or byte by byte over several tiles) flushes at every write. Because only the changed rows are decoded, such a write costs about what it costs today. A list would have saved there too; no upload measured does it.
 
 **The window's byte.** "No other window shows the bank" can be argued on a board without CHR banks (its eight windows are eight banks) but not on MMC1 or MMC3, whose registers may show one bank twice at any time; it would need a word kept at every bank switch. It is not needed: 2 is put off with the rest, since its only reader is the `$2007` read, and the walk over the eight windows is done once a tile.
 
-**What it is worth** (cycles a write on the shipped cartridge by routine, after B1 with its mend; the new costs reasoned):
+**What it is worth** (the estimate before the code: cycles a write on the shipped cartridge by routine, after B1 with its mend; the new costs reasoned):
 
 | Cycles a write | MMC1 board | UxROM board |
 |---|---:|---:|
@@ -440,6 +443,37 @@ A hand-over that waited for the show would have carried ~130 tiles a frame (2,11
 | kept: compare, one store, the tile's row bit | ~30 | ~30 |
 | the flush, spread over a tile's 16 writes | ~28 | ~28 |
 | **saved** | **~174** | **~200** |
+
+**As built** (2026-12-23; `unit/chrdefer.n64`). Sixteen checking runs - the four decode images, the four games, the two fill and the six upload images - are identical to the references in the guest digest, every shown picture, the final picture, the sound and every line of the grid digest, with 0 bad sections. The checking build's counts (`NES CHR TILES`):
+
+| Run | Tiles that waited | Rows at once: rendering on | line held back | Flushed for: another tile | rendering on | a `$2007` read | line 240 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `make_decode_test.py --board 2` | 1,630 | 192 | 28 | 1,516 | 106 | 26 | 19 |
+| `--board 1` | 1,677 | 192 | 32 | 1,549 | 119 | 26 | 19 |
+| `--board 4` | 1,677 | 192 | 36 | 1,549 | 119 | 26 | 19 |
+| `--board 13` | 1,677 | 192 | 28 | 1,549 | 119 | 26 | 19 |
+| `make_upload_test.py --board 2`, both | 403 | 76 | 1 | 350 | 4 | 77 | 11 |
+| `--board 1`, both | 411 | 76 | 1 | 357 | 4 | 77 | 11 |
+| `--board 4`, both | 423 | 76 | 1 | 366 | 4 | 80 | 11 |
+| the MMC1 game | 653 | 0 | 0 | 571 | 80 | 0 | 5 |
+| the UxROM game | 2,275 | 0 | 0 | 2,071 | 202 | 0 | 23 |
+| the fill images, the CNROM and the reference game | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+(Flushes can outnumber the tiles: a tile flushed and written again waits again without being counted anew.) No board is refused, a bank switch needs no flush, and the largest flush is one tile.
+
+The shipped cartridge, cycles a write on upload pictures 3-6 (MMC1) and 4-6 (UxROM), the sleep left out:
+
+| | MMC1 before | after | UxROM before | after |
+|---|---:|---:|---:|---:|
+| the CHR store and the pair word; now the byte and the flush | 239 | 87 | 260 | 94 |
+| the window's end | 207 | 199 | 209 | 201 |
+| the guest's loop | 150 | 147 | 400 | 381 |
+| call-out, bus, sync, the write without the sync | 236 | 229 | 253 | 252 |
+| drain, show | 18 | 20 | 38 | 44 |
+| the rest of the frame | 88 | 93 | 174 | 177 |
+| **all in** | **937** | **774** | **1,333** | **1,148** |
+
+The record cartridge against B1's before its mend: the MMC1 game's upload frames 3-7 from 19.1, 22.3, 21.9, 22.7, 31.6 to 18.0, 17.8, 17.7, 19.8, 30.0 ms, underruns from 1 to 0, frames over 16.64 ms 6 and 6; the UxROM game's frames over 16.64 ms from 12 to 7, its worst from 21.9 to 19.1 ms, no underrun. Ordinary frames are unchanged. *What it costs:* in the UxROM game the frame that turns rendering on waits for the drain at four screen changes (frames 14, 666, 2332 and 2987: up to 8.6 ms of work, 7.8 instead of 5.4 in the last). Hot spans as before: shipped 16,352 bytes (32 to spare), record 16,304 (80).
 
 **The tests.** `tests/make_decode_test.py <out.nes> [--board 1|2|4|13]` (UxROM, MMC1, MMC3, CPROM) shows about a hundred different pictures: tiles rewritten and drawn in the same frame by background, by sprites and by both; rewritten twice; rewritten and put back; single bytes and planes; rows emptied and filled; one tile of a pair; increment 32; rewritten inside a picture with rendering switched off and on, at eight places and twice in a picture, tiles in use above and below; PPUMASK writes that do not turn rendering on; on and off inside vertical blank; drawn after three frames that show nothing; the whole 8 KB; under a pending frame interrupt, with NMI on; read back through `$2007` before the draw; vertical-blank writes with rendering left on, in turn with it off; 8 x 16 sprites; sprite 0's hit after its tile or the background's was emptied or filled; a PRG bank switched inside a tile; and on the three boards with CHR banks: the bank switched away and back between the write and the draw, one tile through both pattern tables, a switch inside the picture; and on every board rendering switched off early on a line whose left end shows the tiles rewritten right behind it. The references, taken on the code before B1 (400 guest frames; the pictures' digest is the first 16 digits of the SHA-256 of the run's `NES PIC` lines):
 

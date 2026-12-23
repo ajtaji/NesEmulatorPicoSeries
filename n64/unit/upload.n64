@@ -5,7 +5,7 @@
 ; The places are the assembly core's: the reference core's holder is not pinned, and gets the code without them.
 ;
 ; THE PLACES, modulo 16 KB, and who else runs those sets (measured with the shipped cartridge's profile):
-;   sets 14-36  u_mapperchrwrite, u_neschrpairat: the mapper slot's middle. A CHR-RAM board's module runs nothing there in
+;   sets 14-36  u_mapperchrput, u_chrflush (u_mapperchrwrite, u_neschrpairat behind them): the mapper slot's middle. A CHR-RAM board's module runs nothing there in
 ;               an upload (MMC1's split-state code, the latch boards' unused bytes). MMC3's A12 walk is there: only a MMC3
 ;               with CHR-RAM runs both.
 ;   sets 48-51  c65_bne_shape, c65_bne_plain: the slot's end (MMC3's register write), the interrupt's rare half.
@@ -18,14 +18,21 @@
     .alignabs 16384, 448
   EndASM
   CompilerEndIf
+  CompilerIf #NES_RDP_SHOW
+    XIncludeFile "chrdefer.n64"       ; u_mapperchrput, u_chrflush, u_mapperchrwrite: the byte now, its tile later
+  CompilerElse
   ASM
 u_mapperchrwrite:                    ; MapperChrWrite: a0 the PPU address (below $2000), a1 the byte
   EndASM
   XIncludeFile "chrwrite.n64"
+  CompilerEndIf
+  CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+  CompilerElse                         ; (the checking build's counts fill this place: there it lies at this file's end)
   ASM
-u_neschrpairat:                      ; NesChrPairAt: t2 the decoded row's address
+u_neschrpairat:                      ; NesChrPairAt: t2 the decoded row's address (where the RDP draws, the load's alone)
   EndASM
   XIncludeFile "chrpair.n64"
+  CompilerEndIf
   CompilerEndIf
   CompilerIf #NES_CPU_ASM
   ASM
@@ -137,8 +144,8 @@ ppu_cut_off_new:
   CompilerIf #NES_RDP_SHOW               ; (the reference core's holder too: it runs the same bus)
 ; ======================================================================================================================
 ; nes_pattern_write - A PATTERN-TABLE WRITE WITHOUT THE SYNC (n64/README.md, "Pattern writes on the burst: the argument").
-; WHAT: a $2007 write with v below $2000 is applied at once: the bus latch, the two host caches, the CHR-RAM byte with its
-; decoded row and pair word, v's increment. The PPU and the APU stay where they were, as they do over code that touches no
+; WHAT: a $2007 write with v below $2000 is applied at once: the bus latch, the two host caches, the CHR-RAM byte (its
+; tile's decoding waits, unit/chrdefer.n64), v's increment. The PPU and the APU stay where they were, as they do over code that touches no
 ; device; the CPU window ends after the write as it always did (nes_mmc3_bus_write_close, then c65_wend), so the window grid,
 ; and with it every interrupt, is the same by construction.
 ; THE CONDITION, asked at every write (nothing is remembered): rendering off; NMI off and no edge waiting; no DMC sample
@@ -146,7 +153,7 @@ ppu_cut_off_new:
 ; state, MapIrqEnable = 0); and no line of the picture held back: U_LIVE = 0. Anything else goes on at nes_mmc3_ppu_synced.
 ; U_LIVE: a line cut at dots 1-255 (rendering switched off inside it, for one) is handed to the renderer at its dot 256 and
 ; is drawn with the tiles as they are then. U_LIVE is not 0 from the line's first cut until the next visible line begins, so
-; a write that finds it brings the PPU on first, as every write did, and then waits in NesChrPairAt until the line is drawn.
+; a write that finds it brings the PPU on first, as every write did, and then waits in u_chrflush until the line is drawn.
 ; THE ONE DUTY OF THE SYNC KEPT: both horizons to -1. A status poll's horizon left standing would make the next window ends
 ; skip their catch-up, and a frame interrupt falling due there would be taken late.
 ; IN: from u_neswrite, inside a CPU window: t0 = @CpuCycles, t2 = WorkerNmi ! NesSeenNmi, t8 = v (< $2000), a1 the value,
@@ -220,7 +227,7 @@ nes_pw_counted_rom:
     ld t1, global_chrwritable-global_cpucycles(t0)
     beqz t1, nes_pw_close           ; CHR-ROM: the write goes nowhere
     nop
-    jal u_mapperchrwrite            ; (keeps the stack; the frame holds the caller's ra)
+    jal u_mapperchrput              ; the byte; its tile waits (unit/chrdefer.n64; the frame holds the caller's ra)
     move a0, t8
 nes_pw_close:
     j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
@@ -305,4 +312,10 @@ nes_pw_no:
 nes_pattern_boards:
     .word 0, 2, 3, 7, 11, 66, 8, 13, 34, 41, 71, 79, 113, 144, 228, 232, 0xFFFFFFFF
   EndASM
+  CompilerEndIf
+  CompilerIf #NES_UNIT And #NES_CPU_TRACE And #NES_CPU_ASM
+  ASM
+u_neschrpairat:                      ; NesChrPairAt: t2 the decoded row's address (where the RDP draws, the load's alone)
+  EndASM
+  XIncludeFile "chrpair.n64"
   CompilerEndIf

@@ -30,8 +30,7 @@ CODE = [
     # outside the hot span: the pieces that can be anywhere
     ("ppu_cut_off", 120, "u_ppucut with rendering off (was on c65_wend's sets: 10 misses a write)"),
     ("c65_bne_shape", ("c65_bne_plain", 8), "every taken BNE -6 of a fill or an upload (was on the time advance's)"),
-    (("u_mapperchrwrite", "mapperchrwrite"), ("mmc3_chr_write_done", 8), "the CHR-RAM store"),
-    (("u_neschrpairat", "neschrpairat"), ("nes_pair_at_done", 8), "the changed row's pair word (was on STA abs's set)"),
+    ("u_mapperchrput", "nes_chr_flush_end", "the CHR-RAM store, and its tile decoded once for 16 of them"),
     ("nes_pattern_write", "nes_pw_ask", "a pattern write without the sync"),
     ("c65_fill_batch", "c65_fb_module", "the fill batch's tests, refused once a turn when it cannot run"),
 ]
@@ -43,7 +42,7 @@ DATA = [
     ("MapChrSlots", 64, "the CHR banks, all eight read a changed byte (was on the stack's sets)"),
     ("CartChr", 8, "the CHR's address"),
     ("NesDecodedBase", 8, "the decoded rows' address"),
-    ("NesChrPairLimit", 8, "the pairs' bound, with their bases (NesChrMaskBase, NesChrPairBase one line before)"),
+    ("NesChrPendTile", 16, "the tile that waits for its decoding, its changed rows"),
     ("NesChrMaskBase", 16, "the empty-row bytes' and the pairs' addresses"),
     ("CpuCycles", 16, "the CPU clock, the window flag"),
     ("Budget", 8, "the window's length"),

@@ -8,7 +8,8 @@
 ;                           = ((i & ~$1F) << 1) | ((i & $E) << 2) | ((i & $10) >> 2)
 ; The pairs are written UNCACHED (KSEG1): the RDP reads RDRAM, never the CPU's cache, and nothing on the CPU reads them.
 ; Kept up to date at the cartridge's load (NesChrPairsInit, after the decode) and at every CHR-RAM write that stores
-; a decoded row into the physical table (MapperChrWrite in mapper_windows.n64 calls NesChrPairAt).
+; a decoded row into the physical table (MapperChrWrite in mapper_windows.n64 calls NesChrPairAt; where the RDP draws
+; the picture, unit/chrdefer.n64 does the whole tile later).
 ; THE CHR ARENAS BY BASE POINTERS (mapper modules, step 5 - Action 52): the decoded table (Decoded, 2 bytes a row = the
 ; CHR's size), the pairs (2 x the CHR) and the empty-row bytes (the CHR / 16) are reached ONLY through NesDecodedBase /
 ; NesChrPairBase / NesChrMaskBase, never by the arrays' own addresses. NesChrArenaDefault (LoadGame's first act) points
