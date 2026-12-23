@@ -252,7 +252,7 @@ When the emulator stops (a bad opcode or a worker error) the whole screen turns 
 
 ## Pattern writes on the burst: the argument
 
-This is what a `$2007` write below `$2000` (CHR-RAM) may stop doing at once, why the guest cannot tell, and what stays as it is. Step B1 is built (`nes_pattern_write`, `unit/upload.n64`); step B2 is not. The tests and the digest it will be held to are below.
+This is what a `$2007` write below `$2000` (CHR-RAM) may stop doing at once, why the guest cannot tell, and what stays as it is. Step B1 is built (`nes_pattern_write`, `unit/upload.n64`); step B2 is "a window's end passed behind a single write", below. The tests and the digest it will be held to are below.
 
 **What it was expected to be worth** (shipped cartridge, after the cache sets above; cycles a write by routine from the profile, the gains reasoned; what B1 gave is at the end):
 
@@ -306,7 +306,14 @@ The frame interrupt is not in it, pending or not, I set or clear.
 - *CLI, some instructions, then a pattern write:* the write ends the window and the interrupt is taken behind it, because the window's end is today's own.
 - *NMI:* outside the condition (2).
 
-**B2, the window re-opened in place.** After the write, instead of `c65_wend`, the core sets what `c65_wend` would leave - NesRunStart = now, Budget = Left = 128 - when it can see that `c65_wend` would do nothing else: both limits known and ahead of now, no interrupt pending or I set, no stall, no frame to hand over, not stopped, `NesNmiCapAt` - now - 128 at or above 0, no wait-loop rule in PC's page. Anything else goes to `c65_wend`. The window's start and length are the ones it would have given, so the grid is the same. This one is a copy of a decision, not the decision itself; the grid digest is what guards it, and it is to be built only after B1 stands.
+**B2, a window's end passed behind a single write.** It is the copy batch's rule ("The copy loop as a batch", the table of what makes `c65_wend` do nothing) asked at every pattern write that no batch takes: a write of a loop that is not a form, the first write before one, the last. *Exactly the batch's rule with n = 1?* For the end that is passed, yes: the same questions with the same answers, e the cycle behind the store. Two things differ:
+
+- *What follows is not known.* The batch passes e(k) and knows that a store will close the window it opens there, before 128 cycles are over. Behind a single write anything may come. Nothing is needed for it: the window opened in place is a real one, 128 cycles from e, with the core running in it. It ends at the first instruction boundary at or behind e + 128, or at the next device access that closes it, by the core's own test (`blez a2`) and by `c65_wend` or the next write. So the rule bounds the end that is passed and nothing else; the condition that the due lies 128 cycles or more behind e is what makes the window a full one, today and here.
+- *What the instruction behind the write sees.* `Left`, `Budget` and `NesRunStart` as `c65_wend` would leave them: 128, 128 and e. The write path returns before the store's own cycles are counted off, so it hands back `Left` = 128 + 4, and the store takes its 4. This needs the store to be a 4-cycle one: STA, STX or STY absolute, which are the writes with `AccessPhase` = 3. The others - `abs,X`, `(zp),Y`, the read-modify-write instructions with their two writes - keep today's end. Then the next end falls where the test of the same `Left` at the same boundaries puts it: at the same cycle and PC.
+
+*What `c65_wend` does besides, and who would miss it.* It publishes A, X, Y and the flags; those globals are read at an interrupt, a stop, the frame's hand-over and the wait loops, each behind a real end, which publishes. It clears the armed burst: the write has done so. It leaves the fetch region: so does this.
+
+*The judge:* the same routine at each end passed, one grid event with it. *The cost:* sixteen loads and the look-up of the wait-loop rule, for the ~200 cycles of a window's end. *Not taken:* the name-table writes whose end is kept. The rule would hold for them word for word; it is a step of its own.
 
 **What stays outside, and why.**
 
