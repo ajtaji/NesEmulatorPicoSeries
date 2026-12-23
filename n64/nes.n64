@@ -42,6 +42,19 @@ CompilerIf #GAME_SAVE_BYTES>0
   Declare NesSaveChanged(offset.i)
 CompilerEndIf
 Declare.i NesCurrentPoll(acc.i)
+CompilerIf #NES_UNIT
+  ; THE VARIABLES' PLACE (n64/README.md, "The upload path's cache sets"). The compiler lays the named sections' variables
+  ; first, then the scalars by name, then the arrays by size; the stack's working top is fixed (D-cache sets 489-501). These
+  ; 832 bytes move every variable after them by 52 sets AGAINST THE STACK and by nothing against each other: MapChrSlots
+  ; leaves the stack's sets and NesPairSpread does not enter them. BgCacheAddr, stored at every PPU write, is here
+  ; because its place by name is on NesMmc3Bias's set; the staged shared source declares BgCacheGap in its stead
+  ; (build.py), so that no scalar after it moves.
+  Section nes_place Align 16
+  Global Dim NesPlaceGap.a(815)
+  Global BgCacheAddr.i = -1
+  Global NesPlaceEnd.i
+  EndSection
+CompilerEndIf
 Global NesDeliveredFrame.i, NesLoopRule.i, NesLoopCost.i
 ; THE DATA LAYOUT (mapper modules, step 5 / 8k): the globals step 5 added are declared HERE, before every other variable
 ; of the emulator, so that nothing declared after them moves relative to its neighbours (the record cart's D-cache sets

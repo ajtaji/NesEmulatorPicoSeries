@@ -250,93 +250,17 @@ mmc3_reg_notice_done:
 EndProcedure
 
 ProcedureNaked MapperChrWrite(addr.i,value.i)
+  CompilerIf #NES_UNIT
+  ; the body is in the unit (unit/upload.n64), off the sets a CHR-RAM upload runs; this stub is as long as the body was,
+  ; so that no procedure after it moves
   ASM
-    la a2, global_mapchrslots
-    srl t0, a0, 10
-    sll t0, t0, 3
-    daddu t0, t0, a2
-    ld a3, 0(t0)
-    ; TQROM (119): the module numbers a CHR-RAM bank ROM banks + (bank & 7) - the 8 KB of RAM behind the ROM in the
-    ; CHR arena (library/runtime.n64) - so a slot holding a ROM bank (below the RAM's first) is not written
-    la t0, global_cartmapper
-    ld t0, 0(t0)
-    addiu t0, t0, -119
-    bnez t0, mmc3_chr_write_any
+    j u_mapperchrwrite
     nop
-    la t0, global_mapchrbytes
-    ld t0, 0(t0)
-    dsrl t0, t0, 10
-    daddiu t0, t0, -8               ; the first RAM bank's number
-    sltu t0, a3, t0
-    bnez t0, mmc3_chr_write_done
-    nop
-mmc3_chr_write_any:
-    andi a4, a0, 1023
-    sll a5, a3, 10
-    la t0, global_cartchr
-    ld t0, 0(t0)
-    daddu t0, t0, a5
-    daddu t0, t0, a4
-    lbu t1, 0(t0)
-    beq t1, a1, mmc3_chr_write_done
-    nop
-    sb a1, 0(t0)
-
-    la t0, global_nesvideoserial
-    ld t1, 0(t0)
-    daddiu t1, t1, 1
-    sd t1, 0(t0)
-    la t0, global_nesvideoreset
-    sd t1, 0(t0)
-
-    ; Decode this physical row once, then update each aliased window.
-    andi t0, a4, 0x3F7
-    la t1, global_cartchr
-    ld t1, 0(t1)
-    daddu t1, t1, a5
-    daddu t1, t1, t0
-    lbu t2, 0(t1)
-    lbu t3, 8(t1)
-    la t1, NesChrBitSpread
-    sll t2, t2, 1
-    sll t3, t3, 1
-    daddu t2, t2, t1
-    daddu t3, t3, t1
-    lhu t2, 0(t2)
-    lhu t3, 0(t3)
-    sll t3, t3, 1
-    or a6, t2, t3
-    andi t1, t0, 7
-    andi t0, t0, 0x3F0
-    sll t1, t1, 1
-    or a7, t0, t1
-    la t2, global_nesdecodedbase
-    ld t2, 0(t2)                     ; the decoded table in use
-    daddu t2, t2, a5
-    daddu t2, t2, a7
-    sh a6, 0(t2)
-    or a5, ra, zero                  ; (a leaf: keep ra while the pair word is written)
-    jal neschrpairat                 ; the row's CI4 pair word too (chrpairs.n64; keeps a0-a4, a6, a7, t0, t2)
-    nop
-    or ra, a5, zero
-
-    la t0, global_nesmapchr
-    la t1, global_nesmappattern
-    daddu t0, t0, a4
-    daddu t1, t1, a7
-    addiu t2, a2, 64
-mmc3_chr_write_alias:
-    ld t3, 0(a2)
-    bne t3, a3, mmc3_chr_write_next
-    addiu a2, a2, 8
-    sb a1, 0(t0)
-    sh a6, 0(t1)
-mmc3_chr_write_next:
-    addiu t0, t0, 1024
-    bne a2, t2, mmc3_chr_write_alias
-    addiu t1, t1, 1024
-mmc3_chr_write_done:
-    jr ra
+    .space 336
+    jr ra                           ; never reached: the procedure's end
     nop
   EndASM
+  CompilerElse
+    XIncludeFile "../n64/unit/chrwrite.n64"
+  CompilerEndIf
 EndProcedure

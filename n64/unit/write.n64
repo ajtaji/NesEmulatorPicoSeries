@@ -318,7 +318,7 @@ u_ppuwrite:
     ld t0, 0(t0)
     beqz t0, nes_mmc3_ppu_write_done
     nop
-    j mapperchrwrite
+    j u_mapperchrwrite              ; (unit/upload.n64)
     nop
   EndASM
   CompilerIf #NES_CPU_ASM And #NES_RDP_SHOW

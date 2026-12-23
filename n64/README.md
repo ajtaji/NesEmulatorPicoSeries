@@ -217,3 +217,33 @@ Measured (2026-12-22, the shipped cartridge unmodified, the UxROM game without i
 The CPU's working time over the same 53 guest frames: 729.7, 738.8, 720.0 ms. In the record cartridge, whose layout differs, the upload frames are -0.3 to 2.4 ms below the first build (median 1.3) and between 0.8 below and 0.9 ms above the tree without the batch (median 0.5 above). Underruns there 7, 7, 4; the CNROM and the reference game keep no frame over 16.64 ms.
 
 Proof, against the tree without the batch: the three games as above and both images of the test, every digest, picture hash, final picture and WAV identical, with the same batches and turns by kind. Hot spans unchanged.
+
+## The upload path's cache sets
+
+A guest loop that writes `$2007` with rendering off runs the same host lines once a write, about 2,000 times a frame. The VR4300's caches are direct-mapped (16 KB of 32-byte lines for code, 8 KB of 16-byte lines for data, 512 sets each), so two of those lines on one set throw each other out at every write. In the shipped cartridge five pairs did, 13 ms of an MMC1 game's 47 ms upload frame and 7 ms of a UxROM game's; the record cartridge, laid out otherwise, showed only part of it. Only places changed here, no logic.
+
+| What shared a set | Set | Now |
+|---|---|---|
+| `c65_wend` (the window's end) and `ppu_cut_off` | I 291-295 | `ppu_cut_off` on sets 52-55 |
+| the `$8D` opcode's slot and `NesChrPairAt` | I 149 | the CHR store and the pair word (`u_mapperchrwrite`, `u_neschrpairat`) on sets 14-36 |
+| the time advance and `c65_bne_shape` | I 329 | its head on sets 48-51 |
+| the stack and `MapChrSlots` | D 492-493 | every variable 832 bytes further from the stack (`nes.n64`, "THE VARIABLES' PLACE") |
+| `NesMmc3Bias` and `BgCacheAddr` | D 365 | `BgCacheAddr` in front of the variables |
+
+`unit/upload.n64` holds the three moved pieces of code, after the cold slot, and says who else runs those sets: the mapper module's middle and end, which no CHR-RAM board but MMC3's own few runs in an upload. The holes they left are filled to the byte, so the unit's other addresses stand; the hot span is untouched. The compiler packs the procedures around the unit by size and set, so those did move. No variable moved against another one but `BgCacheAddr`.
+
+**The guard.** `cache_sets.py` lists 19 routines and 19 variables of the loop, each with its reason, and computes their sets from a build's symbol file; `build.py` runs it on every unit build (shipped, checking, record) and refuses one in which two of them, or one and the stack, share a set, naming both and the set. On the tree before this it refuses all three. The checking builds without input keep one clash, `NesMmc3Bias` with `C65Value`: the trace's own variables cause it, and those builds time nothing.
+
+Measured (2026-12-22, the shipped cartridge unmodified, no input, one run a game and build, misses counted between the same two guest cycles). Cache-miss time, ms:
+
+| Frames | Before | After |
+|---|---|---|
+| MMC1 game, uploads, frames 4-7 | 21.8, 19.9, 20.9, 19.5 | 4.0, 3.2, 3.4, 2.2 |
+| UxROM game, uploads, frames 5-9 | 10.0, 11.0, 11.5, 10.9, 9.6 | 3.2, 3.6, 3.6, 3.6, 2.5 |
+| Reference game, fill, frames 9-12 | 1.21, 2.72, 3.56, 1.54 | 1.01, 1.73, 3.13, 1.29 |
+| CNROM game, fill, frame 4 | 2.98 | 1.49 |
+| Ordinary frames, mean: reference, CNROM, MMC1, UxROM | 1.48, 0.85, 0.97, 0.81 | 1.38, 0.84, 0.85, 0.77 |
+
+A pattern-table write costs 1,344 cycles instead of 2,207 on the MMC1 board and 1,750 instead of 2,529 on the UxROM board, all in. In the record cartridge the MMC1 game's frames 4-7 went from 39.8, 38.8, 37.6, 46.7 to 34.0, 33.6, 31.7, 38.1 ms and its underruns from 5 to 4, its mean work up by 0.13 ms; the UxROM game's worst frame from 33.4 to 28.5 ms, its underruns from 4 to 0.
+
+Proof: the reference game (fixed input, 3,600 guest frames), the CNROM and UxROM games (4,050) and both images of `tests/make_fill_test.py`: guest digest, every shown picture, checkpoints, final picture, WAV and the batches by kind identical. The stand-alone demo cartridge is byte for byte the one before.

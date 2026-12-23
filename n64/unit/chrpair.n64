@@ -1,0 +1,126 @@
+; unit/chrpair.n64 - the body of NesChrPairAt (chrpairs.n64 describes it): the pair word and the empty-row byte of one
+; decoded row. In the unit build it lies in unit/upload.n64; in every other build in its procedure.
+  CompilerIf #NES_RDP_SHOW
+    ; N5 (show.n64, design note N.22): band jobs queued or words handed that the RDP has not drawn name the pairs
+    ; and the empty-row bytes about to change - the show is drained first (every register kept).
+    ASM
+      la t9, global_nesshowbusy
+      ld t9, 0(t9)
+      beq t9, zero, nes_pair_at_free
+      nop
+      daddiu sp, sp, -16
+      sd ra, 0(sp)
+      jal nesshowdraincall
+      nop
+      ld ra, 0(sp)
+      daddiu sp, sp, 16
+nes_pair_at_free:
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SHOW_CHECK And #NES_RDP_SHOW
+    ASM
+      mfc0 t9, $9                      ; Count at the row write's start (the measure: show.n64, NesShowChr)
+      nop
+      la t3, global_nesshowchr
+      sd t9, 0(t3)
+    EndASM
+  CompilerEndIf
+  ASM
+    la t9, global_nesdecodedbase
+    ld t9, 0(t9)                     ; the decoded table in use (its base pointer)
+    dsubu t1, t2, t9                 ; i, the decoded byte index
+    la t3, global_neschrpairlimit
+    ld t3, 0(t3)                     ; the decoded table's bytes in use
+    sltu t3, t1, t3                  ; inside the table?
+    beq t3, zero, nes_pair_at_done
+    nop
+    lhu v0, 0(t2)                    ; h, the decoded row
+    la t8, global_nespairspread
+    andi t3, v0, 255                 ; pixels 0-3
+    sll t3, t3, 1
+    daddu t3, t3, t8
+    lhu t3, 0(t3)                    ; their two CI4 bytes
+    srl v1, v0, 8                    ; pixels 4-7
+    sll v1, v1, 1
+    daddu v1, v1, t8
+    lhu v1, 0(v1)
+    sll t3, t3, 16
+    or v0, t3, v1                    ; the row's word: texels 0-7, the even one in each high nibble
+    andi t3, t1, 0xFFE0              ; f(i): (i & ~$1F) << 1 ...
+    srl t8, t1, 16
+    sll t8, t8, 16
+    or t3, t3, t8
+    sll t3, t3, 1
+    andi t8, t1, 0xE                 ; ... | (i & $E) << 2 ...
+    sll t8, t8, 2
+    or t3, t3, t8
+    andi t8, t1, 0x10                ; ... | (i & $10) >> 2
+    srl t8, t8, 2
+    or t3, t3, t8
+    la t8, global_neschrpairbase
+    lw t8, 4(t8)                     ; the pairs' KSEG1 base
+    daddu t3, t3, t8
+    sw v0, 0(t3)                     ; uncached: in RDRAM for the RDP at once
+  EndASM
+  CompilerIf #NES_RSP_CHECK Or #NES_RDP_SHOW
+    ASM
+      ; the tile's empty-row byte again, from its 8 decoded rows (cached, just written): bit r = row r not 0
+      andi t3, t1, 15
+      dsubu v1, t2, t3                 ; the tile's row 0
+      lhu t9, 0(v1)
+      sltu t9, zero, t9
+      lhu t8, 2(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 1
+      or t9, t9, t8
+      lhu t8, 4(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 2
+      or t9, t9, t8
+      lhu t8, 6(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 3
+      or t9, t9, t8
+      lhu t8, 8(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 4
+      or t9, t9, t8
+      lhu t8, 10(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 5
+      or t9, t9, t8
+      lhu t8, 12(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 6
+      or t9, t9, t8
+      lhu t8, 14(v1)
+      sltu t8, zero, t8
+      sll t8, t8, 7
+      or t9, t9, t8
+      srl t3, t1, 4                    ; the tile's index
+      la t8, global_neschrmaskbase
+      lw t8, 4(t8)                     ; the table's KSEG1 base
+      daddu t3, t3, t8
+      sb t9, 0(t3)                     ; uncached, for the RSP's DMA
+    EndASM
+  CompilerEndIf
+  CompilerIf #NES_SHOW_CHECK And #NES_RDP_SHOW
+    ASM
+      mfc0 t9, $9                      ; Count at the end: the row write's pair word and empty-row byte
+      nop
+      la t3, global_nesshowchr
+      ld t8, 0(t3)
+      subu t9, t9, t8
+      ld t8, 8(t3)
+      daddu t8, t8, t9
+      sd t8, 8(t3)                     ; [1] ticks summed
+      ld t8, 16(t3)
+      daddiu t8, t8, 1
+      sd t8, 16(t3)                    ; [2] row writes
+    EndASM
+  CompilerEndIf
+  ASM
+nes_pair_at_done:
+    jr ra
+    nop
+  EndASM

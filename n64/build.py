@@ -31,6 +31,7 @@ from stage_poll import poll_bank_size, poll_source, stage_poll
 from stage_ramwait import ram_wait_source, runtime_wait_source
 from stage_expansion import EXPANSION_MAPPERS, expansion_source, stage_expansion
 from stage_storage import check_storage_layout
+import cache_sets
 from stage_region import header_is_pal, render_region, stage_region
 
 # Forge uses target-specific file extensions. Stage the shared guest sources
@@ -535,6 +536,10 @@ def build(args, *, controller_trace=()):
                           lambda m: "NesDecodedBase" if m.group(1) == "0" else f"(NesDecodedBase+({m.group(1)}))", code)
             if "@Decoded" in code:
                 raise ValueError(f"{name}: a @Decoded reference the staging could not rewrite to NesDecodedBase")
+            if unit and name == "ppu":      # the unit build places BgCacheAddr itself (nes.n64, "THE VARIABLES' PLACE")
+                if code.count("Global BgCacheAddr.i= -1,") != 1:
+                    raise ValueError("the shared PPU's BgCacheAddr declaration changed")
+                code = code.replace("Global BgCacheAddr.i= -1,", "Global BgCacheGap.i,")
             if name == "lookup_tables":
                 code = code.split("CartridgeData:", 1)[0] + "EndDataSection\n"
             elif name == "cpu2a03" and cpu_core == "asm":
@@ -641,6 +646,8 @@ def build(args, *, controller_trace=()):
         check_storage_layout(log)
         if cpu_core == "asm":
             check_hot_unit(app / "nes.bin.sym")
+            if unit and rdp_show:           # (the modules' compiles are this one's image outside the slots, checked below)
+                cache_sets.check(app / "nes.bin.sym", "record" if console_record else "check" if args.check_frame else "shipped")
         if unit:
             # The mapper slots (mapper-modules design note, section 3): each module is assembled in place, at the
             # slots' addresses, by a compile of its own (#NES_SLOT_MODULE); its store bytes are that compile's slot

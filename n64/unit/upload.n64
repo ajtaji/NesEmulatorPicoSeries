@@ -1,0 +1,135 @@
+; unit/upload.n64 - code a $2007 upload loop runs beside the hot unit, on I-cache sets the unit leaves it
+; Part of the hot unit's procedure (cpu6502.n64; the reference build's holder in mmc3_run.n64), after the cold slot and
+; c65_lengths. Nothing here is new: each piece lay elsewhere and is here for its place alone (n64/README.md, "The upload
+; path's cache sets"). cache_sets.py, run by build.py, refuses a build in which they meet the loop's lines again.
+; The places are the assembly core's: the reference core's holder is not pinned, and gets the code without them.
+;
+; THE PLACES, modulo 16 KB, and who else runs those sets (measured with the shipped cartridge's profile):
+;   sets 14-36  u_mapperchrwrite, u_neschrpairat: the mapper slot's middle. A CHR-RAM board's module runs nothing there in
+;               an upload (MMC1's split-state code, the latch boards' unused bytes). MMC3's A12 walk is there: only a MMC3
+;               with CHR-RAM runs both.
+;   sets 48-51  c65_bne_shape, c65_bne_plain: the slot's end (MMC3's register write), the interrupt's rare half.
+;   sets 52-55  ppu_cut_off: rendering off only; the split lines' record, which is there too, needs rendering on.
+; (They lay on sets 128-138, 148-159, 325-329 and 291-295: the opcode slots, the time advance, c65_wend.)
+  CompilerIf #NES_UNIT
+  CompilerIf #NES_CPU_ASM
+  ASM
+    .alignabs 16384, 448
+  EndASM
+  CompilerEndIf
+  ASM
+u_mapperchrwrite:                    ; MapperChrWrite: a0 the PPU address (below $2000), a1 the byte
+  EndASM
+  XIncludeFile "chrwrite.n64"
+  ASM
+u_neschrpairat:                      ; NesChrPairAt: t2 the decoded row's address
+  EndASM
+  XIncludeFile "chrpair.n64"
+  CompilerEndIf
+  CompilerIf #NES_CPU_ASM
+  ASM
+    .alignabs 16384, 1536
+c65_bne_shape:               ; BNE -6: the LDA $2002 / INX / BNE wait (t1 = Base)
+    ; THE FIRST PATTERN BYTE BEFORE THE TIME (LDA abs, $AD). Every taken BNE -6 comes here, and most are not the wait:
+    ; the common name-table fill (STA $2007 / DEX / BNE) is one a turn. c65_shape_now, _ptr and _done lie on the
+    ; I-cache sets of u_neswrite's hot lines (unit/write.n64), so a turn that went through them threw the write path
+    ; out of the cache and the write threw them out, 280 cycles a turn (measured). The wait is recognised when ALL the tests
+    ; hold; each only reads (c65_shape_now's and _ptr's stores are scratch, set again by whoever reads them), so their
+    ; order cannot change which loops are taken. A loop that is not the wait leaves from here, by c65_bne_plain.
+    la t0, global_nesidleenabled
+    ld t0, 0(t0)
+    beqz t0, c65_bne_plain
+    andi t0, a1, 0x8000
+    beqz t0, c65_bne_plain   ; PC >= $8000
+    ori t0, zero, 0xFFFB
+    sltu t0, a1, t0
+    beqz t0, c65_bne_plain   ; PC <= $FFFA
+    andi t0, a1, 0x1FFF
+    sltiu t0, t0, 0x1FFB
+    beqz t0, c65_bne_plain   ; (PC & $1FFF) <= $1FFA: every pattern byte in PC's 8 KB slot
+    srl t0, a1, 10
+    andi t0, t0, 0x18        ; PC's 8 KB slot x 8 (c65_shape_ptr's address, without its store)
+    addu t0, t0, a3
+    ld t0, 0(t0)
+    addu t0, t0, a1
+    lbu t2, 0(t0)
+  EndASM
+  CompilerIf #NES_RDP_SHOW
+    ASM
+    ; STA abs: the name-table fill loop, n turns at once (unit/fillbatch.n64) - but only with v in a name table, asked
+    ; here: the same loop fills pattern tables, a game's upload runs hundreds of its turns a frame, and each must leave
+    ; on the lines this test already took
+    xori a0, t2, 0x8D
+    bnez a0, c65_bne_lda
+    ld a0, global_ppuv-global_nesmmc3bias(a3)
+    andi a0, a0, 0x3000
+    xori a0, a0, 0x2000
+    beqz a0, c65_fill_batch
+    nop
+    EndASM
+  CompilerElse
+    ASM
+    b c65_bne_lda
+    nop
+    EndASM
+  CompilerEndIf
+  ASM
+c65_bne_plain:               ; not the wait: the taken branch's last two cycles (as c65_shape_done)
+    b c65_next
+    daddiu a2, a2, -2
+  EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_ASM
+  ASM
+    .alignabs 16384, 1664
+  EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW
+    ASM
+ppu_cut_off:
+    ; u_ppucut with RENDERING OFF on a visible line (N.79 item 2; the band rule's comment in unit/ppu.n64). The band
+    ; shows one input besides PPUMASK and the palette bytes, which cut through u_ppucut_always: v, when it
+    ; addresses the palette - the backdrop is then the byte at mirror(v & $1F) (ppu_cut_close). So the band ends
+    ; when v moves INTO, OUT OF or WITHIN $3F00-$3FFF; every other change (PPUCTRL, t, fine X, CHR banks,
+    ; mirroring, a name table or CHR-RAM write, v moving outside the palette) is not seen and returns, as before.
+    ; The callers that move v, told apart by a0 as the register handlers hold it (the register x 4,
+    ; nes_ppu_write_dispatch; the $2007 read sets it so too): $2006 (a0 = 24) on its SECOND write (PpuW = 1; the
+    ; new v is (t & $7F00) | a1, a1 the byte written), $2007 (a0 = 28) by its increment (v + 1, or + 32 under
+    ; PPUCTRL bit 2; the first always cuts on a WRITE with v in the palette, this adds the read and the step in).
+    ; The mapper's cuts (mmc3_registers.n64) hold a guest address in a0 (>= $8000): never a move of v.
+    ; In: t2 = &PpuLine, t3 = the line, v0 = NesUnitData (u_ppucut's entry, kept for ppu_cut_lined); uses t8, t9,
+    ; v1. Out: to ppu_cut_lined (the cut goes on) or ppu_cut_done. The vblank's writes never come here: u_ppucut
+    ; tests the line first (the cold trip cost 5.5 K cycles a frame on SMB3 when they did, N.80).
+    la t8, global_ppuv
+    ld t9, 0(t8)                    ; v now
+    andi v1, t9, 0x3F00
+    xori v1, v1, 0x3F00
+    beqz v1, ppu_cut_lined          ; v addresses the palette: whatever the move, the colour shown may change
+    sltiu v1, a0, 32
+    beqz v1, ppu_cut_done           ; not a PPU register handler: v does not move
+    addiu v1, zero, 28
+    beq a0, v1, ppu_cut_off_step    ; $2007: the increment
+    addiu v1, zero, 24
+    bne a0, v1, ppu_cut_done        ; $2000 / $2005: t, not v
+    nop
+    ld v1, global_ppuw-global_ppuv(t8)
+    beqz v1, ppu_cut_done           ; $2006's first write: t only
+    ld v1, global_pput-global_ppuv(t8)
+    andi v1, v1, 0x7F00
+    b ppu_cut_off_new
+    or v1, v1, a1                   ; the second write's v
+ppu_cut_off_step:
+    ld v1, global_ppuctrl-global_ppuv(t8)
+    andi v1, v1, 4
+    beqz v1, ppu_cut_off_new
+    addiu v1, t9, 1                 ; + 1 ...
+    addiu v1, t9, 32                ; ... or + 32 (PPUCTRL bit 2)
+ppu_cut_off_new:
+    andi v1, v1, 0x3F00             ; (bit 14 and above are not on the PPU's bus)
+    xori v1, v1, 0x3F00
+    bnez v1, ppu_cut_done           ; the new v is outside the palette too: not seen
+    nop
+    b ppu_cut_lined                 ; it enters the palette: the band ends before the move
+    nop
+    EndASM
+  CompilerEndIf
