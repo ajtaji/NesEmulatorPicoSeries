@@ -1,4 +1,4 @@
-; unit/fillbatch.n64 - THE NAME-TABLE FILL LOOP AS A BATCH: STA $2007 / DEX (or DEY) / BNE back to the STA
+; unit/fillbatch.n64 - THE NAME-TABLE FILL LOOP AS A BATCH: STA $2007 / DEX, DEY, INX or INY / BNE back to the STA
 ; Part of the CPU core's cold part (cpu6502.n64, #NES_RDP_SHOW builds). Entered from c65_bne_shape, where every taken
 ; BNE -6 comes, with the first pattern byte found to be $8D. It leaves by c65_bne_plain (not a loop it takes, nothing
 ; changed) or by c65_next (n turns done).
@@ -12,8 +12,17 @@
 ; IN: v in a name table (c65_bne_shape asked), a1 the loop's head (the STA), t0 its host address, t1 the address after the BNE, a2 Left before the BNE's last two
 ; cycles, the core's registers live. t1, t2, a0, a4-a7 scratch until the batch is certain; then t8, fp, v0, v1 (all set
 ; by the last turn) and ra (no link is live in a handler) as well.
+; WITH A FRAME INTERRUPT PENDING OR POSSIBLE (NesFillEnds not 0; n64/README.md, "Name-table writes with the frame interrupt
+; pending") every store ends its window; the batch then passes n of those ends, each one at which the scheduler would only
+; open the next 128 cycles: c65_fb_ends asks what holds for all of them, c65_fb_limit bounds n, c65_fb_passed leaves the
+; window opened behind the last store. In place of the twin's Left bound and its last line but one:
+;     now = NesRunStart + Budget - (Left - 2) ; the cycle behind the BNE; the k-th end: now + 4 + (k - 1) x T
+;     n <= (Min(NesMmc3RenderLimit, NesMmc3ApuLimit - 1, NesNmiDue - 128, NesFrameDue - 128) - now - 4) / T + 1
+;     e = the n-th end : CpuCycles = e : WorkerClock = e : NesRunStart = e : both horizons -1 : Budget = 128
+;     Left = 128 - (T - 4)
 ; THE PLAIN TWIN:
-;   If bytes(PC + 1..2) = $07 $20 And byte(PC + 3) = $CA (X) Or $88 (Y) And bytes(PC + 4..5) = $D0 $FA
+;   If bytes(PC + 1..2) = $07 $20 And byte(PC + 3) = $CA or $E8 (X) Or $88 or $C8 (Y) And bytes(PC + 4..5) = $D0 $FA
+;     counter = X or Y, or 256 - it when the step counts up ($E8, $C8)
 ;     T = 9 + Bool(the BNE's next address is on another page than PC)
 ;     inc = 1, or 32 when PPUCTRL bit 2
 ;     If condition C And (CartMapper = 4 Or the module's a12 entry is a plain return)
@@ -21,7 +30,7 @@
 ;       If n >= 2
 ;         For k = 0 To n - 1 : PpuWrite(PpuV + k * inc, A) : Next        ; the name-table path: CIRAM, the log, the aliases
 ;         PpuV + n * inc : PpuBus = A : BgCacheAddr = -1 : RgbLastKey = -1
-;         counter - n : FN = counter : FZ = counter : OpenBus = $FA : AccessPhase = 3
+;         X or Y - n (+ n counting up) : FN = it : FZ = it : OpenBus = $FA : AccessPhase = 3
 ;         Left - n * T : NesInstructions + 3 * n
 ;       EndIf
 ;     EndIf
@@ -44,8 +53,7 @@ c65_fill_batch:                      ; v is in a name table (c65_bne_shape)
     ; and the bound below. The core runs inside a CPU window by construction, tested all the same.
     la t0, global_mapirq
     ld a5, 0(t0)
-    ld t2, global_workerirq-global_mapirq(t0)
-    or a5, a5, t2
+    ld a6, global_workerirq-global_mapirq(t0)
     ld t2, global_dmcbytes-global_mapirq(t0)
     or a5, a5, t2
     ld t2, global_mapa12-global_mapirq(t0)
@@ -62,14 +70,17 @@ c65_fill_batch:                      ; v is in a name table (c65_bne_shape)
     ld a5, global_apuinhibit-global_nesmmc3apuclock(t0)
     ld t2, global_apufive-global_nesmmc3apuclock(t0)
     or a5, a5, t2
-    beqz a5, c65_bne_plain
-    nop
+    sltiu a5, a5, 1
+    or a6, a6, a5                    ; not 0: a frame interrupt pending or possible - every store ends its window then
+    sd a6, global_nesfillends-global_nesmmc3bias(a3)
     la t0, global_cpucycles
     ld t2, global_cpuinwindow-global_cpucycles(t0)
     beqz t2, c65_bne_plain
     ld a5, global_workernmi-global_cpucycles(t0)
     ld t2, global_nesseennmi-global_cpucycles(t0)
     bne a5, t2, c65_bne_plain
+    nop
+    bnez a6, c65_fb_ends             ; the ends' own questions, below; back at c65_fb_module
     nop
     ; the module's PPU-bus notice must do nothing for these writes: MMC3's with A12 low and MapA12 = 0, or a plain return
     la t0, global_cartmapper
@@ -96,14 +107,26 @@ c65_fb_module:
     beqz t2, c65_fb_counter          ; DEX: the counter is X
     or a5, s6, zero
     xori t2, a7, 0x88
-    bnez t2, c65_bne_plain           ; neither DEX nor DEY
-    or a5, s7, zero                  ; DEY: the counter is Y
+    beqz t2, c65_fb_counter          ; DEY: the counter is Y
+    or a5, s7, zero
+    xori t2, a7, 0xE8
+    beqz t2, c65_fb_up               ; INX: 256 - X is what a counter down would hold
+    or a5, s6, zero
+    xori t2, a7, 0xC8
+    bnez t2, c65_bne_plain           ; none of the four
+    or a5, s7, zero                  ; INY
+c65_fb_up:
+    addiu t2, zero, 256
+    subu a5, t2, a5
 c65_fb_counter:
     xor t1, t1, a1
     srl t1, t1, 8
     sltu t1, zero, t1
     addiu a6, t1, 9                  ; T: STA 4, DEX 2, BNE taken 3, one more when the branch crosses a page
+    ld t2, global_nesfillends-global_nesmmc3bias(a3)
+    bnez t2, c65_fb_limit            ; the ends kept: a4 from the next end that is not void
     daddiu a4, a2, -3                ; Left after this BNE, less 1: Left must stay above 0 after the last turn
+c65_fb_left:
     sll t1, a6, 1
     slt t2, a4, t1
     bnez t2, c65_bne_plain           ; not two turns left in the window
@@ -164,8 +187,8 @@ c65_fb_n:
     sltu t1, zero, a0
     jal c65_fb_kind
     addiu t1, a6, -7
-    xori t1, a7, 0xCA
-    sltu t1, zero, t1
+    andi t1, a7, 0x22
+    sltiu t1, t1, 1                  ; 0 the counter is X, 1 Y
     jal c65_fb_kind
     addiu t1, t1, 4
     daddiu a7, a2, -3
@@ -238,15 +261,20 @@ c65_fb_fold:
     addiu a1, a1, 1
     daddiu a2, a2, -2
     daddiu t3, t3, 1
-    xori t0, v1, 0xCA
-    bnez t0, c65_fb_fold_y
+    andi t0, v1, 0x4A
+    xori t0, t0, 0x48
+    sltiu t0, t0, 1
+    sll t0, t0, 1
+    addiu t0, t0, -1                 ; + 1 or - 1
+    andi t1, v1, 0x22
+    beqz t1, c65_fb_fold_y
     nop
-    addiu s6, s6, -1
+    addu s6, s6, t0
     andi s6, s6, 0xFF
     b c65_fb_fold_step
     or fp, s6, zero
 c65_fb_fold_y:
-    addiu s7, s7, -1
+    addu s7, s7, t0
     andi s7, s7, 0xFF
     or fp, s7, zero
 c65_fb_fold_step:
@@ -295,17 +323,26 @@ c65_fb_fold_step:
     ; ---- the core's registers after n turns (t8 / fp / v0 / v1 at the end: the stores use them) ----
     multu a4, a6
     mflo t1
+    ld t2, global_nesfillends-global_nesmmc3bias(a3)
+    bnez t2, c65_fb_passed           ; the ends kept: the window opened behind the last store
     dsubu a2, a2, t1                 ; Left - n x T
+c65_fb_counted:
     sll t1, a4, 1
     addu t1, t1, a4
     daddu t3, t3, t1                 ; NesInstructions + 3n
-    xori t1, a7, 0xCA
-    bnez t1, c65_fb_y
+    andi t1, a7, 0x4A
+    xori t1, t1, 0x48                ; 0: INX $E8, INY $C8; else DEX $CA, DEY $88
+    beqz t1, c65_fb_step
+    or t2, a4, zero                  ; + n ...
+    subu t2, zero, a4                ; ... or - n: never a wrap, the last turn being left out
+c65_fb_step:
+    andi t1, a7, 0x22                ; not 0: X ($CA, $E8)
+    beqz t1, c65_fb_y
     nop
     b c65_fb_stepped
-    subu s6, s6, a4                  ; X - n (n < X: no wrap)
+    addu s6, s6, t2
 c65_fb_y:
-    subu s7, s7, a4                  ; Y - n
+    addu s7, s7, t2
 c65_fb_stepped:
     sd a7, global_c65value-global_nesmmc3bias(a3)        ; the step's opcode, for the flags at the end
     andi a6, s5, 0xFF                ; the byte
@@ -413,8 +450,8 @@ c65_fb_alias_next:
     ld t1, global_c65link-global_nesmmc3bias(a3)
     ; ---- the flags, the phase and the bus of the last turn ----
     ld t0, global_c65value-global_nesmmc3bias(a3)
-    xori t0, t0, 0xCA
-    beqz t0, c65_fb_flags
+    andi t0, t0, 0x22
+    bnez t0, c65_fb_flags            ; X
     or fp, s6, zero
     or fp, s7, zero
 c65_fb_flags:
@@ -424,3 +461,286 @@ c65_fb_flags:
     b c65_next
     daddiu a2, a2, -2                ; the last two cycles of the BNE that brought us here
   EndASM
+  ASM
+    ; ---- the window's ends kept ----
+c65_fb_ends:                         ; what must hold at every end passed, asked once; keeps a0, a1, a2, a4, t1, t3
+    la t0, global_cpucycles
+    ld a5, global_cartpal-global_cpucycles(t0)
+    ld t2, global_nesunitbase-global_cpucycles(t0)
+    ld t2, #NES_U_LIVE(t2)
+    or a5, a5, t2
+    ld t2, global_nesstall-global_cpucycles(t0)
+    or a5, a5, t2
+    ld t2, global_stopped-global_cpucycles(t0)
+    or a5, a5, t2
+    ld t2, global_workererror-global_cpucycles(t0)
+    or a5, a5, t2
+    ld t2, global_workerdmccycles-global_cpucycles(t0)
+    ld a6, global_nesseendmc-global_cpucycles(t0)
+    xor t2, t2, a6
+    or a5, a5, t2
+    ld t2, global_workerframes-global_cpucycles(t0)
+    ld a6, global_nesdeliveredframe-global_cpucycles(t0)
+    xor t2, t2, a6
+    or a5, a5, t2
+    bnez a5, c65_bne_plain
+    ld t2, global_workerirq-global_cpucycles(t0)
+    beqz t2, c65_fb_board
+    ld t2, global_fi-global_cpucycles(t0)
+    beqz t2, c65_bne_plain           ; pending with I clear: taken at the next end
+c65_fb_board:
+    ld t2, global_nespatternboard-global_cpucycles(t0)   ; (the write of the turn before asked it)
+    addiu t2, t2, -1
+    beqz t2, c65_fb_rule             ; a board whose window is the constant 128 and whose notice and ticks do nothing
+    addiu t2, t2, -1
+    bnez t2, c65_bne_plain
+    ld t2, global_mapirqenable-global_cpucycles(t0)
+    bnez t2, c65_bne_plain           ; MMC1 in its split state
+    nop
+c65_fb_rule:                         ; the wait-loop rule at the address behind the STA: the PC of every end
+    addiu t2, a1, 3
+    andi t2, t2, 0xFFFF
+    sd t2, global_pc-global_nesmmc3bias(a3)         ; (published again by whoever needs it)
+    sd a0, global_c65count-global_nesmmc3bias(a3)
+    or a5, a2, zero
+    or a6, t1, zero
+    or a7, t3, zero
+    jal u_nesramwaitrule             ; a2 = the rule (keeps a0, a1, a5; clobbers t0-t3, a3)
+    addiu a0, zero, 128
+    la a3, global_nesmmc3bias
+    or t2, a2, zero
+    or a2, a5, zero
+    or t1, a6, zero
+    or t3, a7, zero
+    bnez t2, c65_bne_plain
+    ld a0, global_c65count-global_nesmmc3bias(a3)
+    b c65_fb_module
+    nop
+c65_fb_limit:                        ; a4 so that a4 / T is the number of ends that are void (a6 = T; t0, t1, t2, a5's copy kept)
+    la t0, global_nesmmc3apuclock
+    ld t2, global_nesmmc3renderlimit-global_nesmmc3apuclock(t0)
+    bltz t2, c65_bne_plain           ; not known: the next ordinary end computes it
+    ld a4, global_nesmmc3apulimit-global_nesmmc3apuclock(t0)
+    bltz a4, c65_bne_plain
+    daddiu a4, a4, -1
+    slt t1, t2, a4
+    beqz t1, c65_fb_limit_due
+    nop
+    or a4, t2, zero
+c65_fb_limit_due:
+    la t0, global_cpucycles
+    ld t2, global_nesnmidue-global_cpucycles(t0)
+    ld t1, global_nesframedue-global_cpucycles(t0)
+    dsubu t1, t1, t2
+    bgez t1, c65_fb_limit_early
+    nop
+    daddu t2, t2, t1                 ; the frame's end is the earlier due
+c65_fb_limit_early:
+    daddiu t2, t2, -128              ; an end opens a full window only if the due is no nearer
+    slt t1, t2, a4
+    beqz t1, c65_fb_limit_now
+    nop
+    or a4, t2, zero
+c65_fb_limit_now:
+    ld t1, global_nesrunstart-global_cpucycles(t0)
+    ld t2, global_budget-global_cpucycles(t0)
+    daddu t1, t1, t2
+    dsubu t1, t1, a2                 ; now = this + 2, the first end = this + 6
+    dsubu a4, a4, t1
+    daddiu a4, a4, -6
+    b c65_fb_left
+    daddu a4, a4, a6                 ; (delay slot) + T: the first end counts one
+c65_fb_passed:                       ; t0-t2, a5 free; a2 = Left - n x T, by the window that was open
+    la t0, global_cpucycles
+    ld t1, global_nesrunstart-global_cpucycles(t0)
+    ld t2, global_budget-global_cpucycles(t0)
+    daddu t1, t1, t2
+    dsubu t1, t1, a2
+    dsubu t1, t1, a6
+    daddiu t1, t1, 6                 ; the n-th end: the cycle behind the last BNE less (T - 4)
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+      jal c65_fb_void                ; checking build: every end passed folded into the grid digest and asked again
+      nop
+    EndASM
+  CompilerEndIf
+  ASM
+    sd t1, 0(t0)
+    sd t1, global_nesrunstart-global_cpucycles(t0)
+    sd t1, global_workerclock-global_cpucycles(t0)
+    daddiu t2, zero, -1
+    sd t2, global_nesstatushorizon-global_cpucycles(t0)
+    sd t2, global_nescpuhorizon-global_cpucycles(t0)
+    addiu t2, zero, 128
+    sd t2, global_budget-global_cpucycles(t0)
+    sd t2, global_left-global_cpucycles(t0)
+    addiu a2, zero, 134              ; Left = 128 - (T - 4), before the last two cycles of the BNE come off at the exit
+    b c65_fb_counted
+    subu a2, a2, a6
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    ; c65_fb_void: a1 = the loop's head, a4 = n, a6 = T, t1 = the last end. For each end e: CpuCycles = e, PC = the address
+    ; behind the STA, one grid event, then nes_void_end. Keeps every register but ra.
+c65_fb_void:
+    daddiu sp, sp, -64
+    sd ra, 0(sp)
+    sd t0, 8(sp)
+    sd t1, 16(sp)
+    sd t2, 24(sp)
+    sd a0, 32(sp)
+    sd a4, 40(sp)
+    addiu t2, a1, 3
+    andi t2, t2, 0xFFFF
+    sd t2, global_pc-global_nesmmc3bias(a3)
+    addiu t2, a4, -1
+    multu t2, a6
+    mflo t2
+    dsubu a0, t1, t2                 ; the first end
+c65_fb_void_next:
+    la t0, global_cpucycles
+    sd a0, 0(t0)
+    jal nesgridfold
+    addiu t1, zero, 1
+    jal nes_void_end
+    nop
+    la t0, global_cpucycles
+    sd a0, global_workerclock-global_cpucycles(t0)
+    la t0, global_nespatterncount
+    ld t1, 208(t0)                   ; [26] the ends passed
+    daddiu t1, t1, 1
+    sd t1, 208(t0)
+    addiu a4, a4, -1
+    bnez a4, c65_fb_void_next
+    daddu a0, a0, a6
+    ld ra, 0(sp)
+    ld t0, 8(sp)
+    ld t1, 16(sp)
+    ld t2, 24(sp)
+    ld a0, 32(sp)
+    ld a4, 40(sp)
+    jr ra
+    daddiu sp, sp, 64
+    ; nes_void_end - THE JUDGE OF A PASSED WINDOW END: every condition under which c65_wend would only open the next 128
+    ; cycles, asked from the variables and by the scheduler's own routines. IN: a0 = the end's cycle, PC published. One that
+    ; fails: WorkerError = 40 + its number, and the next real end stops the cartridge. Keeps every register but ra.
+nes_void_end:
+    daddiu sp, sp, -144
+    sd ra, 0(sp)
+    sd a0, 8(sp)
+    sd a1, 16(sp)
+    sd a2, 24(sp)
+    sd a3, 32(sp)
+    sd a4, 40(sp)
+    sd a5, 48(sp)
+    sd a6, 56(sp)
+    sd a7, 64(sp)
+    sd t0, 72(sp)
+    sd t1, 80(sp)
+    sd t2, 88(sp)
+    sd t3, 96(sp)
+    sd t8, 104(sp)
+    sd t9, 112(sp)
+    sd v0, 120(sp)
+    sd v1, 128(sp)
+    la t0, global_cpucycles
+    la t1, global_nesmmc3apuclock
+    addiu v1, zero, 41               ; 41: the PPU's catch-up due, or its limit not known
+    ld t2, global_nesmmc3renderlimit-global_nesmmc3apuclock(t1)
+    bltz t2, nes_void_bad
+    slt t3, t2, a0
+    bnez t3, nes_void_bad
+    nop
+    addiu v1, zero, 42               ; 42: the APU's
+    ld t2, global_nesmmc3apulimit-global_nesmmc3apuclock(t1)
+    bltz t2, nes_void_bad
+    slt t3, a0, t2
+    beqz t3, nes_void_bad
+    nop
+    addiu v1, zero, 43               ; 43: the devices' clock ahead of the end
+    ld t2, global_workerclock-global_cpucycles(t0)
+    slt t3, a0, t2
+    bnez t3, nes_void_bad
+    nop
+    addiu v1, zero, 44               ; 44: a sample's stall
+    ld t2, global_workerdmccycles-global_cpucycles(t0)
+    ld t3, global_nesseendmc-global_cpucycles(t0)
+    bne t2, t3, nes_void_bad
+    nop
+    addiu v1, zero, 45               ; 45: an NMI edge
+    ld t2, global_workernmi-global_cpucycles(t0)
+    ld t3, global_nesseennmi-global_cpucycles(t0)
+    bne t2, t3, nes_void_bad
+    nop
+    addiu v1, zero, 46               ; 46: an interrupt with I clear
+    ld t2, global_workerirq-global_cpucycles(t0)
+    ld t3, global_mapirq-global_cpucycles(t0)
+    or t2, t2, t3
+    beqz t2, nes_void_frame
+    ld t3, global_fi-global_cpucycles(t0)
+    beqz t3, nes_void_bad
+    nop
+nes_void_frame:
+    addiu v1, zero, 47               ; 47: a frame to hand over, or a stop
+    ld t2, global_workerframes-global_cpucycles(t0)
+    ld t3, global_nesdeliveredframe-global_cpucycles(t0)
+    bne t2, t3, nes_void_bad
+    ld t2, global_stopped-global_cpucycles(t0)
+    ld t3, global_workererror-global_cpucycles(t0)
+    or t2, t2, t3
+    bnez t2, nes_void_bad
+    nop
+    addiu v1, zero, 48               ; 48: a stall to add
+    ld t2, global_nesstall-global_cpucycles(t0)
+    bnez t2, nes_void_bad
+    nop
+    addiu v1, zero, 49               ; 49: the NMI's or the frame's due nearer than a window
+    ld t2, global_nesnmidue-global_cpucycles(t0)
+    dsubu t2, t2, a0
+    slti t2, t2, 128
+    bnez t2, nes_void_bad
+    ld t2, global_nesframedue-global_cpucycles(t0)
+    dsubu t2, t2, a0
+    slti t2, t2, 128
+    bnez t2, nes_void_bad
+    nop
+    jal u_mappercpubudget
+    nop
+    addiu v1, zero, 50               ; 50: the module's window is not 128
+    addiu t2, zero, 128
+    bne a0, t2, nes_void_bad
+    nop
+    jal u_nesramwaitrule
+    nop
+    addiu v1, zero, 51               ; 51: a wait-loop rule at PC
+    beqz a2, nes_void_good
+    nop
+nes_void_bad:
+    la t0, global_workererror
+    ld t1, 0(t0)
+    bnez t1, nes_void_good           ; the first one stays
+    nop
+    sd v1, 0(t0)
+nes_void_good:
+    ld ra, 0(sp)
+    ld a0, 8(sp)
+    ld a1, 16(sp)
+    ld a2, 24(sp)
+    ld a3, 32(sp)
+    ld a4, 40(sp)
+    ld a5, 48(sp)
+    ld a6, 56(sp)
+    ld a7, 64(sp)
+    ld t0, 72(sp)
+    ld t1, 80(sp)
+    ld t2, 88(sp)
+    ld t3, 96(sp)
+    ld t8, 104(sp)
+    ld t9, 112(sp)
+    ld v0, 120(sp)
+    ld v1, 128(sp)
+    jr ra
+    daddiu sp, sp, 144
+    EndASM
+  CompilerEndIf

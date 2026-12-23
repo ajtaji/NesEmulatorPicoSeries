@@ -168,7 +168,7 @@ Proof, against the parent: the guest digest, every shown picture's hash, the che
 
 ## The fill loop as a batch
 
-A game that clears its name tables with rendering off runs `STA $2007 / DEX / BNE` (or `DEY`), one byte a turn, 2,000 to 3,000 turns in a frame. The core now recognises that loop when its branch is taken (`c65_bne_shape`, which every taken `BNE -6` already reaches) and runs n whole turns at once (`unit/fillbatch.n64`, in the cold part: no hot byte). The first turn, the last turn and everything around the loop run one instruction at a time as before.
+A game that clears its name tables with rendering off runs `STA $2007 / DEX / BNE` (or `DEY`; since 2026-12-23 also `INX` and `INY`), one byte a turn, 2,000 to 3,000 turns in a frame. The core now recognises that loop when its branch is taken (`c65_bne_shape`, which every taken `BNE -6` already reaches) and runs n whole turns at once (`unit/fillbatch.n64`, in the cold part: no hot byte). The first turn, the last turn and everything around the loop run one instruction at a time as before.
 
 **What it takes.** The six bytes `8D 07 20 CA D0 FA` or `8D 07 20 88 D0 FA` in one 8 KB PRG slot, read through the bank mapped now (the loop's only write is to `$2007`, which cannot remap it); condition C of the `$2007` burst, proven once for the batch; and a mapper module whose PPU-bus notice does nothing for these writes: the MMC3's (A12 low before and after, MapA12 = 0) or one that is a plain return. The modules with a notice of their own (the MMC5, the name-table-ROM board, the MMC1, the MMC3 variants) are not taken.
 
@@ -663,3 +663,23 @@ The two interrupt parts are not about the write. They pay for the window that is
 **The order of the questions.** A refused write must cost an ordinary frame nothing: a game's palette and its name-table updates come here on every frame while its frame interrupt is up. So v, then rendering and NMI, are asked first, beside the way out. `MapA12` is not asked by the single write: on these boards nothing reads it.
 
 **What it does not take:** MMC3 and the boards outside the list with the interrupt pending; a sample playing; NMI on; I clear; the MMC1's fills where C holds (the batch asks there for a module whose notice is a plain return, which the MMC1's is not; the armed store is the MMC3's too).
+
+**As built** (2026-12-23; `nes_name_write` in `mmc3_registers.n64`, `unit/fillbatch.n64`). Nineteen checking runs - the three copy, four decode, six upload and two fill images and the four games - are identical to their references in the guest digest, every shown picture, the final picture, the sound and **every line of the grid digest**, with 0 bad sections. The judge stopped none. To see that it can, a build whose bound for the frame interrupt was set 40 cycles too far was run once on the UxROM copy image: it stopped in guest frame 202 with `WORKER 42`, the number of that bound.
+
+| Run | Single writes, the window's end kept (the interrupt waiting) | Fill turns in batches | of them, ends passed and asked | Refused |
+|---|---:|---:|---:|---|
+| the MMC1 game | 4,462 (4,462) | 1,014 in 5 batches | 1,014 | 129,216: the palette |
+| `make_copy_test.py --board 2` | 2,210 (2,016) | 20,514 | 13,150 | 0 |
+| `--board 1` | 2,211 (2,016) | 13,149 | 13,149 | 0 |
+| `--board 4` | 0 | 7,368 | 0 | 15,360 the board, 32 a line held back |
+| `make_fill_test.py`, both | 2 (0) | 15,966 | 254 | 100 rendering, 6,884 NMI, 256 a sample |
+| the decode and upload images | 0 | 0 or ~7,370 | 0 | at most 17 rendering, 80 a line held back, 50 the board |
+| the CNROM game | 0 | 9,684 | 0 | 35,553 rendering |
+| the reference game | 0 | 9,765 | 0 | 95,466 NMI, 32 a line held back |
+| the UxROM game | 0 | 12,095 | 0 | 0 |
+
+No run brought a write with the interrupt pending and I clear.
+
+The MMC1 game's frame 7 on the record cartridge: 30.0 ms to **17.7**; frame 331, another clear, 20.6 to 19.7. Its other frames and the UxROM game's are unchanged, ordinary frames within 0.03 ms on the shipped cartridge. Hot spans as before: shipped 16,352 bytes (32 to spare), record 16,304 (80).
+
+*One underrun came back* in the MMC1 game (0 to 1, frame 7). The 1,110 syncs of the old path also made and handed on the frame's sound as it went; now it comes at the next sync, as in every frame of pattern writes since B1. After frames 3-6, each over budget, 330 samples are left (16.5 ms), and frame 7 takes 17.7. The samples are the same; they come late once. It ends when those frames fit, which is the copy batch's.

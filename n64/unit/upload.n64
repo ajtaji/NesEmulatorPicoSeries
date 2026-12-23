@@ -256,6 +256,8 @@ nes_pw_board_next:
     daddiu v1, v1, 4                ; (delay slot)
     addiu v0, zero, 1
 nes_pw_board_set:
+    sltiu t1, t8, 0x2000
+    beqz t1, nes_name_write         ; (asked by a name-table write: mmc3_registers.n64)
     sd v0, global_nespatternboard-global_cpucycles(t0)
     b nes_pattern_write
     nop
@@ -318,4 +320,57 @@ nes_pattern_boards:
 u_neschrpairat:                      ; NesChrPairAt: t2 the decoded row's address (where the RDP draws, the load's alone)
   EndASM
   XIncludeFile "chrpair.n64"
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_TRACE And #NES_CPU_ASM
+  ; THE CHECKING BUILD'S COUNTS of the name-table writes that condition C leaves for an interrupt (NesPatternCount(17) on:
+  ; 17 taken, 18 of them with the interrupt waiting; refused: 19 rendering, 20 NMI on, 21 a sample, 22 a line held back,
+  ; 23 I clear, 24 the board, 25 the rest: v, PAL, a mapper interrupt).
+  ASM
+nes_name_taken:
+    move t3, ra
+    jal nes_pw_count
+    addiu v1, zero, 136
+    la t0, global_cpucycles
+    ld t1, global_workerirq-global_cpucycles(t0)
+    beqz t1, nes_name_taken_done
+    nop
+    jal nes_pw_count
+    addiu v1, zero, 144
+nes_name_taken_done:
+    jr t3
+    ld a0, 8(sp)
+nes_name_refused:
+    la t0, global_cpucycles
+    ld t1, global_ppumask-global_cpucycles(t0)
+    andi t1, t1, 24
+    bnez t1, nes_name_count
+    addiu v1, zero, 152
+    ld t1, global_ppuctrl-global_cpucycles(t0)
+    andi t1, t1, 128
+    bnez t1, nes_name_count
+    addiu v1, zero, 160
+    ld t1, global_dmcbytes-global_cpucycles(t0)
+    bnez t1, nes_name_count
+    addiu v1, zero, 168
+    ld t1, global_nesunitbase-global_cpucycles(t0)
+    ld t1, #NES_U_LIVE(t1)
+    bnez t1, nes_name_count
+    addiu v1, zero, 176
+    ld t1, global_nespatternboard-global_cpucycles(t0)
+    addiu t1, t1, -3
+    beqz t1, nes_name_count
+    addiu v1, zero, 192
+    ld t1, global_workerirq-global_cpucycles(t0)
+    beqz t1, nes_name_count
+    addiu v1, zero, 200
+    ld t1, global_fi-global_cpucycles(t0)
+    bnez t1, nes_name_count
+    addiu v1, zero, 200
+    addiu v1, zero, 184
+nes_name_count:
+    jal nes_pw_count
+    nop
+    j nes_mmc3_ppu_synced
+    nop
+  EndASM
   CompilerEndIf

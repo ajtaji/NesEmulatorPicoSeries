@@ -295,8 +295,149 @@ ppu_cut_last:
 ppu_cut_last_close:
       j ppu_cut_close
       nop
-      .space 260
     EndASM
+    ; nes_name_write - A NAME-TABLE WRITE WITHOUT THE SYNC, ITS WINDOW'S END KEPT (n64/README.md, "Name-table writes with the
+    ; frame interrupt pending: the argument"). Entered from unit/write.n64 where condition C fails: a frame interrupt pending or
+    ; possible is no reason to sync, only a reason to end the window behind the write - which nes_mmc3_bus_write_close does.
+    ; Every other failing part goes on at nes_mmc3_ppu_synced. IN: from u_neswrite, inside a CPU window, no NMI edge waiting:
+    ; a0 the address, a1 the value, a2 the stamp, the 32-byte frame (0 ra, 8 the address, 16 the value). Keeps a0-a2 to the
+    ; refusal. THE PLAIN TWIN:
+    ;   If PpuMask & 24 = 0 And PpuCtrl & 128 = 0 And MapIrq = 0 And DmcBytes = 0 And CartPal = 0 And U_LIVE = 0 And
+    ;      PpuV & $3000 = $2000 And (PpuV + increment) & $1000 = 0 And
+    ;      (NesPatternBoard = 1 Or (NesPatternBoard = 2 And MapIrqEnable = 0)) And (WorkerIrq = 0 Or FI)
+    ;     NesStatusHorizon = -1 : NesCpuHorizon = -1 : PpuRegWrite(7, value) : CpuEndWindow()
+    ;   Else : the synced path : EndIf
+    CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
+      ASM
+nes_name_no:
+      j nes_name_refused              ; checking build: counted by reason (unit/upload.n64), then nes_mmc3_ppu_synced
+      nop
+nes_name_write:                       ; (what refuses an ordinary frame's writes first: they pay two cache lines, not seven)
+      la t0, global_cpucycles
+      ld t8, global_ppuv-global_cpucycles(t0)
+      ld a4, global_ppuctrl-global_cpucycles(t0)
+      andi t1, t8, 0x3000
+      xori t1, t1, 0x2000
+      bnez t1, nes_name_no            ; v not in a name table: the palette
+      ld t1, global_ppumask-global_cpucycles(t0)
+      andi t1, t1, 24
+      andi t3, a4, 128
+      or t1, t1, t3
+      bnez t1, nes_name_no            ; rendering or NMI on
+      ld t1, global_mapirq-global_cpucycles(t0)
+      ld t3, global_dmcbytes-global_cpucycles(t0)
+      or t1, t1, t3
+      ld t3, global_cartpal-global_cpucycles(t0)
+      or t1, t1, t3
+      ld t3, global_nesunitbase-global_cpucycles(t0)
+      ld t3, #NES_U_LIVE(t3)
+      or t1, t1, t3
+      bnez t1, nes_name_no            ; a mapper interrupt, a sample, PAL, a line held back
+      andi t1, a4, 4                  ; (delay slot)
+      sll t1, t1, 3
+      addu t1, t1, t8                 ; (+ 32, or + 0: only its bit 12 is asked, and + 1 reaches it from $xFFF alone)
+      andi t3, t8, 0x0FFF
+      xori t3, t3, 0x0FFF
+      beqz t3, nes_name_no            ; v = $2FFF
+      andi t1, t1, 0x1000
+      bnez t1, nes_name_no            ; the increment takes v to $3000
+      ld t1, global_nespatternboard-global_cpucycles(t0)
+      addiu t1, t1, -1
+      beqz t1, nes_name_irq           ; a plain board
+      addiu t1, t1, -1
+      bnez t1, nes_name_ask
+      ld t3, global_mapirqenable-global_cpucycles(t0)
+      bnez t3, nes_name_no            ; MMC1 in its split state
+      nop
+nes_name_irq:
+      ld t1, global_workerirq-global_cpucycles(t0)
+      beqz t1, nes_name_go
+      ld t3, global_fi-global_cpucycles(t0)
+      beqz t3, nes_name_no            ; pending with I clear: today's path
+      nop
+nes_name_go:
+      daddiu t1, zero, -1
+      sd t1, global_nesstatushorizon-global_cpucycles(t0)   ; as the sync revoked them
+      sd t1, global_nescpuhorizon-global_cpucycles(t0)
+      jal nes_name_taken              ; checking build: counted (unit/upload.n64)
+      nop
+      jal u_ppuregwrite               ; PpuRegWrite(7, value): PpuBus, u_ppucut (returns: rendering off), CIRAM, the log, v
+      ld a1, 16(sp)
+      j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
+      nop
+nes_name_ask:
+      addiu t3, zero, -2
+      bne t1, t3, nes_name_no         ; a board whose notice or ticks do something
+      nop
+      j nes_pw_board                  ; not asked yet: NesPatternBoard, then here again
+      nop
+      .space 28
+      EndASM
+    CompilerElse
+      ASM
+nes_name_no:
+      j nes_mmc3_ppu_synced
+      nop
+nes_name_write:                       ; (what refuses an ordinary frame's writes first: they pay two cache lines, not seven)
+      la t0, global_cpucycles
+      ld t8, global_ppuv-global_cpucycles(t0)
+      ld a4, global_ppuctrl-global_cpucycles(t0)
+      andi t1, t8, 0x3000
+      xori t1, t1, 0x2000
+      bnez t1, nes_name_no            ; v not in a name table: the palette
+      ld t1, global_ppumask-global_cpucycles(t0)
+      andi t1, t1, 24
+      andi t3, a4, 128
+      or t1, t1, t3
+      bnez t1, nes_name_no            ; rendering or NMI on
+      ld t1, global_mapirq-global_cpucycles(t0)
+      ld t3, global_dmcbytes-global_cpucycles(t0)
+      or t1, t1, t3
+      ld t3, global_cartpal-global_cpucycles(t0)
+      or t1, t1, t3
+      ld t3, global_nesunitbase-global_cpucycles(t0)
+      ld t3, #NES_U_LIVE(t3)
+      or t1, t1, t3
+      bnez t1, nes_name_no            ; a mapper interrupt, a sample, PAL, a line held back
+      andi t1, a4, 4                  ; (delay slot)
+      sll t1, t1, 3
+      addu t1, t1, t8                 ; (+ 32, or + 0: only its bit 12 is asked, and + 1 reaches it from $xFFF alone)
+      andi t3, t8, 0x0FFF
+      xori t3, t3, 0x0FFF
+      beqz t3, nes_name_no            ; v = $2FFF
+      andi t1, t1, 0x1000
+      bnez t1, nes_name_no            ; the increment takes v to $3000
+      ld t1, global_nespatternboard-global_cpucycles(t0)
+      addiu t1, t1, -1
+      beqz t1, nes_name_irq           ; a plain board
+      addiu t1, t1, -1
+      bnez t1, nes_name_ask
+      ld t3, global_mapirqenable-global_cpucycles(t0)
+      bnez t3, nes_name_no            ; MMC1 in its split state
+      nop
+nes_name_irq:
+      ld t1, global_workerirq-global_cpucycles(t0)
+      beqz t1, nes_name_go
+      ld t3, global_fi-global_cpucycles(t0)
+      beqz t3, nes_name_no            ; pending with I clear: today's path
+      nop
+nes_name_go:
+      daddiu t1, zero, -1
+      sd t1, global_nesstatushorizon-global_cpucycles(t0)   ; as the sync revoked them
+      sd t1, global_nescpuhorizon-global_cpucycles(t0)
+      jal u_ppuregwrite               ; PpuRegWrite(7, value): PpuBus, u_ppucut (returns: rendering off), CIRAM, the log, v
+      ld a1, 16(sp)
+      j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
+      nop
+nes_name_ask:
+      addiu t3, zero, -2
+      bne t1, t3, nes_name_no         ; a board whose notice or ticks do something
+      nop
+      j nes_pw_board                  ; not asked yet: NesPatternBoard, then here again
+      nop
+      .space 36
+      EndASM
+    CompilerEndIf
   CompilerElse
     ASM
     .space 336

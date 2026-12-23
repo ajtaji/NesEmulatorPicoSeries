@@ -93,7 +93,8 @@ nes_mmc3_bus_write_stamp:
       ; WorkerNmi = NesSeenNmi (no NMI pending: it is taken at a window end); MapIrq = 0, WorkerIrq = 0 (no IRQ
       ; asserted); DmcBytes = 0 (no fetch, stall or DMC IRQ); MapA12 = 0; ApuInhibit | ApuFive <> 0 (no frame IRQ
       ; can be raised); v & $3000 = $2000 (a name table: A12 low) and (v + increment) & $1000 = 0 (A12 still low
-      ; after it). Anything else takes the synced path below. In: a0 the address, a1 the value, t0 =
+      ; after it). Where only an interrupt part fails, the write goes to nes_name_write (mmc3_registers.n64: no sync, the
+      ; window's end kept). Anything else takes the synced path below. In: a0 the address, a1 the value, t0 =
       ; @CpuCycles, the frame (ra, a0, a1) on the stack. Clobbers t1-t3, t8 before the decision.
       ; THE PLAIN TWIN (what the assembly computes):
       ;   If CpuInWindow And WorkerNmi=NesSeenNmi And addr&7=7 And MapIrq=0 And WorkerIrq=0 And DmcBytes=0 And
@@ -128,13 +129,13 @@ nes_mmc3_bus_write_stamp:
       ld t2, global_ppuctrl-global_mapirq(t3)
       andi t8, t2, 128
       or t1, t1, t8
-      bnez t1, nes_mmc3_ppu_synced    ; an IRQ, a sample, A12 high, rendering or NMI on
+      bnez t1, nes_name_write         ; an IRQ, a sample, A12 high, rendering or NMI on: only the frame interrupt may go on
       andi t2, t2, 4                  ; PPUCTRL bit 2: the increment is 32
       la t3, global_nesmmc3apuclock
       ld t1, global_apuinhibit-global_nesmmc3apuclock(t3)
       ld t8, global_apufive-global_nesmmc3apuclock(t3)
       or t1, t1, t8
-      beqz t1, nes_mmc3_ppu_synced    ; the four-step sequence can raise the frame IRQ
+      beqz t1, nes_name_write         ; the four-step sequence can raise the frame IRQ: no sync, but the window ends
       nop
       la t3, global_ppuv
       ld t8, 0(t3)                    ; v
