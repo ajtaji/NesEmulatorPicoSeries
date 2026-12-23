@@ -63,6 +63,7 @@ DATA = [
     ("CartPal", 8, "PAL"),
     ("MapIrqEnable", 8, "MMC1's split state"),
     ("ChrWritable", 8, "CHR-RAM"),
+    ("NesUnitBase", 8, "the unit's data, where U_LIVE says a line is held back"),
     ("RgbLastKey", 8, "stored at every PPU write"),
     ("NesStatusHorizon", 8, "revoked at every write"),
     ("NesCpuHorizon", 8, "the same"),

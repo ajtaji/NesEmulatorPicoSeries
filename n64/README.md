@@ -275,7 +275,7 @@ At 93.75 cycles a microsecond: MMC1, 2,117 writes a frame, 30.4 ms today, B1 -7.
 
 1. inside a CPU window, `$2007` or a mirror, v below `$2000`;
 2. rendering off (PPUMASK bits 3-4 clear); NMI off and none pending; NTSC;
-3. no DMC sample playing (`DmcBytes` = 0);
+3. no DMC sample playing (`DmcBytes` = 0); no line of the picture held back (`U_LIVE` = 0, "Drawing still outstanding" below);
 4. a board whose PPU-bus notice and PPU ticks both do nothing. By mapper number: 0, 2, 3, 7, 11, 66 (`modules/discrete.n64`) and 8, 13, 34, 41, 71, 79, 113, 144, 228, 232 (`modules/board.n64`; its 68, the name-table ROM board, is not among them). The list is in the code (`nes_pattern_boards`), and `build.py` refuses a build in which it is not exactly the modules whose two slot entries are plain returns. And mapper 1, the MMC1, while `MapIrqEnable` is 0.
 
 *`MapIrqEnable` on the MMC1.* The board has no interrupt. Its module uses the word as the scheduler's gate for one thing (`modules/mmc1.n64`, `mmc1_update`): it is 1 exactly while the PRG is larger than 256 KB, the CHR mode is 4 KB and the two CHR registers differ in bit 4 - the only state in which the PPU's address line A12 picks the PRG half. Both of the module's PPU entries, the ticks and the notice, begin by testing that word and return at once when it is 0; so 0 is the statement that they do nothing, taken from the word they themselves ask. It changes only at a write to the board's registers, which brings every device to itself.
@@ -284,12 +284,12 @@ The frame interrupt is not in it, pending or not, I set or clear.
 
 **Each thing a pattern write does today.**
 
-- *The sync.* The advance over the skipped stretch reads PPUMASK, PPUCTRL, OAM and v, and writes the line, the dot, the status, the frame count, the APU's counters. With rendering off it reads no CHR and moves no v. It copies v into two records (a line's v at dot 0, a band's first v), which are used only while v addresses the palette, or with rendering on; v is below `$2000` before the write and below `$2020` after it, and PPUMASK and `$2006` writes sync. The write reads v, PPUCTRL and the CHR banks, which no advance changes with rendering off. So the two commute - **but for one line, which this argument missed** ("The hole in B1", below). *How late:* until the next other access, or the first window's end past a limit - as late as code that touches no device is today: at most line 224 for the PPU, never past the frame interrupt's due for the APU.
+- *The sync.* The advance over the skipped stretch reads PPUMASK, PPUCTRL, OAM and v, and writes the line, the dot, the status, the frame count, the APU's counters. With rendering off it moves no v, and it reads no CHR except for a line it began with rendering on and has not handed over (point 3's `U_LIVE`). It copies v into two records (a line's v at dot 0, a band's first v), which are used only while v addresses the palette, or with rendering on; v is below `$2000` before the write and below `$2020` after it, and PPUMASK and `$2006` writes sync. The write reads v, PPUCTRL and the CHR banks, which no advance changes with rendering off. So, with no such line, the two commute. *How late:* until the next other access, or the first window's end past a limit - as late as code that touches no device is today: at most line 224 for the PPU, never past the frame interrupt's due for the APU.
 - *The horizons.* A sync sets `NesStatusHorizon` and `NesCpuHorizon` to -1; a window's end skips its catch-up while one is ahead. The write must still set both to -1, or a poll before it would hide the frame interrupt from the next window ends. This is the one duty of the sync that cannot be dropped.
 - *The window's end.* Kept in B1: Left = 0, `c65_wend` runs. In B2 it is re-opened in place, below.
 - *The band's cut test* (`ppu_cut_off`). With rendering off a cut is due only when v moves into, out of or within the palette. From below `$2000`, plus 1 or 32, it cannot. Not needed.
 - *The register write.* `PpuBus`, the two host caches, v + 1 or 32: kept, written directly. `PpuBus`, the open-bus latch, is a plain value here: it has no time and no decay. It is written by a register write and by a register read, read by a register read (`$2002`'s low five bits, the palette's top two bits, the write-only registers) and by the poll batch's compare; nothing in the PPU's or the APU's advance touches it. So the write and the advance commute on it. (If the latch is ever given a decay, its time must be the write's own cycle, not the sync's.)
-- *The CHR store and the pair word.* Kept, at once, for each changed byte. The pair word waits for the show's queued jobs first (`NesShowDrain`), as today: those jobs belong to bands closed before rendering went off, and closing them was a synced PPUMASK write. (Not true of the line on which rendering went off: "The hole in B1", below.)
+- *The CHR store and the pair word.* Kept, at once, for each changed byte. The pair word waits for the show's queued jobs first (`NesShowDrain`), as today: those jobs belong to bands closed before rendering went off, and closing them was a synced PPUMASK write. (The line on which rendering went off is not among them; it is `U_LIVE`'s.)
 - *The notice.* A plain return on the boards of 4.
 - *The bus.* `NesOpenBus`, `AccessPhase`: kept.
 
@@ -349,7 +349,34 @@ Every upload image ends with 0 bad sections. The mirroring changes the guest dig
 
 Measured on the shipped cartridge from outside, one run a game and build: a pattern write costs 930 cycles instead of 1,344 on the MMC1 board and 1,320 instead of 1,750 on the UxROM board, all in. Ordinary frames and the fills are unchanged. In the record cartridge the MMC1 game's upload frames 3-7 went from 24.0, 34.0, 33.6, 31.7, 38.1 to 19.1, 22.3, 21.9, 22.7, 31.6 ms and its underruns from 4 to 1; the UxROM game's frames over 16.64 ms from 25 to 12, its worst frame from 28.5 to 21.9 ms, no underrun before or after. Hot span: 16 bytes more (shipped 16,352, 32 to spare).
 
-**The hole in B1: the line on which rendering goes off** (found by `tests/make_decode_test.py`; NOT MENDED YET). When PPUMASK switches rendering off at dots 1-255 of a visible line, that line is a split line: its record is made and its job queued only when the PPU's advance passes its dot 256 (`NesSegPublish`). The job takes the tile pairs then, not at the dots they were shown at. Before B1 the first pattern write behind dot 256 synced: the line was queued, and the write waited until it was drawn (`NesShowDrain`). With B1 nothing brings the PPU there: if the last synced access came before dot 256 - the second `$2006` write, as a rule - the line is still open at every write of the upload, the wait finds nothing queued, and the line is drawn later with the new tiles. The guest sees nothing (guest digest, grid digest and sound are the same); the picture is wrong on that one line, left of the dot where rendering went off, if a tile shown there is rewritten. The upload tests never rewrote such a tile, and the games of the runs above do not do it. The mend proposed: a pattern write is refused, and so synced as before, while a split line is open (`NesSegOn`): one more load and branch a write.
+**Drawing still outstanding when a write comes** (2026-12-23). The first form of this argument said that with rendering off the advance reads no CHR. That is wrong for drawing the PPU has started and not finished, and `tests/make_decode_test.py` showed it: with rendering switched off at dots 1-255 of a line and v set before its dot 256, the line was drawn with the tiles written after it. The guest saw nothing; the picture was wrong on that line. All that can be outstanding, from the source:
+
+| Drawing | It reads the tiles | How the write knows |
+|---|---|---|
+| a line cut at dots 1-255, drawn by its own record (`NesSegFirst`): background and sprites | pairs and empty-row bytes, when the RSP and the RDP run the job queued at the PPU's dot 256 (`NesSegPublish`) | `U_LIVE` = 1 from the first cut until the next visible line begins |
+| a line cut there with no record free, drawn by the old renderer into a slot | the CPU's rows: its sprites and the spans up to the cut at the cut (`NesFbCatchUp`), the spans behind it as the PPU passes them, with the PPUMASK of then | `U_LIVE` = the slot's address, as long |
+| a line of a band that has no record (`U_LIVEBAND`), drawn the same way | its sprites at the line's start, its spans as the PPU passes them; the PPUMASK write brings the PPU to itself first | `U_LIVE`, the same |
+| bands closed, their jobs not run or their words not drawn | pairs and empty-row bytes | `NesShowBusy`: set when a job is queued, cleared by the drain; `NesChrPairAt` drains before it changes either |
+| the band open when rendering goes off | as above | the PPUMASK write closes and queues it, before the line it falls on or behind a finished one |
+| the band open while rendering is off | empty-row bytes only, and draws no tile with them | nothing to know |
+| sprite 0's row and the background under it | the CPU's rows, at a line's start and as spans pass, only with the layer on | none is read with rendering off; the row kept from the line's start is a copy |
+| the checking builds' twin | the CPU's rows, when a band closes or a split line is handed over | the PPUMASK write; `U_LIVE` |
+
+The CHR store itself does not wait for the drain, and need not: it writes the CHR image, the decoded table and the windows, which only the CPU reads, and no CPU reader is in the list but under `U_LIVE`. The RSP and the RDP read the pairs and the empty-row bytes alone, and those are written behind the drain. But the drain can wait only for what is queued; a line held back is not, so the drain alone was not enough.
+
+So the condition is `U_LIVE` = 0. It is not 0 whenever a line is held back, and a little longer: until the next visible line begins, so also over the rest of the line, and from a cut on line 239 through the vertical blank. In that time writes are synced as they always were, which is slower and never wrong. `NesSegOn` would be 0 already behind dot 256, but does not see the old renderer's lines; those are drawn before the write, but to rest on that for one word less was not worth it. A write refused here goes on to the sync: the PPU passes dot 256, the line is queued, and the pair word waits until it is drawn. A write that itself falls before dot 256 of such a line changes the tile before the line is drawn, as it did before B1.
+
+**B1 with that condition** (2026-12-23). Sixteen checking runs - the four decode images against their references from before B1 (below), the four games, the two fill and the six upload images - are identical in the guest digest, every shown picture, the final picture, the sound and every line of the grid digest, with 0 bad sections. The writes refused for a line held back (`LINE` in `NES PATTERN WRITES`; `NES PATTERN LINE frame count` names the frames):
+
+| Run | Without the sync | Refused: a line held back | of them, in the sections that showed the fault |
+|---|---:|---:|---:|
+| `make_decode_test.py --board 2` | 33,284 | 44 | 24 |
+| `--board 1` | 34,012 | 52 | 32 |
+| `--board 4` (all other writes refused for the board) | 0 | 58 | 36 |
+| `--board 13` | 34,018 | 46 | 24 |
+| the games, the fill and the upload images | as in the table above | 0 | 0 |
+
+It costs two loads and a branch, ~6 cycles in the pattern write itself. On the shipped cartridge, all in and on the same upload pictures as above, a write takes 937 cycles instead of 930 on the MMC1 board and 1,333 instead of 1,320 on the UxROM board. The hot spans are as before: shipped 16,352 bytes (32 to spare), record 16,304 (80). `NesUnitBase` is on the list of the upload path's cache sets.
 
 ## The decode deferred: the argument
 
@@ -371,10 +398,10 @@ Not built yet. A byte written into CHR-RAM is decoded at once today, so a tile i
 
 Not readers: a `$2007` read (it reads 2); the PRG side; the name-table ROM board (it copies 1). There is no save state; the battery save holds work RAM only.
 
-**The rule: only with rendering off, and done before it goes on.** A write is put off only while PPUMASK bits 3 and 4 are both clear and no split or fallback line is open. Whatever was put off is done at the PPUMASK write that sets either of them, before the write is applied and before the band cut it makes. So *something is waiting only while rendering is off*, and each reader follows:
+**The rule: only with rendering off, and done before it goes on.** A write is put off only while PPUMASK bits 3 and 4 are both clear and no split or fallback line is open (`U_LIVE` = 0). Whatever was put off is done at the PPUMASK write that sets either of them, before the write is applied and before the band cut it makes. So *something is waiting only while rendering is off*, and each reader follows:
 
 - *The band jobs and the RDP.* A band that shows tiles has rendering on from its first line to its last: PPUMASK changes cut bands and split lines. All of it begins after the work was done - with one exception, the next point. Bands queued before rendering went off still hold the tiles as they were; the work, when it is done, first waits for them, as a write does now. A band with rendering off takes stale empty-row bytes and draws nothing with them.
-- *The line on which rendering goes off.* It is queued at its dot 256, after the PPUMASK write ("The hole in B1"), so it still wants the old tiles when the first writes come. Therefore a write is put off only while no split line is open (`NesSegOn` = 0); while one is, it takes the synced path and decodes at once, as before B1. When that sync takes the PPU past dot 256 the line is queued and the next write may be put off. Then rendering switched off and on again within one line leaves nothing waiting either. A fallback line of the old renderer is drawn span by span as the PPU advances and reads the CPU's forms: the same rule must hold while one is open (`U_LIVE`).
+- *The line on which rendering goes off.* It is queued at its dot 256, after the PPUMASK write, so it still wants the old tiles when the first writes come. Therefore a write is put off only while `U_LIVE` = 0 ("Drawing still outstanding", above); else it takes the synced path and decodes at once. Then rendering switched off and on again within one line leaves nothing waiting either.
 - *Sprite 0, the background under it, the old renderer.* Each tests the PPUMASK bit of the layer it reads. A line begun with rendering off has no sprite pixels even if rendering goes on inside it.
 - *The bank switch.* The mark is on the tile's place in the CHR image, not on its PPU address. A switch may copy an old row into a window; the work, when it is done, writes the row to the image's decoded table and to every window that shows the bank then. A window that no longer shows it needs nothing. The raw bytes the switch copies are never late.
 - *A write with rendering on* (in vertical blank, or on a visible line) decodes at once, as today. Nothing is waiting then, so it cannot meet an old mark.
@@ -399,11 +426,11 @@ MMC1, 2,117 writes a frame: 21.0 ms, -3.6: 17.4 ms. UxROM, 1,180 writes: 16.6 ms
 
 **The tests.** `tests/make_decode_test.py <out.nes> [--board 1|2|4|13]` (UxROM, MMC1, MMC3, CPROM) shows about a hundred different pictures: tiles rewritten and drawn in the same frame by background, by sprites and by both; rewritten twice; rewritten and put back; single bytes and planes; rows emptied and filled; one tile of a pair; increment 32; rewritten inside a picture with rendering switched off and on, at eight places and twice in a picture, tiles in use above and below; PPUMASK writes that do not turn rendering on; on and off inside vertical blank; drawn after three frames that show nothing; the whole 8 KB; under a pending frame interrupt, with NMI on; read back through `$2007` before the draw; vertical-blank writes with rendering left on, in turn with it off; 8 x 16 sprites; sprite 0's hit after its tile or the background's was emptied or filled; a PRG bank switched inside a tile; and on the three boards with CHR banks: the bank switched away and back between the write and the draw, one tile through both pattern tables, a switch inside the picture; and on every board rendering switched off early on a line whose left end shows the tiles rewritten right behind it. The references, taken on the code before B1 (400 guest frames; the pictures' digest is the first 16 digits of the SHA-256 of the run's `NES PIC` lines):
 
-| Board | Events | Grid digest | Pictures | Bad sections | Pictures wrong with B1 |
+| Board | Events | Grid digest | Pictures | Bad sections | Pictures wrong with B1 before its mend |
 |---|---:|---|---|---:|---|
 | 2 | 117,055 | 23E67D93956863CA | 42CE60269C0CE2CD | 0 | 161-168 |
 | 1 | 116,428 | D27FC389492368AA | C9D6B1C709137A40 | 0 | 173-176, 178-185 |
 | 4 | 116,658 | 12855E27C77AFEAC | DDC0176AF5B0E58D | 0 | none (B1 leaves the board alone) |
 | 13 | 115,665 | FA1EBBDA39801F54 | D726A160CE089820 | 0 | 180-187 |
 
-With B1 the guest digest, the grid digest and the sound of all four are the same; only those pictures differ.
+With that first B1 the guest digest, the grid digest and the sound of all four were the same; only those pictures differed.

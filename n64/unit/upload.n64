@@ -143,7 +143,10 @@ ppu_cut_off_new:
 ; and with it every interrupt, is the same by construction.
 ; THE CONDITION, asked at every write (nothing is remembered): rendering off; NMI off and no edge waiting; no DMC sample
 ; playing; NTSC; a board whose PPU-bus notice and PPU ticks do nothing (nes_pattern_boards, or MMC1 outside SUROM's split
-; state, MapIrqEnable = 0). Anything else goes on at nes_mmc3_ppu_synced, as before.
+; state, MapIrqEnable = 0); and no line of the picture held back: U_LIVE = 0. Anything else goes on at nes_mmc3_ppu_synced.
+; U_LIVE: a line cut at dots 1-255 (rendering switched off inside it, for one) is handed to the renderer at its dot 256 and
+; is drawn with the tiles as they are then. U_LIVE is not 0 from the line's first cut until the next visible line begins, so
+; a write that finds it brings the PPU on first, as every write did, and then waits in NesChrPairAt until the line is drawn.
 ; THE ONE DUTY OF THE SYNC KEPT: both horizons to -1. A status poll's horizon left standing would make the next window ends
 ; skip their catch-up, and a frame interrupt falling due there would be taken late.
 ; IN: from u_neswrite, inside a CPU window: t0 = @CpuCycles, t2 = WorkerNmi ! NesSeenNmi, t8 = v (< $2000), a1 the value,
@@ -152,7 +155,7 @@ ppu_cut_off_new:
 ; change); it lies beside BgCacheAddr, on the line every PPU write stores to.
 ; THE PLAIN TWIN:
 ;   If PpuMask & 24 = 0 And PpuCtrl & 128 = 0 And WorkerNmi = NesSeenNmi And DmcBytes = 0 And CartPal = 0 And
-;      (board plain Or (CartMapper = 1 And MapIrqEnable = 0))
+;      PeekI(NesUnitBase + #NES_U_LIVE) = 0 And (board plain Or (CartMapper = 1 And MapIrqEnable = 0))
 ;     NesStatusHorizon = -1 : NesCpuHorizon = -1 : BgCacheAddr = -1 : RgbLastKey = -1 : PpuBus = value
 ;     v = PpuV : PpuV = v + 1 (or 32, PPUCTRL bit 2) : If ChrWritable : MapperChrWrite(v, value) : EndIf : CpuEndWindow()
 ;   Else : the synced path : EndIf
@@ -175,6 +178,9 @@ nes_pattern_write:
     bnez t1, nes_pw_dmc
     ld t1, global_cartpal-global_cpucycles(t0)
     bnez t1, nes_pw_pal
+    ld t1, global_nesunitbase-global_cpucycles(t0)
+    ld t1, #NES_U_LIVE(t1)
+    bnez t1, nes_pw_line            ; the PPU stands on a line that is not handed to the renderer yet
     ld t1, global_nespatternboard-global_cpucycles(t0)
     addiu t1, t1, -1
     bnez t1, nes_pw_ask             ; MMC1, or not asked yet, or no
@@ -261,6 +267,9 @@ nes_pw_dmc:
 nes_pw_pal:
     b nes_pw_refused
     addiu v1, zero, 32
+nes_pw_line:
+    b nes_pw_refused
+    addiu v1, zero, 64
 nes_pw_no:
     addiu v1, zero, 40
 nes_pw_refused:
@@ -282,6 +291,7 @@ nes_pw_render:
 nes_pw_nmi:
 nes_pw_dmc:
 nes_pw_pal:
+nes_pw_line:
 nes_pw_no:
     j nes_mmc3_ppu_synced           ; the sync, then the write, as before
     nop
