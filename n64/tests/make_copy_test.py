@@ -1,7 +1,8 @@
 r"""make_copy_test.py - test cartridges for the copy loops that fill pattern tables (LDA indexed / STA $2007 / step / count /
 branch): what must not change when many turns of one run at once (n64/README.md, "The copy loop as a batch: the argument").
-    py make_copy_test.py <out.nes> [--board 1|2|4]
-Boards: 2 UxROM (default), 1 MMC1, 4 MMC3 (whose pattern writes are never batched); horizontal mirroring.
+    py make_copy_test.py <out.nes> [--board 1|2|4] [--more]
+Boards: 2 UxROM (default), 1 MMC1, 4 MMC3 (whose pattern writes are never batched); horizontal mirroring. --more writes
+another set of sections: the fills, and the corners of the counters, the pages and the loop's place.
 
 WHAT IT DOES: every form of the loop the batch would take, each begun at 15 cycles; the forms and the places it must leave
 alone; the frame interrupt pending and falling due, NMI, the frame's end inside a copy. The start, the end, the checks and
@@ -291,7 +292,110 @@ def program():
     loop("r5", 0, 7, body); waitvb("r6"); ldasta(0, 0x2001); done(0x0000, check=False)
     u.finish()
     for name, a, body in PLACES:
-        org(a); lab(name); op(*body); op(0x60)
+        if name not in ("ux", "uy", "dy", "wc"):
+            org(a); lab(name); op(*body); op(0x60)
+
+
+def more():
+    u.begin()
+    for k, (name, what, x, y) in enumerate((("fx", "STA DEX BNE", N, 9), ("ux", "STA INX BNE", 256 - N, 9), ("uy", "STA INY BNE", 9, 256 - N), ("dy", "STA DEY BNE", 9, N))):
+        section(f"the fill of patterns by {what}: 40 turns begun at each of 15 cycles")
+
+        def body():
+            slide_by_d(); ctrl(0); setv(0x0000 + 0x40 * k); op(0xA2, x); op(0xA0, y); op(0xA9, 0x5B + k); jsr(name)
+        loop("p%d" % k, 0, 14, body)
+        for i in range(N):
+            put(0x40 * k + i, 0x5B + k)
+        done(0x0000)
+    section("INX and DEX fills of 256 turns, and of 1, 2 and 3")
+    ctrl(0); setv(0x0200)
+    for name, x, n, value in (("ux", 0, 256, 0x11), ("fx", 0, 256, 0x22), ("ux", 255, 1, 0x33), ("ux", 254, 2, 0x44), ("fx", 3, 3, 0x55), ("ux", 253, 3, 0x66)):
+        op(0xA2, x); op(0xA9, value); jsr(name)
+    v = 0x0200
+    for n, value in ((256, 0x11), (256, 0x22), (1, 0x33), (2, 0x44), (3, 0x55), (3, 0x66)):
+        for i in range(n):
+            put(v + i, value)
+        v += n
+    done(0x0200)
+    section("a fill with increment 32; one that leaves the pattern tables"); ctrl(4); setv(0x0605); op(0xA2, 256 - N); op(0xA9, 0x77); jsr("ux"); ctrl(0); setv(0x1FF0); op(0xA0, N); op(0xA9, 0x78); jsr("dy")
+    for i in range(N):
+        put(0x0605 + 32 * i, 0x77); put(0x1FF0 + i, 0x78)
+    done(0x0600)
+    section("the same, seen at $1F00"); done(0x1F00)
+    section("CPY # behind the index: it wraps on the way to it"); ctrl(0); setv(0x0700); source(0x0400); op(0xA0, 0x50); jsr("f3")
+    for i in range(256 - 0x50 + N):
+        put(0x0700 + i, bank_byte(0, 0x400 + ((0x50 + i) & 255)))
+    done(0x0700)
+    section("CPX # BCC to $F0, and the same from $EF"); ctrl(0); setv(0x0900); op(0xA2, 0); jsr("wc"); op(0xA2, 0xEF); jsr("wc"); bytes_at(0x0900, 0x0480, 0xF0); bytes_at(0x09F0, 0x0480 + 0xEF, 1); done(0x0900)
+    section("a counter of 0 is 256, with the index wrapping: INX DEY BNE from $40"); ctrl(0); setv(0x0B00); op(0xA2, 0x40); op(0xA0, 0); jsr("f6")
+    for i in range(256):
+        put(0x0B00 + i, bank_byte(0, B + ((0x40 + i) & 255)))
+    done(0x0B00)
+    section("BPL counters from $80, $7F, 1 and 0"); ctrl(0); setv(0x0D00)
+    v = 0x0D00
+    for x, n in ((0x80, 129), (0x7F, 128), (1, 2), (0, 1)):
+        op(0xA2, x); jsr("fe")
+        for i in range(n):
+            put(v + i, bank_byte(0, B + x - i))
+        v += n
+    for y, n in ((0x80, 129), (0, 1)):
+        op(0xA2, 0); op(0xA0, y); jsr("fh"); bytes_at(v, B, n); v += n
+    done(0x0D00)
+    section("DEX BNE and DEY BNE from 0: 256 turns, the index wraps at the first step"); ctrl(0); setv(0x1000)
+    for reg, name in ((0xA2, "fd"), (0xA0, "ff")):
+        op(reg, 0); jsr(name)
+    for k in range(2):
+        for i in range(256):
+            put(0x1000 + 256 * k + i, bank_byte(0, B + ((256 - i) & 255)))
+    done(0x1000)
+    section("a source page crossed downwards by a pointer, 200 turns"); ctrl(0); setv(0x1200); source(0x0490); op(0xA0, 200); jsr("fk")
+    for i in range(200):
+        put(0x1200 + i, bank_byte(0, 0x490 + 200 - i))
+    done(0x1200)
+    section("the source downwards out of an 8 KB slot, and up from its first byte"); ctrl(0); setv(0x1300); source(0x1FF0); op(0xA0, 40); jsr("fk"); source(0x2000); op(0xA2, 40); op(0xA0, 0); jsr("f2")
+    for i in range(40):
+        put(0x1300 + i, bank_byte(0, 0x1FF0 + 40 - i))
+    bytes_at(0x1328, 0x2000, 40); done(0x1300)
+    section("from the zero page, the pointer's own bytes among them, and up to $07FF"); ctrl(0); setv(0x1400); zp(0, SRC); zp(0, SRC + 1); op(0xA2, 48); op(0xA0, 0); jsr("f2"); zp(0xE0, SRC); zp(7, SRC + 1); op(0xA2, 32); op(0xA0, 0); jsr("f2"); done(0x1400, check=False)
+    setrange(0x1400, 96)
+    section("the loop's last byte the last of an 8 KB slot, its first the first of one; at 15 phases")
+
+    def body():
+        slide_by_d(); ctrl(0); setv(0x1500); source(B); op(0xA2, N); op(0xA0, 0); jsr("e1")                     # the first runs on into the second, X = 0, Y = N
+    loop("en", 0, 14, body); bytes_at(0x1500, B, N)
+    for i in range(256):
+        put(0x1500 + N + i, bank_byte(0, B + ((N + i) & 255)))
+    done(0x1500)
+    section("eight pages by INX DEY BNE with the frame interrupt up and I set, then CLI; at 4 phases")
+    zp(1, MODE)
+
+    def body():
+        frame_irq(True); jsr("frame"); slide_by_d(); ctrl(0); setv(0x1600); op(0xA2, 0); op(0xA0, 0)
+        for _ in range(8):
+            jsr("f6")
+        op(0x58); op(*([0xEA] * 70)); op(0x78); frame_irq(False)
+    loop("ei", 0, 3, body)
+    for i in range(2048):
+        put(0x1600 + i, bank_byte(0, B + (i & 255)))
+    done(0x1600, count=4)
+    section("the interrupt due inside a fill of patterns, I clear, at 15 phases"); zp(0, MODE)
+
+    def body():
+        frame_irq(True); slide_by_d(); jsr("most"); op(0x58); ctrl(0); setv(0x1800); op(0xA2, 0); op(0xA9, 0x3E); jsr("ux"); jsr("ux"); jsr("fx"); op(0x78); frame_irq(False)
+    loop("fi", 0, 14, body)
+    for i in range(768):
+        put(0x1800 + i, 0x3E)
+    done(0x1800, count=15)
+    section("PLP that sets C and one that clears it, a copy between: C, V and D are the program's")
+    for k, flags in enumerate((0x05, 0x4C)):
+        op(0xA9, flags); op(0x48); op(0x28); run("f2", 0x1B00 + 40 * k); left("f2", 0x1B00 + 40 * k); op(0x08); op(0x68); op(0x85, 0x31 + k); op(0xD8)
+    ctrl(0); setv(0x1B50); op(0xA5, 0x31); op(0x8D, 7, 0x20); op(0xA5, 0x32); op(0x8D, 7, 0x20); done(0x1B00, check=False)
+    u.finish()
+    for name, a, body in PLACES:
+        if name not in ("gx", "gs"):
+            org(a); lab(name); op(*body); op(0x60)
+    org(0xDFF7); lab("e1x"); op(*turn(zpy(), (INY, DEX), BNE)); lab("e2"); op(*turn(zpy(), (INY, DEX), BNE)); op(0x60)
+    org(0xE5E0); lab("e1"); ab(0x20, "e1x"); op(0x60)
 
 
 def setrange(v, n):
@@ -321,6 +425,10 @@ place("n8", [0xB1, SRC, *STORE, INY, 0xB1, SRC, *STORE, INY, DEX, BNE, 0xF1])
 place("n9", turn(zpy(), (INY, INY, DEX), BNE))
 place("co", [0xB1, SRC, 0xA6, 0x2F, 0x10, 3, 0x20, 0xF0, 0xE6, *STORE, 0xC4, 0x2E, 0xF0, 3, INY, BNE, 0xED])
 place("turned", [0x85, 0x30, 0xA2, 8, 0x46, 0x30, 0x2A, 0xCA, 0xD0, 0xFA], where=0xE6F0)     # A's bits the other way round
+place("ux", [*STORE, INX, BNE, 0xFA])
+place("uy", [*STORE, INY, BNE, 0xFA])
+place("dy", [*STORE, DEY, BNE, 0xFA])
+place("wc", turn(absx(0x0480), (INX, CPXI, 0xF0), BCC))
 place("gx", turn(zpy(), (INY, DEX), BNE), where=0xE5FA)                         # the next instruction on the next page
 place("gs", turn(zpy(), (INY, DEX), BNE), where=0xDFFC)
 
@@ -331,7 +439,7 @@ def main():
         u.BOARD = int(rest[rest.index("--board") + 1])
     if u.BOARD not in (1, 2, 4):
         raise SystemExit("--board 1, 2 or 4")
-    program()
+    more() if "--more" in rest else program()
     prg, _ = asm.assemble()
     data = b"".join(bytes(bank_byte(b, i) for i in range(16384)) for b in range(3)) + prg[0x4000:]
     # the bytes the sections read from the fixed bank ($C000 on) are the program's own

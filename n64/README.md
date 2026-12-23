@@ -714,3 +714,52 @@ The guest reads the APU at `$4015` and through `WorkerIrq` only, and every read,
 - *PC's slot:* the bytes read lie up to six before and eight behind the address behind the STA. A loop with one of those outside the 8 KB slot is refused, even if the loop itself would fit.
 - *The window's end the batch starts behind,* e(0), is not today's any more once a turn follows in the batch: it is passed like the others and asked like them.
 - *What is asked at every write of a loop that is no batch* must be one byte: the one behind the store, which has to be a step.
+
+## The copy batch as built
+
+(2026-12-23; `unit/copybatch.n64`, entered from `nes_pattern_write`.) The six forms and the six-byte fill into patterns, by the argument above. Twenty-one checking runs - the nineteen of the last step and two images of new sections - are identical to their references in the guest digest, every shown picture, the final picture, the sound and every line of the grid digest, with 0 bad sections. The judge asked every condition again at 515,676 passed window ends of the copy batch and stopped none. In a control build with the bound for the frame interrupt broken it stopped the cartridge in the second guest frame (`WORKER 49`: with no interrupt possible that bound is the largest number there is, the broken one ran over it, and the batch passed the frame's end).
+
+| Run | Runs | Turns | Ended by the last void end | the loop | page or wrap | v | Refused: not a form | few turns | source | no void end |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| the MMC1 game | 51 | 8,091 | 19 | 32 | 0 | 0 | 2,560 | 0 | 0 | 50 |
+| the UxROM game | 1,633 | 7,530 | 6 | 1,627 | 0 | 0 | 28,953 | 426 | 0 | 50 |
+| `make_copy_test.py --board 2` | 1,826 | 83,017 | 250 | 977 | 597 | 2 | 1,680 | 54 | 16 | 629 |
+| `--board 1` | 1,829 | 83,015 | 252 | 978 | 597 | 2 | 1,680 | 51 | 16 | 631 |
+| `--board 2 --more` | 307 | 33,065 | 72 | 189 | 45 | 1 | 4,442 | 13 | 0 | 159 |
+| `--board 1 --more` | 308 | 33,053 | 72 | 189 | 46 | 1 | 4,442 | 15 | 0 | 168 |
+| the decode images, boards 2, 1, 13 | 264-277 | ~33,300 | 39 | 224-237 | 1 | 0 | 60 | 6 | 0 | 138-141 |
+| the upload images, boards 2, 1 | ~850 | ~42,000 | ~128 | ~718 | 2 | 2 | 640 | ~26 | 0 | ~258 |
+| MMC3 images, the fill images, the CNROM and the reference game | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The MMC1 game's runs are all of one form, `(zp),Y / INY / BNE`. The UxROM game's 28,953 are its own loop, not a form; what it has batched is fills. Every form was taken on both boards: by the copy images 467, 469, 91, 290, 90, 95 and 280 runs in the table's order (INi BNE; INi DEr BNE; BPL; INi CPi BNE; BCC; DEi BNE; BPL), and 44 fills. Never refused by the questions asked once: a stall, a stop, a frame waiting, an interrupt with I clear, a wait-loop rule. No run was cut by the end of the source's slot either; the loop or the page came first.
+
+**New sections:** `make_copy_test.py --more` (19): the fills by all four steps at 15 phases, of 1 to 256 turns, with increment 32, out of the pattern tables; a compare behind the index; counters of 0, `$7F` and `$80` under BPL; the index wrapping at the first step; a page crossed downwards; the source leaving a slot downwards; the zero page as the source; loops on the first and the last bytes of a slot (refused); eight pages with the interrupt up; the interrupt due inside a fill; C, V and D across a copy. References from the code before this step:
+
+| Board | Events | Grid digest |
+|---|---:|---|
+| 2, `--more` | 135,327 | 4C875DEE275FF969 |
+| 1, `--more` | 135,346 | 2DF8AF2E7C573CF5 |
+
+**The shipped cartridge**, cycles a write, the sleep left out, on the pictures used before (3-6 and 4-6):
+
+| | MMC1 before | after | UxROM before | after |
+|---|---:|---:|---:|---:|
+| the guest's loop, call-out, window's end, bus, sync, the write | 575 | 50 | 834 | 594 |
+| the copy batch | - | 21 | - | 87 |
+| the byte, the flush | 87 | 80 | 94 | 92 |
+| drain, show; the rest of the frame | 112 | 114 | 221 | 216 |
+| **all in** | **774** | **265** | **1,148** | **990** |
+
+**The record cartridge**, against the build before the name-table step:
+
+| | MMC1 game | UxROM game |
+|---|---|---|
+| Upload frames, ms | 3-7: 18.0, 17.8, 17.7, 19.8, 30.0 to 15.9, 7.0, 7.3, 8.5 and no event | 5-8: 16.4, 13.6, 17.4, 13.8 to 15.4, 12.5, 15.9, 12.4 |
+| Underruns | 0 to **0** (1 with the name-table step alone) | 0 to 0 |
+| Frames over 16.64 ms | 6 to 1 (331: 19.6) | 7 to 5 |
+| Worst frame, ms | 30.0 to 19.6 | 19.1 to 18.2 |
+| Mean work, ms | 5.10 to 5.09 | 6.85 to 6.85 |
+
+So the hand-on of the sound proposed above is not built. Six frames of the UxROM game with work of 13 to 15 ms are 0.3 to 1.2 ms longer than they were (3019, 3235, 3455, 3895, 4027, 4115); their neighbours took that long before. Not followed up: none is over the budget.
+
+**The code behind the unit.** As first built the batch's 1.7 KB moved some 950 procedures behind the hot unit to other I-cache sets: ordinary frames cost 0.08 ms more in both games, and frames of the UxROM game that play a sample up to 3.8 ms (4015: 17.3 to 21.0). An alignment behind the batch puts the unit's end where it was, modulo 16 KB; it costs 16 KB of RDRAM. The checking builds do not have it, and their images are byte for byte the ones the runs above were made with.

@@ -165,6 +165,7 @@ ppu_cut_off_new:
 ;      PeekI(NesUnitBase + #NES_U_LIVE) = 0 And (board plain Or (CartMapper = 1 And MapIrqEnable = 0))
 ;     NesStatusHorizon = -1 : NesCpuHorizon = -1 : BgCacheAddr = -1 : RgbLastKey = -1 : PpuBus = value
 ;     v = PpuV : PpuV = v + 1 (or 32, PPUCTRL bit 2) : If ChrWritable : MapperChrWrite(v, value) : EndIf : CpuEndWindow()
+;     and, before the end, the copy batch when the bytes behind the STA make a loop (unit/copybatch.n64)
 ;   Else : the synced path : EndIf
 ; ======================================================================================================================
   CompilerIf #NES_CPU_ASM
@@ -225,11 +226,37 @@ nes_pw_counted_rom:
   CompilerEndIf
   ASM
     ld t1, global_chrwritable-global_cpucycles(t0)
-    beqz t1, nes_pw_close           ; CHR-ROM: the write goes nowhere
+    beqz t1, nes_pw_shut            ; CHR-ROM: the write goes nowhere
     nop
     jal u_mapperchrput              ; the byte; its tile waits (unit/chrdefer.n64; the frame holds the caller's ra)
     move a0, t8
-nes_pw_close:
+  EndASM
+  CompilerIf #NES_CPU_ASM
+    ASM
+      ; a loop's store? The byte at PC, behind the STA, must be INX $E8, INY $C8, DEX $CA or DEY $88: one test a write, on
+      ; these lines; the rest of the questions are the copy batch's (unit/copybatch.n64)
+      la a3, global_nesmmc3bias
+      ld a4, global_pc-global_nesmmc3bias(a3)
+      andi t1, a4, 0x6000
+      srl t1, t1, 10
+      addu t1, t1, a3
+      ld t1, 0(t1)
+      addu a5, t1, a4
+      lbu t2, 0(a5)
+      andi t1, t2, 0x95
+      xori t1, t1, 0x80
+      beqz t1, c65_copy
+      nop
+    EndASM
+    CompilerIf #NES_CPU_TRACE
+      ASM
+        jal nes_pw_count            ; checking build: not a loop of the grammar
+        addiu v1, zero, 344
+      EndASM
+    CompilerEndIf
+  CompilerEndIf
+  ASM
+nes_pw_shut:
     j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
     nop
 nes_pw_ask:
@@ -373,4 +400,16 @@ nes_name_count:
     j nes_mmc3_ppu_synced
     nop
   EndASM
+  CompilerEndIf
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_ASM
+    XIncludeFile "copybatch.n64"      ; the copy loop as a batch (from nes_pattern_write)
+    CompilerIf #NES_CPU_TRACE = 0
+      ; THE CODE BEHIND THE UNIT KEEPS ITS CACHE SETS. The unit ended at 2112 modulo 16 KB before the copy batch; its 1.7 KB
+      ; moved every procedure behind it to other sets, and ordinary frames cost 0.08 ms more, frames that play a sample up
+      ; to 3.8 (measured on the record cartridge). So the next address that is 2112 modulo 16384 follows: all of them lie
+      ; one cache size further on. It costs 16 KB of RDRAM. A change of the unit's end behind this line needs a new figure.
+      ASM
+        .alignabs 16384, 2112
+      EndASM
+    CompilerEndIf
   CompilerEndIf

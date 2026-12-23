@@ -1,0 +1,761 @@
+; unit/copybatch.n64 - THE COPY LOOP INTO PATTERN TABLES AS A BATCH (n64/README.md, "The copy loop as a batch: the argument" and
+; "The copy batch, before the code")
+; Part of the hot unit's procedure, cold: entered from nes_pattern_write (unit/upload.n64), behind a write it has just done, when
+; the byte at PC could be a step. It leaves by nes_mmc3_bus_write_close: nothing changed, or n whole turns more done, the last
+; store included - the state a single turn leaves there, so the last window's end is c65_wend's own.
+; THE LOOPS, STA $2007 with v below $2000 in each; i the index of the load, r the other of X and Y:
+;   LDA (zp),Y | LDA abs,Y | LDA abs,X ; STA ; INi ; BNE          LDA .. ; STA ; INi ; DEr ; BNE | BPL
+;   LDA .. ; STA ; INi ; CPi # ; BNE | BCC                          LDA .. ; STA ; DEi ; BNE | BPL
+;   STA ; INX | INY | DEX | DEY ; BNE                               (the six-byte fill: no load, the value is A)
+; THE CUT: the ends e(0) .. e(n - 1) of the windows behind the write that is there and the n - 1 next ones are PASSED: at each
+; c65_wend would only open the next 128 cycles. THE PLAIN TWIN:
+;   T = the turn's cycles, I = its instructions, from the bytes ; e0 = NesRunStart + Budget - Left + 4
+;   R = the turns the branch is still taken ; P = those before the load's page crossing changes or the index wraps
+;   S = those before the source leaves its 8 KB PRG slot or 2 KB RAM mirror ; V = the writes with v below $2000
+;   W = (Min(NesMmc3RenderLimit, NesMmc3ApuLimit - 1, NesNmiDue - 128, NesFrameDue - 128) - e0) / T + 1
+;   n = Min(R, P, S, V, W)
+;   If n >= 2 And no stall, stop, frame, sample's cycles waiting And (no interrupt Or I set) And no wait-loop rule at PC
+;     For k = 1 To n : u_mapperchrput(PpuV + (k - 1) x inc, the k-th byte) : Next
+;     PpuV + n x inc : PpuBus = NesOpenBus = the last byte : A = it : N, Z from it (the fill: from the register that steps)
+;     C from the last compare ; X, Y + or - n ; NesInstructions + n x I ; AccessPhase = 3
+;     NesRunStart = WorkerClock = e0 + (n - 1) x T : CpuCycles = NesRunStart + T - 4 : both horizons -1 : Budget = T - 4 : Left = 0
+;   EndIf
+; IN: a3 = @NesMmc3Bias, a4 = PC (behind the STA), a5 its host address, t2 the byte there; the write's 32-byte frame; the core's
+; s1 = @M, s5 A, s6 X, s7 Y, fp FZ. The others of the core's state are in their globals (c65_out) and are reloaded behind the call.
+; FRAME: 0-32 s0-s4, 40 the fill's byte, 48 I, 56 the source's step, 64 the source, 72 R (then n), 80 T, 88 PC, 96 its host address,
+; 104 the branch's place behind PC (1, 2, 3), 112 the step's opcode, 120 the branch's, 128 the step's direction, 144 P, 152 S,
+; 160 V, 168 the increment, 176 e0
+  ASM
+c65_copy:
+    andi t1, a4, 0x8000
+    beqz t1, cb_no_shape             ; code in RAM or work RAM
+    andi t1, a4, 0x1FFF
+    addiu t1, t1, -6
+    sltiu t1, t1, 0x1FF3
+    beqz t1, cb_no_shape             ; bytes outside PC's 8 KB slot
+    lbu t1, -3(a5)
+    xori t1, t1, 0x8D
+    bnez t1, cb_no_shape
+    lbu t1, -2(a5)
+    xori t1, t1, 0x07
+    bnez t1, cb_no_shape
+    lbu t1, -1(a5)
+    xori t1, t1, 0x20
+    bnez t1, cb_no_shape             ; not STA $2007
+    lbu t3, 1(a5)                    ; the byte behind the step
+    addiu t1, zero, 0xE8
+    beq t2, t1, cb_up                ; INX
+    or a6, s6, zero
+    addiu t1, zero, 0xC8
+    beq t2, t1, cb_up                ; INY
+    or a6, s7, zero
+    addiu t1, zero, 0xCA
+    beq t2, t1, cb_down              ; DEX
+    or a6, s6, zero
+    addiu t1, zero, 0x88
+    bne t2, t1, cb_no_shape          ; DEY
+    or a6, s7, zero
+cb_down:                             ; a6 the register, t8 its direction, a7 the branch's place, v0 = R
+    addiu t8, zero, -1
+    addiu a7, zero, 1
+    or t0, a6, zero
+cb_counted:                          ; a counter down in t0, its branch in t3
+    xori t1, t3, 0xD0
+    bnez t1, cb_counted_bpl
+    addiu v0, t0, -1
+    b cb_branch
+    andi v0, v0, 0xFF                ; BNE: 0 counts 256
+cb_counted_bpl:
+    xori t1, t3, 0x10
+    bnez t1, cb_no_shape
+    sltiu t1, t0, 0x81
+    beqz t1, cb_no_few               ; BPL is not taken again
+    nop
+    b cb_branch
+    or v0, t0, zero
+cb_up:
+    addiu t8, zero, 1
+    addiu a7, zero, 1
+    xori t1, t3, 0xD0
+    bnez t1, cb_up_two
+    addiu v0, zero, 255
+    b cb_branch
+    subu v0, v0, a6                  ; the index is its own counter
+cb_up_two:
+    addiu t1, t2, -8                 ; CPX # behind INX, CPY # behind INY
+    beq t3, t1, cb_compare
+    addiu a7, zero, 2
+    andi t1, t2, 0x20
+    beqz t1, cb_up_dex
+    or t0, s6, zero
+    or t0, s7, zero
+    b cb_up_other
+    addiu t1, zero, 0x88             ; DEY behind INX
+cb_up_dex:
+    addiu t1, zero, 0xCA             ; DEX behind INY
+cb_up_other:
+    bne t3, t1, cb_no_shape
+    nop
+    b cb_counted
+    lbu t3, 2(a5)
+cb_compare:
+    addiu a7, zero, 3
+    lbu t0, 2(a5)
+    lbu t3, 3(a5)
+    subu v0, t0, a6
+    xori t1, t3, 0xD0
+    bnez t1, cb_compare_bcc
+    addiu v0, v0, -1
+    b cb_branch
+    andi v0, v0, 0xFF
+cb_compare_bcc:
+    xori t1, t3, 0x90
+    bnez t1, cb_no_shape
+    slt t1, a6, t0
+    beqz t1, cb_no_few               ; BCC is not taken again
+    nop
+cb_branch:
+    slti t1, v0, 2
+    bnez t1, cb_no_few
+    addu t1, a5, a7
+    lb t0, 1(t1)
+    addu t1, a4, a7
+    addiu t1, t1, 2                  ; behind the branch
+    addu t0, t1, t0                  ; its target
+    xor t1, t1, t0
+    srl t1, t1, 8
+    sltu t1, zero, t1
+    addiu t9, t1, 9                  ; T: STA 4, the step 2, the branch 3 or 4
+    addiu a0, zero, 3                ; I
+    addiu t1, zero, 1
+    beq a7, t1, cb_load
+    nop
+    addiu a0, a0, 1
+    addiu t9, t9, 2                  ; the counter or the compare
+cb_load:
+    subu t0, a4, t0                  ; how far back
+    addiu t1, zero, 5
+    beq t0, t1, cb_indirect
+    addiu t1, zero, 6
+    beq t0, t1, cb_absolute
+    addiu t1, zero, 3
+    bne t0, t1, cb_no_shape
+    addiu t1, zero, 1
+    bne a7, t1, cb_no_shape          ; the fill: one step and BNE
+    xori t1, t3, 0xD0
+    bnez t1, cb_no_shape
+    nop
+    move t0, zero
+    move a2, zero                    ; the source stands still
+    addiu a1, zero, 0x7FFF
+    b cb_address
+    addiu v1, zero, 0x7FFF
+cb_indirect:
+    lbu t1, -5(a5)
+    xori t1, t1, 0xB1
+    bnez t1, cb_no_shape
+    andi t1, t2, 0x22
+    bnez t1, cb_no_shape             ; the step is not Y's
+    lbu t1, -4(a5)
+    addu t0, t1, s1
+    lbu t0, 0(t0)
+    addiu t1, t1, 1
+    andi t1, t1, 0xFF
+    addu t1, t1, s1
+    lbu t1, 0(t1)
+    sll t1, t1, 8
+    or t0, t0, t1                    ; the base
+    b cb_source
+    addiu t9, t9, 5
+cb_absolute:
+    lbu t1, -6(a5)
+    andi t0, t2, 0x22
+    beqz t0, cb_absolute_y
+    xori t0, t1, 0xB9
+    xori t0, t1, 0xBD
+cb_absolute_y:
+    bnez t0, cb_no_shape             ; LDA abs by the register that steps
+    lbu t0, -5(a5)
+    lbu t1, -4(a5)
+    sll t1, t1, 8
+    or t0, t0, t1
+    addiu t9, t9, 4
+cb_source:                           ; t0 the base: a1 = P, v1 = S, t0 = the first byte's host address
+    addiu a0, a0, 1
+    addu a2, a6, t8
+    andi a2, a2, 0xFF                ; the index of the next load
+    andi v1, t0, 0xFF
+    addu v1, v1, a2
+    addu t0, t0, a2                  ; its address
+    srl t1, t0, 16
+    bnez t1, cb_no_source
+    slti t1, v1, 256
+    bnez t1, cb_source_near
+    nop
+    addiu t9, t9, 1                  ; the load crosses a page
+    bgtz t8, cb_source_bound
+    addiu a1, zero, 256
+    b cb_source_region
+    addiu a1, v1, -255               ; down: until it does not
+cb_source_near:
+    bgtz t8, cb_source_bound
+    or a2, v1, zero
+    addu a1, a6, t8                  ; down: P = index + 1
+    andi a1, a1, 0xFF
+    b cb_source_region
+    addiu a1, a1, 1
+cb_source_bound:
+    addiu a1, zero, 256
+    subu a1, a1, a2                  ; up: 256 - index, or until it crosses
+cb_source_region:
+    andi t1, t0, 0x8000
+    bnez t1, cb_source_rom
+    sltiu t1, t0, 0x2000
+    beqz t1, cb_no_source            ; a device, expansion space, work RAM
+    andi t1, t0, 0x7FF
+    addu t0, t1, s1
+    b cb_source_segment
+    addiu v1, zero, 0x800
+cb_source_rom:
+    andi t1, t0, 0x6000
+    srl t1, t1, 10
+    addu t1, t1, a3
+    ld a2, 0(t1)
+    andi t1, t0, 0x1FFF
+    addu t0, t0, a2
+    addiu v1, zero, 0x2000
+cb_source_segment:                   ; t1 the place in it, v1 its size
+    bgtz t8, cb_source_up
+    subu v1, v1, t1
+    addiu v1, t1, 1
+cb_source_up:
+    or a2, t8, zero
+cb_address:                          ; the PPU's address: a6 = the increment, t1 = V
+    ld t1, global_ppuv-global_nesmmc3bias(a3)
+    sltiu a6, t1, 0x2000
+    beqz a6, cb_no_few
+    addiu a6, zero, 0x1FFF
+    subu t1, a6, t1
+    ld a6, global_ppuctrl-global_nesmmc3bias(a3)
+    andi a6, a6, 4
+    beqz a6, cb_address_one
+    nop
+    srl t1, t1, 5
+cb_address_one:
+    addiu t1, t1, 1
+    ; ---- the frame, and the bounds the loop itself has ----
+    daddiu sp, sp, -192
+    sd s0, 0(sp)
+    sd s1, 8(sp)
+    sd s2, 16(sp)
+    sd s3, 24(sp)
+    sd s4, 32(sp)
+    sd a0, 48(sp)
+    sd a2, 56(sp)
+    bnez a2, cb_source_kept
+    sb s5, 40(sp)
+    daddiu t0, sp, 40                ; the fill reads A from here
+cb_source_kept:
+    sd t0, 64(sp)
+    sd v0, 72(sp)
+    sd t9, 80(sp)
+    sd a4, 88(sp)
+    sd a5, 96(sp)
+    sd a7, 104(sp)
+    sd t2, 112(sp)
+    sd t3, 120(sp)
+    sd t8, 128(sp)
+    sd a1, 144(sp)
+    sd v1, 152(sp)
+    sd t1, 160(sp)
+    sll a6, a6, 3                    ; 32, or 0 ...
+    bnez a6, cb_increment
+    nop
+    addiu a6, zero, 1                ; ... that is 1
+cb_increment:
+    sd a6, 168(sp)
+    or s2, v0, zero                  ; s2 = n so far
+    slt t0, a1, s2
+    beqz t0, cb_bound_p
+    nop
+    or s2, a1, zero
+cb_bound_p:
+    slt t0, v1, s2
+    beqz t0, cb_bound_s
+    nop
+    or s2, v1, zero
+cb_bound_s:
+    slt t0, t1, s2
+    beqz t0, cb_bound_v
+    nop
+    or s2, t1, zero
+cb_bound_v:
+    ; ---- what must hold at every end passed, asked once ----
+    la t0, global_cpucycles
+    ld a5, global_nesstall-global_cpucycles(t0)
+    ld t2, global_stopped-global_cpucycles(t0)
+    or a5, a5, t2
+    ld t2, global_workererror-global_cpucycles(t0)
+    or a5, a5, t2
+    ld t2, global_workerdmccycles-global_cpucycles(t0)
+    ld a6, global_nesseendmc-global_cpucycles(t0)
+    xor t2, t2, a6
+    or a5, a5, t2
+    ld t2, global_workerframes-global_cpucycles(t0)
+    ld a6, global_nesdeliveredframe-global_cpucycles(t0)
+    xor t2, t2, a6
+    or a5, a5, t2
+    ld t2, global_mapirq-global_cpucycles(t0)
+    or a5, a5, t2
+    bnez a5, cb_pop_once
+    ld t2, global_workerirq-global_cpucycles(t0)
+    beqz t2, cb_rule
+    ld t2, global_fi-global_cpucycles(t0)
+    beqz t2, cb_pop_once             ; an interrupt with I clear: taken behind this very store
+    nop
+cb_rule:
+    jal u_nesramwaitrule             ; a2 = the wait-loop rule at PC (published by c65_out), the PC of every end
+    addiu a0, zero, 128
+    bnez a2, cb_pop_once
+    nop
+    ; ---- the last end that is void ----
+    la t0, global_nesmmc3apuclock
+    ld a4, global_nesmmc3renderlimit-global_nesmmc3apuclock(t0)
+    bltz a4, cb_pop_end              ; not known: this write's own end computes it
+    ld t2, global_nesmmc3apulimit-global_nesmmc3apuclock(t0)
+    bltz t2, cb_pop_end
+    daddiu t2, t2, -1
+    slt t1, t2, a4
+    beqz t1, cb_limit_nmi
+    nop
+    or a4, t2, zero
+cb_limit_nmi:
+    la t0, global_cpucycles
+    ld t2, global_nesnmidue-global_cpucycles(t0)
+    daddiu t2, t2, -128
+    slt t1, t2, a4
+    beqz t1, cb_limit_frame
+    nop
+    or a4, t2, zero
+cb_limit_frame:
+    ld t2, global_nesframedue-global_cpucycles(t0)
+    daddiu t2, t2, -128
+    slt t1, t2, a4
+    beqz t1, cb_limit_now
+    nop
+    or a4, t2, zero
+cb_limit_now:
+    ld t1, global_nesrunstart-global_cpucycles(t0)
+    ld t2, global_budget-global_cpucycles(t0)
+    daddu t1, t1, t2
+    ld t2, global_left-global_cpucycles(t0)
+    dsubu t1, t1, t2
+    daddiu t1, t1, 4                 ; e(0): the cycle behind the STA that is there
+    sd t1, 176(sp)
+    dsubu a4, a4, t1
+    bltz a4, cb_pop_end
+    ld t9, 80(sp)
+    ddiv a4, t9
+    mflo a4
+    daddiu a4, a4, 1                 ; W
+    slt t1, a4, s2
+    beqz t1, cb_bound_w
+    nop
+    or s2, a4, zero
+cb_bound_w:
+    slti t1, s2, 2
+    bnez t1, cb_pop_few
+    nop
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+    jal cb_fold                      ; checking build: every event of the n turns folded, every end passed asked again
+    nop
+    EndASM
+  CompilerEndIf
+  ASM
+    ; ---- the bytes ----
+    sd s2, 72(sp)                    ; n
+    ld s0, 64(sp)
+    la a3, global_nesmmc3bias
+    ld s1, global_ppuv-global_nesmmc3bias(a3)
+    ld s3, 168(sp)
+    ld s4, 56(sp)
+cb_byte:
+    lbu a1, 0(s0)
+    addu s0, s0, s4
+    jal u_mapperchrput               ; (keeps s0-s7: unit/chrdefer.n64)
+    or a0, s1, zero
+    addiu s2, s2, -1
+    bnez s2, cb_byte
+    addu s1, s1, s3
+    ; ---- what n turns leave ----
+    subu s0, s0, s4
+    lbu t3, 0(s0)                    ; the last byte
+    la a3, global_nesmmc3bias
+    sd s1, global_ppuv-global_nesmmc3bias(a3)
+    sd t3, global_ppubus-global_nesmmc3bias(a3)
+    sd t3, global_nesopenbus-global_nesmmc3bias(a3)
+    addiu t1, zero, 3
+    sd t1, global_accessphase-global_nesmmc3bias(a3)
+    or s5, t3, zero
+    ld a0, 72(sp)                    ; n
+    ld a5, 96(sp)
+    ld a7, 104(sp)
+    ld t2, 112(sp)
+    ld t8, 128(sp)
+    or t0, a0, zero
+    bgtz t8, cb_step_up
+    nop
+    subu t0, zero, a0
+cb_step_up:
+    andi t1, t2, 0x22
+    beqz t1, cb_step_y
+    nop
+    addu s6, s6, t0
+    andi s6, s6, 0xFF
+    b cb_stepped
+    or a6, s6, zero                  ; a6 = the register that steps
+cb_step_y:
+    addu s7, s7, t0
+    andi s7, s7, 0xFF
+    or a6, s7, zero
+cb_stepped:
+    addiu t1, zero, 2
+    bne a7, t1, cb_step_compare
+    nop
+    andi t1, t2, 0x20                ; the counter is the other one
+    beqz t1, cb_step_dex
+    nop
+    subu s7, s7, a0
+    b cb_step_flags
+    andi s7, s7, 0xFF
+cb_step_dex:
+    subu s6, s6, a0
+    b cb_step_flags
+    andi s6, s6, 0xFF
+cb_step_compare:
+    addiu t1, zero, 3
+    bne a7, t1, cb_step_flags
+    nop
+    lbu t1, 2(a5)
+    subu t1, a6, t1
+    nor t1, t1, zero
+    sd t1, global_fc-global_nesmmc3bias(a3)              ; C, as c65_cpx leaves it
+cb_step_flags:
+    ld t1, 56(sp)
+    bnez t1, cb_flags                ; N and Z: the load's
+    or fp, t3, zero
+    or fp, a6, zero                  ; the fill's: the step's
+cb_flags:
+    sd fp, global_fn-global_nesmmc3bias(a3)
+    ld t1, 48(sp)
+    multu t1, a0
+    mflo t1
+    ld t2, global_nesinstructions-global_nesmmc3bias(a3)
+    daddu t2, t2, t1
+    sd t2, global_nesinstructions-global_nesmmc3bias(a3)
+    ; ---- the window: opened at e(n - 1), its last store about to close it ----
+    ld t9, 80(sp)
+    addiu t1, a0, -1
+    multu t1, t9
+    mflo t1
+    ld t2, 176(sp)
+    daddu t1, t1, t2                 ; e(n - 1)
+    la t0, global_cpucycles
+    sd t1, global_nesrunstart-global_cpucycles(t0)
+    sd t1, global_workerclock-global_cpucycles(t0)
+    addiu t9, t9, -4
+    sd t9, global_budget-global_cpucycles(t0)
+    sd zero, global_left-global_cpucycles(t0)
+    daddu t1, t1, t9
+    sd t1, 0(t0)
+    daddiu t1, zero, -1
+    sd t1, global_nesstatushorizon-global_cpucycles(t0)
+    sd t1, global_nescpuhorizon-global_cpucycles(t0)
+    ld s0, 0(sp)
+    ld s1, 8(sp)
+    ld s2, 16(sp)
+    ld s3, 24(sp)
+    ld s4, 32(sp)
+    j nes_mmc3_bus_write_close
+    daddiu sp, sp, 192
+    ; ---- no batch: the write's own end, as without ----
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+cb_pop_once:
+    b cb_pop
+    addiu v1, zero, 376
+cb_pop_end:
+    b cb_pop
+    addiu v1, zero, 368
+cb_pop_few:
+    b cb_pop
+    addiu v1, zero, 352
+cb_pop:
+    ld s0, 0(sp)
+    ld s1, 8(sp)
+    ld s2, 16(sp)
+    ld s3, 24(sp)
+    ld s4, 32(sp)
+    b cb_no
+    daddiu sp, sp, 192
+cb_no_shape:
+    b cb_no
+    addiu v1, zero, 344
+cb_no_few:
+    b cb_no
+    addiu v1, zero, 352
+cb_no_source:
+    b cb_no
+    addiu v1, zero, 360
+cb_no:
+    jal nes_pw_count                 ; checking build: refused, by reason
+    nop
+    j nes_mmc3_bus_write_close
+    nop
+    EndASM
+  CompilerElse
+    ASM
+cb_pop_once:
+cb_pop_end:
+cb_pop_few:
+    ld s0, 0(sp)
+    ld s1, 8(sp)
+    ld s2, 16(sp)
+    ld s3, 24(sp)
+    ld s4, 32(sp)
+    j nes_mmc3_bus_write_close
+    daddiu sp, sp, 192
+cb_no_shape:
+cb_no_few:
+cb_no_source:
+    j nes_mmc3_bus_write_close
+    nop
+    EndASM
+  CompilerEndIf
+  ASM
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+  ; cb_fold (checking build): THE EVENTS OF THE n TURNS, in the order and with the values the dispatch gives them. For k = 0 to
+  ; n - 1: the STA's step, the end of its window (one grid event, then nes_void_end: unit/fillbatch.n64), the step, the counter or
+  ; the compare, the branch, the load, the next store's write. The last STA's step is c65_next's. The registers are the core's
+  ; convention for the folds (cputrace.n64); s0-s4 are the batch's, saved in its frame: s0 the ends left, s1 the source, s2 the
+  ; end's cycle, s3 the batch's frame, s4 free. The batch then computes the same state itself: the next fold compares it.
+  ASM
+cb_fold:
+    or s3, sp, zero
+    daddiu sp, sp, -32
+    sd ra, 0(sp)
+    sd s2, 8(sp)
+    la a3, global_nespatterncount
+    ld t1, 216(a3)                   ; [27] runs
+    daddiu t1, t1, 1
+    sd t1, 216(a3)
+    ld t1, 224(a3)                   ; [28] turns
+    daddu t1, t1, s2
+    sd t1, 224(a3)
+    ; the form: 0 INi BNE, 1 INi DEr BNE, 2 BPL, 3 INi CPi BNE, 4 BCC, 5 DEi BNE, 6 BPL, 7 the fill
+    ld t0, 104(s3)
+    ld t1, 120(s3)
+    xori t1, t1, 0xD0
+    sltu t1, zero, t1                ; not BNE
+    ld t2, 56(s3)
+    beqz t2, cb_fold_form
+    addiu v1, zero, 7
+    addiu t2, zero, 2
+    beq t0, t2, cb_fold_form
+    addiu v1, t1, 1
+    addiu t2, zero, 3
+    beq t0, t2, cb_fold_form
+    addiu v1, t1, 3
+    ld t2, 128(s3)
+    bgtz t2, cb_fold_form
+    move v1, zero
+    addiu v1, t1, 5
+cb_fold_form:
+    addiu v1, v1, 30
+    sll v1, v1, 3
+    jal cb_fold_count
+    nop
+    ; what ended it: 38 the last void end, 39 the loop, 40 the page or the wrap, 41 the source's slot, 42 v
+    addiu v1, zero, 312
+    ld t1, 72(s3)
+    beq t1, s2, cb_fold_kind
+    nop
+    addiu v1, zero, 320
+    ld t1, 144(s3)
+    beq t1, s2, cb_fold_kind
+    nop
+    addiu v1, zero, 328
+    ld t1, 152(s3)
+    beq t1, s2, cb_fold_kind
+    nop
+    addiu v1, zero, 336
+    ld t1, 160(s3)
+    beq t1, s2, cb_fold_kind
+    nop
+    addiu v1, zero, 304
+cb_fold_kind:
+    jal cb_fold_count
+    nop
+    or s0, s2, zero
+    ld s1, 64(s3)
+    ld s2, 176(s3)
+    la a3, global_nesmmc3bias
+    ld a1, 88(s3)
+    ld a2, global_left-global_nesmmc3bias(a3)
+    daddiu a2, a2, -4
+    or a4, s5, zero
+    or a5, s6, zero
+    or a6, s7, zero
+    or a7, fp, zero
+    ld t8, global_fn-global_nesmmc3bias(a3)
+    ld t9, global_fc-global_nesmmc3bias(a3)
+    ld t3, global_nesinstructions-global_nesmmc3bias(a3)
+    addiu v0, zero, 3
+    ld v1, global_nesopenbus-global_nesmmc3bias(a3)
+cb_fold_turn:
+    jal nescputracestep              ; the STA
+    nop
+    la t0, global_cpucycles
+    sd s2, 0(t0)
+    jal nesgridfold                  ; its window's end
+    addiu t1, zero, 1
+    jal nes_void_end
+    or a0, s2, zero
+    la t0, global_cpucycles
+    sd s2, global_workerclock-global_cpucycles(t0)
+    la t0, global_nespatterncount
+    ld t1, 232(t0)                   ; [29] ends passed
+    daddiu t1, t1, 1
+    sd t1, 232(t0)
+    ld v1, 112(s3)                   ; the step
+    daddiu t3, t3, 1
+    addiu a1, a1, 1
+    daddiu a2, a2, -2
+    ld t0, 128(s3)
+    andi t1, v1, 0x22
+    beqz t1, cb_fold_step_y
+    nop
+    addu a5, a5, t0
+    andi a5, a5, 0xFF
+    b cb_fold_stepped
+    or a7, a5, zero
+cb_fold_step_y:
+    addu a6, a6, t0
+    andi a6, a6, 0xFF
+    or a7, a6, zero
+cb_fold_stepped:
+    jal nescputracestep
+    or t8, a7, zero
+    ld t0, 104(s3)
+    addiu t1, zero, 1
+    beq t0, t1, cb_fold_branch
+    addiu t1, zero, 3
+    beq t0, t1, cb_fold_compare
+    nop
+    ld t0, 96(s3)                    ; the counter
+    lbu v1, 1(t0)
+    daddiu t3, t3, 1
+    addiu a1, a1, 1
+    daddiu a2, a2, -2
+    andi t1, v1, 0x22
+    beqz t1, cb_fold_count_y
+    nop
+    addiu a5, a5, -1
+    andi a5, a5, 0xFF
+    b cb_fold_counted
+    or a7, a5, zero
+cb_fold_count_y:
+    addiu a6, a6, -1
+    andi a6, a6, 0xFF
+    or a7, a6, zero
+cb_fold_counted:
+    jal nescputracestep
+    or t8, a7, zero
+    b cb_fold_branch
+    nop
+cb_fold_compare:
+    ld t0, 96(s3)
+    lbu v1, 2(t0)
+    daddiu t3, t3, 1
+    addiu a1, a1, 2
+    daddiu a2, a2, -2
+    subu a7, a7, v1                  ; (a7 was the index: the step's Z)
+    or t8, a7, zero
+    jal nescputracestep
+    nor t9, a7, zero
+cb_fold_branch:
+    ld t0, 96(s3)
+    ld t1, 104(s3)
+    addu t0, t0, t1
+    lb t1, 1(t0)
+    andi v1, t1, 0xFF
+    addiu a1, a1, 2
+    addu t0, a1, t1                  ; the target
+    xor t2, a1, t0
+    srl t2, t2, 8
+    sltu t2, zero, t2
+    or a1, t0, zero
+    daddiu t3, t3, 1
+    daddiu a2, a2, -3
+    dsubu a2, a2, t2
+    jal nescputracestep
+    or s4, t2, zero                  ; the branch's page
+    ld t0, 56(s3)
+    beqz t0, cb_fold_write           ; the fill has no load
+    nop
+    lbu a4, 0(s1)
+    addu s1, s1, t0
+    or v1, a4, zero
+    or a7, a4, zero
+    or t8, a4, zero
+    ld t0, 104(s3)
+    addiu t1, zero, 1
+    beq t0, t1, cb_fold_load
+    addiu t2, zero, 9
+    addiu t2, zero, 11
+cb_fold_load:
+    addu t2, t2, s4
+    ld t1, 80(s3)
+    subu t2, t1, t2                  ; the load's cycles: the turn's less all the others'
+    dsubu a2, a2, t2
+    daddiu t3, t3, 1
+    ld t0, 88(s3)
+    subu t1, t0, a1                  ; 5: (zp),Y, phase 4; 6: absolute, phase 3
+    addiu a1, t0, -3
+    xori t1, t1, 5
+    sltiu t1, t1, 1
+    jal nescputracestep
+    addiu v0, t1, 3
+cb_fold_write:
+    addiu v0, zero, 3
+    la a3, global_nesmmc3bias
+    sd a2, global_left-global_nesmmc3bias(a3)
+    sd v0, global_accessphase-global_nesmmc3bias(a3)
+    ori a0, zero, 0x2007
+    jal nescputracewrite
+    andi a1, a4, 0xFF
+    ld a1, 88(s3)
+    or v1, a4, zero
+    daddiu a2, a2, -4
+    daddiu t3, t3, 1
+    ld t1, 80(s3)
+    addiu s0, s0, -1
+    bnez s0, cb_fold_turn
+    daddu s2, s2, t1
+    ld ra, 0(sp)
+    ld s2, 8(sp)
+    jr ra
+    daddiu sp, sp, 32
+cb_fold_count:                       ; a leaf: NesPatternCount(v1 / 8) + 1 (t0, t1)
+    la t0, global_nespatterncount
+    daddu t0, t0, v1
+    ld t1, 0(t0)
+    daddiu t1, t1, 1
+    jr ra
+    sd t1, 0(t0)
+  EndASM
+  CompilerEndIf
