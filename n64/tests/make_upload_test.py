@@ -71,6 +71,8 @@ def source(off): zp(off & 255, SRC); zp(0x80 | off >> 8, SRC + 1)
 def setbank(b):
     if BOARD == 2:
         op(0xA9, b); op(0x8D, (BANKS + b) & 255, BANKS >> 8)     # the ROM holds b there: no bus conflict
+    elif BOARD == 13:
+        pass                                                      # CPROM: 32 KB of PRG, fixed
     elif BOARD == 1:
         op(0xA9, b); jsr("m1prg")
     else:
@@ -124,7 +126,8 @@ def frame_irq(on):
         ldasta(0x40, 0x4017); op(0xAD, 0x15, 0x40)
 
 
-def program():
+def begin():
+    """The reset: registers, RAM, the board, CHR and both name tables zero (make_decode_test.py begins with it too)."""
     org(0xC000)
     lab("reset")
     op(0x78, 0xD8, 0xA2, 0xFF, 0x9A)
@@ -141,6 +144,9 @@ def program():
     # a known start: CHR and both name tables
     ctrl(0); setv(0x0000); op(0xA9, 0); op(0xA0, 48); op(0xA2, 0); jsr("nest")
 
+
+def program():
+    begin()
     # ---- the loops ----
     section("(zp),Y INY BNE, 256 bytes to $0000"); upload(0x0000, 0, 256, routine="cpy"); done(0x0000)
     section("the same to $1000"); upload(0x1000, 0x100, 256, routine="cpy"); done(0x1000)
@@ -282,6 +288,11 @@ def program():
         setv(0x2100); ldasta(0x0A, 0x2001)
     loop("rm", 0, 3, body); waitvb("w9"); ldasta(0, 0x2001); model(0x0110, 0x630, 48); done(0x0000, check=False)
 
+    finish()
+
+
+def finish():
+    """The results drawn, the stop, every routine and table."""
     # ---- the picture ----
     n = len(SECTIONS)
     ctrl(0); setv(0x0000); op(0xA9, 0); op(0xA0, 1); op(0xA2, 0); jsr("nest")
