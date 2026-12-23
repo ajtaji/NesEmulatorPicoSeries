@@ -683,3 +683,34 @@ No run brought a write with the interrupt pending and I clear.
 The MMC1 game's frame 7 on the record cartridge: 30.0 ms to **17.7**; frame 331, another clear, 20.6 to 19.7. Its other frames and the UxROM game's are unchanged, ordinary frames within 0.03 ms on the shipped cartridge. Hot spans as before: shipped 16,352 bytes (32 to spare), record 16,304 (80).
 
 *One underrun came back* in the MMC1 game (0 to 1, frame 7). The 1,110 syncs of the old path also made and handed on the frame's sound as it went; now it comes at the next sync, as in every frame of pattern writes since B1. After frames 3-6, each over budget, 330 samples are left (16.5 ms), and frame 7 takes 17.7. The samples are the same; they come late once. It ends when those frames fit, which is the copy batch's.
+
+## The copy batch, before the code: the sound, and what the name-table step taught
+
+**Who hands the sound on.** `DisplayWaitLine` (`host.n64`), called by the PPU's advance at the start of every 16th line, and `DisplayFrame` at line 239. It does three things: `NesApuCount` counts the samples whose cycle the APU's clock has passed (`ApuProduced`); at lines 64, 128, 192 and 239 `NesSynJobPoll` starts the RSP's job that renders them, or takes the end of the last; `HostQueueAudio` gives the AI a rendered block of 512 when it has room. All three need the APU's clock and its log up to date and nothing else: not the line, not the dot, not v. That they hang on the PPU's lines is only a cadence. So a stretch in which the PPU is not brought on hands no sound on, until the window end that passes line 224 runs all its lines at once: then the job is started, and its block can be queued at the next call that finds it done. That is the late block of frame 7.
+
+**A hand-on in the middle of such a stretch: the proposal.** At a window end the batch passes, or one that is kept, with the cycle e and nothing due:
+
+    If e - NesMmc3ApuClock >= 1,820 (16 lines) And a block is short (HostAudioReady And NesSynDone - HostPcmRead < 512 + 512)
+      ApuAdvance(e - NesMmc3ApuClock) : NesMmc3ApuClock = e : NesApuCount() : NesSynJobPoll() : HostQueueAudio(ApuProduced)
+    EndIf
+
+*The guest sees nothing of it.* What the APU's advance changes, and why two pieces give what one gives:
+
+- The frame clock, its step, the `$4017` reset's count, `NesApuQuiet`: sums and events at fixed values. The segment path cuts the interval at every event itself; a cut elsewhere adds a segment without one.
+- The length counters and the log's entries: made at the events, each with its own cycle.
+- The DMC's timer and bit count: a sum and a count of edges. No sample plays here, so no byte is taken and no cycle stolen.
+- The frame interrupt: raised at an event at `NesMmc3ApuLimit`. e lies before it, so none is raised early. The limit is the clock plus what is left to the step; both move together, so it stays the number it was.
+- `WorkerIrq`: published again from the same flags.
+
+The guest reads the APU at `$4015` and through `WorkerIrq` only, and every read, like every write, brings it to its own cycle first. The advance is cut at every access today, wherever the guest makes one; no code may depend on where. `ApuProduced` counts samples by cycle: the same sample numbers. The rest is the host's. The PPU is not touched, so the lines keep their work, and find less of it.
+
+*It is not built in this step unless a record run still shows an underrun with the copy batch in.*
+
+**What the name-table step showed about "What n turns must leave":**
+
+- *N and Z* are the load's in a copy. In the six-byte fill, which has no load, the last instruction to set them is the step: they are the register's. That is the only difference for a fill with v below `$2000`; its value is A on every turn, it has no source to cross or run out of, and a turn is 9 or 10 cycles. It rides with the copy under the same rule, with INX, INY, DEX or DEY and BNE.
+- *A counter up* leaves 255 - r turns behind the present one. The six forms have it already (the index as its own counter).
+- *The dues* are asked themselves, not `NesNmiCapAt`, which is 514 cycles more careful and would leave 45 turns a frame to the dispatch.
+- *PC's slot:* the bytes read lie up to six before and eight behind the address behind the STA. A loop with one of those outside the 8 KB slot is refused, even if the loop itself would fit.
+- *The window's end the batch starts behind,* e(0), is not today's any more once a turn follows in the batch: it is passed like the others and asked like them.
+- *What is asked at every write of a loop that is no batch* must be one byte: the one behind the store, which has to be a step.
