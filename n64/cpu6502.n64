@@ -139,9 +139,13 @@ CompilerEndIf
 ; first byte); the pad is never executed. Its cost is RDRAM only: 0 to 16,380 bytes, by build (the note gives each).
 ; 2048 was chosen above the shipped / oracle / checking builds' natural cpurun on the tree before the pin ($254-$6B4
 ; mod 16 KB); the glue pins (host.n64, rspsyn.n64) that lie before the unit in some builds add their own pads to it.
+; Since the copy batch the pad is not all zeros: unit/front.n64 lies in it, entered by jumps from the unit. The alignment is
+; still the last thing in this procedure, so the pad's end is still cpurun's label.
 ProcedureNaked CpuRunPin()
+  XIncludeFile "../n64/unit/front.n64"
   ASM
-    .alignabs 16384, 2048
+    or t0, t0, t0                    ; never executed: a procedure that ends in a jump is not laid out as one unit with the
+    .alignabs 16384, 2048            ; next, and front.n64 ends in one
   EndASM
 EndProcedure
 

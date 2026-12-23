@@ -1,0 +1,15 @@
+; unit/front.n64 - the unit's code that lies IN FRONT of it, in the space CpuRunPin leaves before cpurun (cpu6502.n64)
+; 15.5 KB of zero words lay there in the shipped and the record cartridge. This code is part of the hot unit by its jumps alone:
+; it is entered from nes_pattern_write and nes_pw_ask (unit/upload.n64) and leaves by the bus's own exits, so it can lie
+; anywhere. Here it moves nothing behind the unit and costs no memory.
+; THE PLACES, modulo 16 KB, and who else runs those sets in an upload (from the shipped cartridge's profiles, two games):
+;   set 225 on     passend.n64 (8 lines), the board's question behind it: no line of an upload
+;   sets 426-478   copybatch.n64: once every 16 lines ppu_begin_row (the picture's line), and the RSP's queue once a job - 0.14 lines
+;                  shared a write in both games together. (On sets 67-119, behind the unit, it shared one line a write with the
+;                  opcode slots of a loop that is no form.)
+; cache_sets.py holds both to the write path's sets, but for three routines of the synced path (APART there).
+  CompilerIf #NES_UNIT And #NES_RDP_SHOW
+    XIncludeFile "passend.n64"        ; the window's end passed behind a single pattern write
+    XIncludeFile "board_ask.n64"
+    XIncludeFile "copybatch.n64"      ; the copy loop as a batch
+  CompilerEndIf

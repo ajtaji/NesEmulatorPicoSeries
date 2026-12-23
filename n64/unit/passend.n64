@@ -1,6 +1,6 @@
 ; unit/passend.n64 - THE WINDOW'S END PASSED BEHIND A SINGLE PATTERN WRITE (n64/README.md, "B2, a window's end passed behind a
 ; single write")
-; Part of the hot unit's procedure. Entered from nes_pattern_write (unit/upload.n64) and from the copy batch when it takes
+; Part of the hot unit by its jumps, in front of it. Entered from nes_pattern_write (unit/upload.n64) and from the copy batch when it takes
 ; nothing: in place of nes_mmc3_bus_write_close. Where c65_wend would only open the next 128 cycles, they are opened here; else
 ; the write goes to nes_mmc3_bus_write_close as before. THE PLAIN TWIN:
 ;   e = CpuCycles + 4                                      ; CpuCycles: the store's first cycle, set by the write path
@@ -13,8 +13,7 @@
 ; Asked by the pattern write already, and true here: no NMI edge, no sample, a board whose window is the constant 128, both
 ; horizons -1. A limit that is not known is -1: below e, so refused.
 ; IN: the write's 32-byte frame (0 ra); PC published. CLOBBERS what a compiled call may.
-; THE PLACE: sets 225-232, which no upload of the measured games runs (cache_sets.py guards it), in the space the alignment
-; behind the copy batch leaves.
+; THE PLACE: sets 225-232, which no upload of the measured games runs (unit/front.n64; cache_sets.py guards it).
   ASM
     .alignabs 16384, 7200
 nes_pw_end:

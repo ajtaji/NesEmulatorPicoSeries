@@ -279,25 +279,11 @@ nes_pw_ask:
     nop
     b nes_pw_go
     daddiu t1, zero, -1
-nes_pw_board:                       ; NesPatternBoard from CartMapper, then the test again
-    ld t1, global_cartmapper-global_cpucycles(t0)
-    addiu t3, zero, 1
-    beq t1, t3, nes_pw_board_set
-    addiu v0, zero, 2               ; (delay slot) MMC1
-    la v1, nes_pattern_boards
-nes_pw_board_next:
-    lw t3, 0(v1)
-    bltz t3, nes_pw_board_set       ; the list's end: no
-    addiu v0, zero, 3               ; (delay slot)
-    bne t3, t1, nes_pw_board_next
-    daddiu v1, v1, 4                ; (delay slot)
-    addiu v0, zero, 1
-nes_pw_board_set:
-    sltiu t1, t8, 0x2000
-    beqz t1, nes_name_write         ; (asked by a name-table write: mmc3_registers.n64)
-    sd v0, global_nespatternboard-global_cpucycles(t0)
-    b nes_pattern_write
-    nop
+  EndASM
+  CompilerIf #NES_CPU_ASM = 0            ; (the assembly core's lies in front of the unit: unit/front.n64)
+    XIncludeFile "board_ask.n64"
+  CompilerEndIf
+  ASM
   EndASM
   CompilerIf #NES_CPU_TRACE And #NES_CPU_ASM
     ASM
@@ -411,18 +397,13 @@ nes_name_count:
     nop
   EndASM
   CompilerEndIf
-  CompilerIf #NES_RDP_SHOW And #NES_CPU_ASM
-    XIncludeFile "copybatch.n64"      ; the copy loop as a batch (from nes_pattern_write)
-    XIncludeFile "passend.n64"        ; the window's end passed behind a single pattern write
-    CompilerIf #NES_CPU_TRACE = 0
-      ; THE CODE BEHIND THE UNIT KEEPS ITS CACHE SETS. The unit ended at 2112 modulo 16 KB before the copy batch; its 1.7 KB
-      ; moved every procedure behind it to other sets, and ordinary frames cost 0.08 ms more, frames that play a sample up
-      ; to 3.8 (measured on the record cartridge). So the next address that is 2112 modulo 16384 follows: all of them lie
-      ; one cache size further on, whatever the size of what is in front of this line. It costs 16 KB of RDRAM, once.
-      ; cache_sets.py (BEHIND) refuses a build in which the procedures behind it are not on the sets they were measured on.
-      ASM
-        .alignabs 16384, 2112
+  CompilerIf #NES_RDP_SHOW And #NES_CPU_ASM And #NES_CPU_TRACE = 0
+    ; THE CODE BEHIND THE UNIT KEEPS ITS CACHE SETS. Its procedures were measured with the unit's end at 2112 modulo 16 KB; 1.7 KB
+    ; more in front of them once cost ordinary frames 0.08 ms and frames that play a sample up to 3.8. So the unit's end is put
+    ; there again: a few bytes, since what the unit grew by lies in front of it (unit/front.n64). cache_sets.py (BEHIND)
+    ; refuses a build in which this alignment is more than a few bytes or the procedures behind it are on other sets.
+    ASM
+      .alignabs 16384, 2112
 nes_unit_behind:                      ; (cache_sets.py asks it)
-      EndASM
-    CompilerEndIf
+    EndASM
   CompilerEndIf

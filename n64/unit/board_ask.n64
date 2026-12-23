@@ -1,0 +1,23 @@
+; unit/board_ask.n64 - nes_pw_board: which board a pattern or a name-table write is on, asked once a cartridge (from
+; nes_pw_ask, unit/upload.n64, and nes_name_ask, mmc3_registers.n64); the list is nes_pattern_boards (unit/upload.n64)
+  ASM
+nes_pw_board:                       ; NesPatternBoard from CartMapper, then the test again
+    ld t1, global_cartmapper-global_cpucycles(t0)
+    addiu t3, zero, 1
+    beq t1, t3, nes_pw_board_set
+    addiu v0, zero, 2               ; (delay slot) MMC1
+    la v1, nes_pattern_boards
+nes_pw_board_next:
+    lw t3, 0(v1)
+    bltz t3, nes_pw_board_set       ; the list's end: no
+    addiu v0, zero, 3               ; (delay slot)
+    bne t3, t1, nes_pw_board_next
+    daddiu v1, v1, 4                ; (delay slot)
+    addiu v0, zero, 1
+nes_pw_board_set:
+    sltiu t1, t8, 0x2000
+    beqz t1, nes_name_write         ; (asked by a name-table write: mmc3_registers.n64)
+    sd v0, global_nespatternboard-global_cpucycles(t0)
+    b nes_pattern_write
+    nop
+  EndASM

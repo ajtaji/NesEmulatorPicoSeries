@@ -1,6 +1,6 @@
 ; unit/copybatch.n64 - THE COPY LOOP INTO PATTERN TABLES AS A BATCH (n64/README.md, "The copy loop as a batch: the argument" and
 ; "The copy batch, before the code")
-; Part of the hot unit's procedure, cold: entered from nes_pattern_write (unit/upload.n64), behind a write it has just done, when
+; Part of the hot unit by its jumps, in front of it (unit/front.n64): entered from nes_pattern_write (unit/upload.n64), behind a write it has just done, when
 ; the byte at PC could be a step. It leaves by nes_mmc3_bus_write_close: nothing changed, or n whole turns more done, the last
 ; store included - the state a single turn leaves there, so the last window's end is c65_wend's own.
 ; THE LOOPS, STA $2007 with v below $2000 in each; i the index of the load, r the other of X and Y:
@@ -26,6 +26,7 @@
 ; 104 the branch's place behind PC (1, 2, 3), 112 the step's opcode, 120 the branch's, 128 the step's direction, 144 P, 152 S,
 ; 160 V, 168 the increment, 176 e0
   ASM
+    .alignabs 16384, 13632           ; THE PLACE: unit/front.n64
 c65_copy:
     andi t1, a4, 0x8000
     beqz t1, cb_no_shape             ; code in RAM or work RAM

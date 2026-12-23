@@ -32,9 +32,17 @@ CODE = [
     ("c65_bne_shape", ("c65_bne_plain", 8), "every taken BNE -6 of a fill or an upload (was on the time advance's)"),
     ("u_mapperchrput", "nes_chr_flush_end", "the CHR-RAM store, and its tile decoded once for 16 of them"),
     ("nes_pattern_write", "nes_pw_ask", "a pattern write without the sync"),
+    ("c65_copy", "cb_no_shape", "the copy batch: asked at every write whose next byte is a step"),
     ("nes_pw_end", "nes_pw_end_done", "the window's end passed behind a single write"),
     ("c65_fill_batch", "c65_fb_module", "the fill batch's tests, refused once a turn when it cannot run"),
 ]
+# Pairs that may share a set because no loop runs both: (one, other): why.
+UNSYNCED = "a pattern write either needs no sync, and then asks the batch, or is synced, and then runs this"
+APART = {
+    ("u_ppucut", "c65_copy"): UNSYNCED,
+    ("u_ppuregwrite", "c65_copy"): UNSYNCED,
+    ("nes_ppu_write_data", "c65_copy"): UNSYNCED,
+}
 # DATA. (variable, bytes, why). The stack is what the write path's frames reach: every build enters the unit at one depth.
 STACK = ("the stack (write path)", 0x801FFEC0, 0x801FFF20)
 DATA = [
@@ -73,10 +81,14 @@ STACK_ONLY = [("NesPairSpread", 512, "the CI4 bytes of four pixels")]
 # THE CODE BEHIND THE UNIT. THE INVARIANT: in the shipped and the record cartridge the first code behind the hot unit's
 # procedure lies BEHIND_START bytes past a multiple of 16 KB, and each procedure below - what an ordinary frame runs there -
 # begins on the I-cache set it had when its frames were measured. unit/upload.n64 ends the unit with an alignment to that
-# offset, so growth in front of it moves nothing; a change of the code behind it, of the compiler's order or of the library can.
+# offset. It fills BEHIND_PAD bytes at most: a unit that has grown past the offset would be sent on to the next one, 16 KB of
+# zeros further - then put something in front of the unit (unit/front.n64). What else can break the invariant is a change of
+# the code behind the unit, of the compiler's order or of the library.
 # Then measure the record cartridge's ordinary frames, and enter the new sets only if they are no slower.
 # (name: shipped set, record set)
 BEHIND_START = 2112
+BEHIND_PAD = 256
+BOARDS_BYTES = 17 * 4                  # nes_pattern_boards, the unit's last bytes
 BEHIND = {
     "workerread": (418, 466),  # the sample's bytes from the cartridge (was on the time advance's sets: 3.8 ms)
     "nesshowadvance": (50, 93),  # the show's pictures
@@ -139,7 +151,7 @@ def clashes(sym):
         for m, b, f, t in code[i + 1:]:
             both = {x for x in s & t if not {q for q in range(a // 32, (e + 31) // 32) if q % 512 == x}
                     == {q for q in range(b // 32, (f + 31) // 32) if q % 512 == x}}     # (one line holding both is no clash)
-            if both:
+            if both and (n, m) not in APART:
                 out.append(("I", min(both), n, m))
     data = [(n, sym["global_" + n.lower()], size) for n, size, _ in DATA]
     data = [(n, a, a + size, place(a, a + size, 16)) for n, a, size in data]
@@ -161,6 +173,10 @@ def behind(sym, build):
     """what stands behind the unit on another set than it was measured on: [(what, is, should be)]"""
     k = ("shipped", "record").index(build)
     end = sym["nes_unit_behind"]
+    pad = end - sym["nes_pattern_boards"] - BOARDS_BYTES
+    if not 0 <= pad <= BEHIND_PAD:
+        raise RuntimeError(f"the alignment behind the unit is {pad} bytes, at most {BEHIND_PAD} are expected: the unit's end has grown past "
+                           f"{BEHIND_START} modulo 16 KB (cache_sets.py, BEHIND)")
     out = [] if end % 16384 == BEHIND_START else [("the first code behind the unit, in bytes past 16 KB", end % 16384, BEHIND_START)]
     for n, sets in BEHIND.items():
         if n not in sym:
