@@ -611,3 +611,51 @@ The references, on the code as it is (400 guest frames; pictures as for the deco
 | 2 | 219,587 | C7D407E81E3451C5 | 15CC239C10CCDF81 | 0 | 87,222 (22,060) |
 | 1 | 220,070 | FA38E22C31A14B6E | 3A743FA9C9C30B83 | 0 | 87,222 (22,059) |
 | 4 | 220,042 | B4B46ED0A3CCAE54 | 186C77CA02D1D1AE | 0 | 0 |
+
+## Name-table writes with the frame interrupt pending: the argument
+
+A game that never stops the APU's frame interrupt and keeps I set has it pending for good. Its name-table writes take the synced path, ~1,170 cycles each, and the fill batch refuses its fills. This is why they need not. **No window end moves: the grid digest stays what it is, and no reference changes.**
+
+**Condition C as it stands** (`unit/write.n64`), for a `$2007` write in a name table. A write that meets it is applied with no sync *and ends no window*.
+
+| Part | Why it is there |
+|---|---|
+| inside a CPU window | the time of the write is the window's |
+| rendering off | the raster would read v and the name tables, and move v |
+| NMI off, no edge waiting | an NMI is taken at a window's end: which end must not matter |
+| `MapIrq` = 0, `WorkerIrq` = 0 | the same for an interrupt already up: **a pending frame interrupt fails here** |
+| `ApuInhibit` or `ApuFive` | no frame interrupt can come up: **a game that never stops it fails here too, before the first one and after every acknowledgement** |
+| no sample playing | its fetches stall the CPU at a window's end |
+| `MapA12` = 0, v and v + the increment in `$2000`-`$2FFF` | the write moves no A12; the PPU-bus notice does nothing |
+
+The two interrupt parts are not about the write. They pay for the window that is *not* ended: with no interrupt possible it cannot matter where windows end. They say nothing against leaving out the sync.
+
+**So: leave out the sync, keep the window's end.** That is B1 for name tables (`nes_name_write`). Where C holds, nothing changes: no sync, no end. Where C fails, and only for an interrupt part, the write is applied as the burst applies it, both horizons are set to -1 as the sync would have set them, and the window is closed by today's `nes_mmc3_bus_write_close` and `c65_wend`. Everything else goes on to the sync as before.
+
+*The grid today* across a stretch of such writes: the sync, the write, `Left` = 0, so one window end behind every store, then a window of 128 (or up to a due). *After:* the same end by the same code at the same cycle and PC, and the next window's length from the same constant and the same dues. The events of the stretch are the same events.
+
+**Why the sync may be left out:** for the reasons of "Pattern writes on the burst", which nowhere use that v is below `$2000` except for v and CHR. For a name table instead:
+
+- *The advance reads no name table and no v with rendering off* - what the burst rests on already. v stays outside the palette, so no backdrop and no band cut depends on it.
+- *What is held back or queued when the write comes.* A band shows tiles only if rendering was on; it was closed and queued by the PPUMASK write that turned it off. Its name-table bytes are the RSP's image as of the queue's place, and the write's own entry goes into the log behind it. A line cut at dots 1-255 has its name-table bytes copied into its segments when they are drawn; every draw with rendering on came before that PPUMASK write, which syncs. A band with rendering off reads none. So, other than for a tile's pattern (B1's hole), a held line takes nothing from a later name-table write. The new path asks `U_LIVE` = 0 all the same: the case is rare, a refusal is today's path, and there is then one rule for both kinds of write.
+- *The log's room* is counted by writes and by queued bands, not by time. A band queued by the advance before the write or behind it has rendering off and does not touch the log.
+- *The horizons*, *the frame's hand-over*, *the sound*: as there.
+- *Which boards:* those of B1's list, and MMC1 with `MapIrqEnable` = 0. Their notice and PPU ticks do nothing, and their window is the constant 128. MMC3 is not among them: the window's length there comes from the counter's clock, which the sync moves.
+
+**The pending interrupt with I set.** The flag is up; the APU keeps it up until `$4015` is read or `$4017` written, both device accesses of their own. A name-table write neither reads nor changes it. It is taken at a window's end with I clear, and nowhere else.
+
+- *What could clear I.* CLI, PLP and RTI. Between two single writes any of them may stand: they run by the ordinary dispatch in the ordinary window, and the interrupt is taken at that window's end. That window was opened at the last write's end and is 128 long, today and after, so the instruction is the same. In a batch none can stand: the loop is STA, DEX or DEY, BNE.
+- *The first CLI, PLP or RTI behind a batch:* the window open there is the one opened behind the last store, by the ordinary dispatch or as a passed end leaves it (below): the same start, the same 128.
+- *I clear.* An interrupt pending with I clear at a write is taken at that write's window end. The single write is refused then (the synced path, today's), and so is the batch.
+
+**An interrupt that falls due inside a stretch.** *Single writes:* as in B1. The window's end behind the write whose instruction reaches the due finds its cycle at or past `NesMmc3ApuLimit`, runs the APU to it and sees the flag: today the write's own sync raised it, and the same end took it. *The batch* stops before it, by the rule of the copy batch:
+
+**The fill batch with the window's ends kept.** Where C holds the batch stays as it is: no store ends a window, and `Left` bounds it. Where only an interrupt part fails, every store ends a window, and the batch may pass an end only if today's code would do nothing there but open the next 128 cycles ("The copy loop as a batch", the table). It hangs on the branch, so it begins behind a BNE and ends behind one, and passes every end of its n stores; e(k), the cycle behind the k-th store, for k = 1 to n. The turn whose end is not void is not in the batch: the ordinary dispatch runs it, and its end is today's.
+
+- Bounds on n: e(n) <= `NesMmc3RenderLimit`; e(n) < `NesMmc3ApuLimit`; e(n) + 128 <= the earlier of `NesNmiDue` and `NesFrameDue`; the counter's last turn left out; v below `$3000` behind the last write. e(k) = now + 4 + (k - 1) x T, with now the cycle behind the BNE and T = 9 or 10.
+- Asked once: B1's condition and board; both limits known; `WorkerDmcCycles` = `NesSeenDmc`; `WorkerFrames` = `NesDeliveredFrame`; not stopped; `NesStall` = 0; no interrupt pending, or I set; no wait-loop rule at the address behind the STA.
+- Left behind: `CpuCycles` = `WorkerClock` = `NesRunStart` = e(n), both horizons -1, `Budget` = `Left` = 128 at e(n), and the T - 4 cycles of DEX and BNE counted off. That is the state behind an ordinary turn.
+
+**The judge.** The grid digest folds every window end. In the checking build the batch folds the ends it passed, each with its own cycle and PC, and at each one asks every condition of the table again, from the variables and by the scheduler's own routines (the budget, the wait-loop rule). One that fails stops the cartridge with its number (`NES STOP ... WORKER 41` to `52`). So every line of the grid digest must equal its reference, in every run.
+
+**What it does not take:** MMC3 and the boards outside the list with the interrupt pending; a sample playing; NMI on; I clear; the MMC1's fills where C holds (the batch asks there for a module whose notice is a plain return, which the MMC1's is not; the armed store is the MMC3's too).
