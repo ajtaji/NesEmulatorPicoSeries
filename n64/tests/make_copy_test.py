@@ -1,8 +1,9 @@
 r"""make_copy_test.py - test cartridges for the copy loops that fill pattern tables (LDA indexed / STA $2007 / step / count /
 branch): what must not change when many turns of one run at once (n64/README.md, "The copy loop as a batch: the argument").
-    py make_copy_test.py <out.nes> [--board 1|2|4] [--more]
+    py make_copy_test.py <out.nes> [--board 1|2|4] [--more | --single]
 Boards: 2 UxROM (default), 1 MMC1, 4 MMC3 (whose pattern writes are never batched); horizontal mirroring. --more writes
-another set of sections: the fills, and the corners of the counters, the pages and the loop's place.
+another set of sections: the fills, and the corners of the counters, the pages and the loop's place. --single a third: writes
+that no batch takes, one at a time, and what stands behind them.
 
 WHAT IT DOES: every form of the loop the batch would take, each begun at 15 cycles; the forms and the places it must leave
 alone; the frame interrupt pending and falling due, NMI, the frame's end inside a copy. The start, the end, the checks and
@@ -398,6 +399,101 @@ def more():
     org(0xE5E0); lab("e1"); ab(0x20, "e1x"); op(0x60)
 
 
+def single():
+    u.begin()
+    section("STA, STX and STY in turn, 0-14 cycles before the first")
+
+    def body():
+        slide_by_d(); ctrl(0); setv(0x0000); op(0xA9, 0x11, 0xA2, 0x22, 0xA0, 0x33)
+        for _ in range(4):
+            op(*STORE, 0x8E, 7, 0x20, 0x8C, 7, 0x20, 0xEA)
+    loop("s1", 0, 14, body)
+    for i in range(12):
+        put(i, (0x11, 0x22, 0x33)[i % 3])
+    done(0x0000)
+    section("STA $2007,X, STA (zp),Y and STA (zp,X), stores of 5 and 6 cycles, at 15 phases")
+
+    def body():
+        slide_by_d(); ctrl(0); setv(0x0040); zp(7, SRC); zp(0x20, SRC + 1); op(0xA2, 0, 0xA0, 0, 0xA9, 0x44)
+        for _ in range(3):
+            op(0x9D, 7, 0x20, 0x91, SRC, 0x81, SRC, *STORE)
+    loop("s2", 0, 14, body)
+    for i in range(12):
+        put(0x40 + i, 0x44)
+    done(0x0000)
+    section("INC, DEC, ASL and ROL $2007: a read and two writes each, at 15 phases")
+
+    def body():
+        slide_by_d(); ctrl(0); setv(0x0080); op(0xEE, 7, 0x20, 0xCE, 7, 0x20, 0x0E, 7, 0x20, 0x2E, 7, 0x20, *STORE)
+    loop("s3", 0, 14, body); done(0x0000, check=False)
+    setrange(0x0080, 32)
+    for name, place_ in (("CLI", SL_CLI), ("PLP", SL_PLP), ("RTI", SL_RTI)):
+        section(f"the frame interrupt up, one write, 0-95 NOPs and {name}, at both parities")
+        frame_irq(True); zp(1, MODE); jsr("frame")
+
+        def body():
+            for parity in (0, 1):
+                zp(parity, PAR); ctrl(0); setv(0x0100); op(0xA9, 0x55); sled(place_ + 96); op(*STORE); jsr("go")
+        loop("s4" + name, 0, 95, body); frame_irq(False); done(0x0100, count=192, check=False)
+        setrange(0x0100, 2)
+    section("a wait loop right behind a write: LDA zp / BEQ until the interrupt has counted; it falls due 0-14 cycles apart")
+    zp(0, MODE)
+
+    def body():
+        op(0xA5, u.CNT); op(0x85, 0x30); zp(0, u.CNT); frame_irq(True); slide_by_d(); jsr("most"); ctrl(0); setv(0x0180); op(0xA9, 0x66); op(0x58); op(*STORE)
+        lab("sw5"); op(0xA5, u.CNT); br(0xF0, "sw5"); op(0x78); frame_irq(False); op(0xA5, 0x30); op(0x18, 0x65, u.CNT); op(0x85, u.CNT)
+    loop("s5", 0, 14, body); put(0x0180, 0x66); done(0x0100, count=15)
+    section("a poll of vertical blank right behind a write, at 15 phases")
+
+    def body():
+        waitvb("sv"); slide_by_d(); ctrl(0); setv(0x01C0); op(0xA9, 0x77); op(*STORE); waitvb("sv2"); op(*STORE)
+    loop("s6", 0, 14, body); put(0x01C0, 0x77); put(0x01C1, 0x77); done(0x0100)
+    section("OAM DMA between writes, right behind one and right in front of one, at 15 phases")
+
+    def body():
+        slide_by_d(); ctrl(0); setv(0x0200); op(0xA2, 4); op(0xA0, 0x5C)
+        for _ in range(3):
+            op(0x8C, 7, 0x20, 0x8E, 0x14, 0x40, 0x8C, 7, 0x20, 0xEA)
+    loop("s7", 0, 14, body)
+    for i in range(6):
+        put(0x0200 + i, 0x5C)
+    done(0x0200)
+    for i, (what, mode, cli) in enumerate((("I clear, acknowledged", 0, True), ("I clear, the handler sets I", 1, True), ("I set, CLI after it", 1, False))):
+        section(f"the loop that is no form, the frame interrupt due inside it at 15 phases; {what}"); zp(mode, MODE)
+
+        def body():
+            frame_irq(True); slide_by_d(); jsr("most")
+            if cli:
+                op(0x58)
+            ctrl(0); setv(0x0400); source(0x0300); zp(255, 0x2E); zp(0, 0x2F); op(0xA0, 0); jsr("co"); op(0xA0, 0); jsr("co")
+            if not cli:
+                op(0x58); op(*([0xEA] * 70))
+            op(0x78); frame_irq(False)
+        loop("s8%d" % i, 0, 14, body); bytes_at(0x0400, 0x300, 256); bytes_at(0x0500, 0x300, 256); done(0x0400, count=15)
+    section("the same loop through eight pages, the frame's lines and end inside it, at 4 phases")
+
+    def body():
+        waitvb("sx"); slide_by_d(); ctrl(0); setv(0x0800); source(0x0500); zp(255, 0x2E); zp(0, 0x2F)
+        for _ in range(8):
+            op(0xA0, 0); jsr("co")
+    loop("s9", 0, 3, body)
+    for k in range(8):
+        bytes_at(0x0800 + 256 * k, 0x500, 256)
+    done(0x0E00)
+    section("the same out of the pattern tables ($1FC0 on)"); ctrl(0); setv(0x1FC0); source(0x0500); zp(127, 0x2E); zp(0, 0x2F); op(0xA0, 0); jsr("co"); bytes_at(0x1FC0, 0x500, 128); done(0x1F00)
+    section("two writes 100 to 157 cycles apart, the first at 2 parities: the window ends between them, at the second and behind it")
+
+    def body():
+        for parity in (0, 1):
+            zp(parity, PAR); ctrl(0); setv(0x1100); sled(0xF400 + 32); op(0xA9, 0x21); op(*STORE); jsr("go")
+    loop("sg", 0, 28, body); put(0x1100, 0x21); put(0x1101, 0x21); done(0x1100)
+    u.finish()
+    for name, a, body in PLACES:
+        if name not in ("ux", "uy", "dy", "wc"):
+            org(a); lab(name); op(*body); op(0x60)
+    org(0xF400); op(*([0xEA] * 32)); op(0xA9, 0x21); op(0xA2, 14); lab("sgd"); op(0xCA); br(0xD0, "sgd"); op(*STORE); op(*([0xEA] * 70)); op(0x60)
+
+
 def setrange(v, n):
     """what the program left there is not modelled: known bytes again"""
     ctrl(0); setv(v); op(0xA2, n); op(0xA9, 0); jsr("fx")
@@ -439,7 +535,7 @@ def main():
         u.BOARD = int(rest[rest.index("--board") + 1])
     if u.BOARD not in (1, 2, 4):
         raise SystemExit("--board 1, 2 or 4")
-    more() if "--more" in rest else program()
+    single() if "--single" in rest else more() if "--more" in rest else program()
     prg, _ = asm.assemble()
     data = b"".join(bytes(bank_byte(b, i) for i in range(16384)) for b in range(3)) + prg[0x4000:]
     # the bytes the sections read from the fixed bank ($C000 on) are the program's own

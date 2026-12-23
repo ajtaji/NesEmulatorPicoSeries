@@ -32,6 +32,7 @@ CODE = [
     ("c65_bne_shape", ("c65_bne_plain", 8), "every taken BNE -6 of a fill or an upload (was on the time advance's)"),
     ("u_mapperchrput", "nes_chr_flush_end", "the CHR-RAM store, and its tile decoded once for 16 of them"),
     ("nes_pattern_write", "nes_pw_ask", "a pattern write without the sync"),
+    ("nes_pw_end", "nes_pw_end_done", "the window's end passed behind a single write"),
     ("c65_fill_batch", "c65_fb_module", "the fill batch's tests, refused once a turn when it cannot run"),
 ]
 # DATA. (variable, bytes, why). The stack is what the write path's frames reach: every build enters the unit at one depth.
@@ -69,6 +70,38 @@ DATA = [
 ]
 # checked against the stack only: a table a write reads two entries of
 STACK_ONLY = [("NesPairSpread", 512, "the CI4 bytes of four pixels")]
+# THE CODE BEHIND THE UNIT. THE INVARIANT: in the shipped and the record cartridge the first code behind the hot unit's
+# procedure lies BEHIND_START bytes past a multiple of 16 KB, and each procedure below - what an ordinary frame runs there -
+# begins on the I-cache set it had when its frames were measured. unit/upload.n64 ends the unit with an alignment to that
+# offset, so growth in front of it moves nothing; a change of the code behind it, of the compiler's order or of the library can.
+# Then measure the record cartridge's ordinary frames, and enter the new sets only if they are no slower.
+# (name: shipped set, record set)
+BEHIND_START = 2112
+BEHIND = {
+    "workerread": (418, 466),  # the sample's bytes from the cartridge (was on the time advance's sets: 3.8 ms)
+    "nesshowadvance": (50, 93),  # the show's pictures
+    "nesshowattach": (111, 111),
+    "nesshowset": (62, 105),
+    "lpmrspqsend": (320, 316),  # the RSP's queue
+    "lpmrspqsendpri": (454, 458),
+    "lpmrspqcmd7slow": (103, 54),
+    "lpmrspqcmd7pri": (388, 385),
+    "lpmrspqfence": (72, 122),
+    "lpmrspqroom": (374, 370),
+    "lpmrdpattach": (240, 244),  # the RDP's attachment
+    "lpmrspqrdpdetachshow": (121, 72),
+    "lpmdisplaytryget": (495, 492),  # the display's buffers
+    "nesreadperipheral": (365, 413),  # the pads
+    "hostpad": (386, 434),
+    "hostqueueaudio": (261, 224),  # the sound's blocks
+    "nessynseen": (382, 379),
+    "nessetstatushorizon": (131, 34),  # the status poll
+    "workercommand": (109, 446),  # OAM DMA
+    "nespost": (126, 463),
+    "mapperprg": (238, 201),  # a PRG bank
+    "lpmjoystep": (305, 287),  # the pads' transfer
+    "lpmrdpirq": (186, 168),
+}
 # clashes a build keeps: (build, one, other): why. None in the shipped cartridge.
 KEPT = {
     ("check", "NesMmc3Bias", "C65Value"): "the checking builds only: the trace's own variables move the arrays 8 sets on; they time nothing",
@@ -124,13 +157,35 @@ def clashes(sym):
     return out
 
 
+def behind(sym, build):
+    """what stands behind the unit on another set than it was measured on: [(what, is, should be)]"""
+    k = ("shipped", "record").index(build)
+    end = sym["nes_unit_behind"]
+    out = [] if end % 16384 == BEHIND_START else [("the first code behind the unit, in bytes past 16 KB", end % 16384, BEHIND_START)]
+    for n, sets in BEHIND.items():
+        if n not in sym:
+            raise RuntimeError(f"cache_sets.py guards {n}, which this build does not have")
+        if sym[n] < end:
+            out.append((n + " lies in front of the unit's end; its set", sym[n] // 32 % 512, sets[k]))
+        elif sym[n] // 32 % 512 != sets[k]:
+            out.append((n + "'s set", sym[n] // 32 % 512, sets[k]))
+    return out
+
+
 def check(path, build="shipped"):
-    found = clashes(symbols_of(path))
+    sym = symbols_of(path)
+    found = clashes(sym)
     kept = [c for c in found if (build, c[2], c[3]) in KEPT]
     bad = [c for c in found if c not in kept]
     if bad:
         raise RuntimeError("the upload path's cache sets: " + "; ".join(
             f"{n} and {m} share {c}-cache set {s}" for c, s, n, m in bad) + " - each write would throw them out in turn (cache_sets.py)")
+    if build in ("shipped", "record"):
+        moved = behind(sym, build)
+        if moved:
+            raise RuntimeError("the code behind the unit is not where it was measured: " + "; ".join(f"{w} is {a}, was {b}" for w, a, b in moved)
+                               + " - ordinary frames would cost another time than the figures say (cache_sets.py, BEHIND)")
+        print(f"NES code behind the unit: {len(BEHIND)} procedures on the I-cache sets they were measured on")
     for c, s, n, m in kept:
         print(f"NES upload path: {n} and {m} share {c}-cache set {s}, kept: {KEPT[build, n, m]}")
     print(f"NES upload path: {len(CODE)} routines and {len(DATA)} variables and the stack, no two on one cache set"

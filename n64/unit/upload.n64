@@ -257,7 +257,17 @@ nes_pw_counted_rom:
   CompilerEndIf
   ASM
 nes_pw_shut:
-    j nes_mmc3_bus_write_close      ; the window's end, as after a synced write
+  EndASM
+  CompilerIf #NES_CPU_ASM
+    ASM
+      j nes_pw_end                  ; the window's end, passed when it would do nothing (unit/passend.n64)
+    EndASM
+  CompilerElse
+    ASM
+      j nes_mmc3_bus_write_close    ; the window's end, as after a synced write
+    EndASM
+  CompilerEndIf
+  ASM
     nop
 nes_pw_ask:
     ld t1, global_nespatternboard-global_cpucycles(t0)
@@ -403,13 +413,16 @@ nes_name_count:
   CompilerEndIf
   CompilerIf #NES_RDP_SHOW And #NES_CPU_ASM
     XIncludeFile "copybatch.n64"      ; the copy loop as a batch (from nes_pattern_write)
+    XIncludeFile "passend.n64"        ; the window's end passed behind a single pattern write
     CompilerIf #NES_CPU_TRACE = 0
       ; THE CODE BEHIND THE UNIT KEEPS ITS CACHE SETS. The unit ended at 2112 modulo 16 KB before the copy batch; its 1.7 KB
       ; moved every procedure behind it to other sets, and ordinary frames cost 0.08 ms more, frames that play a sample up
       ; to 3.8 (measured on the record cartridge). So the next address that is 2112 modulo 16384 follows: all of them lie
-      ; one cache size further on. It costs 16 KB of RDRAM. A change of the unit's end behind this line needs a new figure.
+      ; one cache size further on, whatever the size of what is in front of this line. It costs 16 KB of RDRAM, once.
+      ; cache_sets.py (BEHIND) refuses a build in which the procedures behind it are not on the sets they were measured on.
       ASM
         .alignabs 16384, 2112
+nes_unit_behind:                      ; (cache_sets.py asks it)
       EndASM
     CompilerEndIf
   CompilerEndIf

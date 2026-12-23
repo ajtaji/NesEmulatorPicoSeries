@@ -1,0 +1,130 @@
+; unit/passend.n64 - THE WINDOW'S END PASSED BEHIND A SINGLE PATTERN WRITE (n64/README.md, "B2, a window's end passed behind a
+; single write")
+; Part of the hot unit's procedure. Entered from nes_pattern_write (unit/upload.n64) and from the copy batch when it takes
+; nothing: in place of nes_mmc3_bus_write_close. Where c65_wend would only open the next 128 cycles, they are opened here; else
+; the write goes to nes_mmc3_bus_write_close as before. THE PLAIN TWIN:
+;   e = CpuCycles + 4                                      ; CpuCycles: the store's first cycle, set by the write path
+;   If AccessPhase = 3 And NesStall = 0 And Stopped = 0 And WorkerError = 0 And MapIrq = 0 And
+;      WorkerDmcCycles = NesSeenDmc And WorkerFrames = NesDeliveredFrame And (WorkerIrq = 0 Or FI) And
+;      e <= NesMmc3RenderLimit And e < NesMmc3ApuLimit And e + 128 <= NesNmiDue And e + 128 <= NesFrameDue And
+;      NesRamWaitRule(PC) = 0
+;     CpuCycles = e : NesRunStart = e : WorkerClock = e : Budget = 128 : Left = 128 + 4   ; the store takes its 4 on return
+;   Else : CpuEndWindow() : EndIf
+; Asked by the pattern write already, and true here: no NMI edge, no sample, a board whose window is the constant 128, both
+; horizons -1. A limit that is not known is -1: below e, so refused.
+; IN: the write's 32-byte frame (0 ra); PC published. CLOBBERS what a compiled call may.
+; THE PLACE: sets 225-232, which no upload of the measured games runs (cache_sets.py guards it), in the space the alignment
+; behind the copy batch leaves.
+  ASM
+    .alignabs 16384, 7200
+nes_pw_end:
+    la t0, global_cpucycles
+    ld t1, global_accessphase-global_cpucycles(t0)
+    xori t1, t1, 3
+    bnez t1, nes_pw_end_phase        ; not a 4-cycle store
+    ld a4, 0(t0)
+    daddiu a4, a4, 4                 ; e
+    ld t1, global_nesstall-global_cpucycles(t0)
+    ld t2, global_stopped-global_cpucycles(t0)
+    or t1, t1, t2
+    ld t2, global_workererror-global_cpucycles(t0)
+    or t1, t1, t2
+    ld t2, global_mapirq-global_cpucycles(t0)
+    or t1, t1, t2
+    ld t2, global_workerdmccycles-global_cpucycles(t0)
+    ld t3, global_nesseendmc-global_cpucycles(t0)
+    xor t2, t2, t3
+    or t1, t1, t2
+    ld t2, global_workerframes-global_cpucycles(t0)
+    ld t3, global_nesdeliveredframe-global_cpucycles(t0)
+    xor t2, t2, t3
+    or t1, t1, t2
+    bnez t1, nes_pw_end_once
+    ld t2, global_workerirq-global_cpucycles(t0)
+    beqz t2, nes_pw_end_limits
+    ld t2, global_fi-global_cpucycles(t0)
+    beqz t2, nes_pw_end_once         ; an interrupt with I clear
+nes_pw_end_limits:
+    ld t2, global_nesmmc3renderlimit-global_cpucycles(t0)
+    slt t1, t2, a4
+    bnez t1, nes_pw_end_ppu
+    ld t2, global_nesmmc3apulimit-global_cpucycles(t0)
+    slt t1, a4, t2
+    beqz t1, nes_pw_end_apu
+    daddiu a5, a4, 128
+    ld t2, global_nesnmidue-global_cpucycles(t0)
+    slt t1, t2, a5
+    bnez t1, nes_pw_end_due
+    ld t2, global_nesframedue-global_cpucycles(t0)
+    slt t1, t2, a5
+    bnez t1, nes_pw_end_due
+    nop
+    jal u_nesramwaitrule             ; a2 = the wait-loop rule at PC (keeps a4)
+    addiu a0, zero, 128
+    bnez a2, nes_pw_end_rule
+    nop
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+      la t0, global_cpucycles        ; checking build: the end folded into the grid digest, every condition asked again
+      sd a4, 0(t0)
+      jal nesgridfold
+      addiu t1, zero, 1
+      jal nes_void_end               ; (unit/fillbatch.n64)
+      or a0, a4, zero
+      jal nes_pw_count
+      addiu v1, zero, 384
+    EndASM
+  CompilerEndIf
+  ASM
+    la t0, global_cpucycles
+    sd a4, 0(t0)
+    sd a4, global_nesrunstart-global_cpucycles(t0)
+    sd a4, global_workerclock-global_cpucycles(t0)
+    addiu t1, zero, 128
+    sd t1, global_budget-global_cpucycles(t0)
+    addiu t1, zero, 132
+    sd t1, global_left-global_cpucycles(t0)
+    ld ra, 0(sp)
+    jr ra
+    daddiu sp, sp, 32
+  EndASM
+  CompilerIf #NES_CPU_TRACE
+    ASM
+nes_pw_end_phase:
+      b nes_pw_end_no
+      addiu v1, zero, 392
+nes_pw_end_once:
+      b nes_pw_end_no
+      addiu v1, zero, 400
+nes_pw_end_ppu:
+      b nes_pw_end_no
+      addiu v1, zero, 408
+nes_pw_end_apu:
+      b nes_pw_end_no
+      addiu v1, zero, 416
+nes_pw_end_due:
+      b nes_pw_end_no
+      addiu v1, zero, 424
+nes_pw_end_rule:
+      b nes_pw_end_no
+      addiu v1, zero, 432
+nes_pw_end_no:
+      jal nes_pw_count               ; checking build: refused, by reason
+      nop
+    EndASM
+  CompilerElse
+    ASM
+nes_pw_end_phase:
+nes_pw_end_once:
+nes_pw_end_ppu:
+nes_pw_end_apu:
+nes_pw_end_due:
+nes_pw_end_rule:
+    EndASM
+  CompilerEndIf
+  ASM
+    j nes_mmc3_bus_write_close
+    nop
+nes_pw_end_done:
+  EndASM

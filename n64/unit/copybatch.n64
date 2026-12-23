@@ -480,7 +480,7 @@ cb_flags:
     ld s4, 32(sp)
     j nes_mmc3_bus_write_close
     daddiu sp, sp, 192
-    ; ---- no batch: the write's own end, as without ----
+    ; ---- no batch: the write's own end, passed if it is void (unit/passend.n64) ----
   EndASM
   CompilerIf #NES_CPU_TRACE
     ASM
@@ -513,7 +513,7 @@ cb_no_source:
 cb_no:
     jal nes_pw_count                 ; checking build: refused, by reason
     nop
-    j nes_mmc3_bus_write_close
+    j nes_pw_end
     nop
     EndASM
   CompilerElse
@@ -526,12 +526,12 @@ cb_pop_few:
     ld s2, 16(sp)
     ld s3, 24(sp)
     ld s4, 32(sp)
-    j nes_mmc3_bus_write_close
+    j nes_pw_end
     daddiu sp, sp, 192
 cb_no_shape:
 cb_no_few:
 cb_no_source:
-    j nes_mmc3_bus_write_close
+    j nes_pw_end
     nop
     EndASM
   CompilerEndIf

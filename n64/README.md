@@ -770,3 +770,28 @@ The MMC1 game's runs are all of one form, `(zp),Y / INY / BNE`. The UxROM game's
 So the hand-on of the sound proposed above is not built. Six frames of the UxROM game with work of 13 to 15 ms are 0.3 to 1.2 ms longer than they were (3019, 3235, 3455, 3895, 4027, 4115); their neighbours took that long before. Not followed up: none is over the budget.
 
 **The code behind the unit.** As first built the batch's 1.7 KB moved some 950 procedures behind the hot unit to other I-cache sets: ordinary frames cost 0.08 ms more in both games, and frames of the UxROM game that play a sample up to 3.8 ms (4015: 17.3 to 21.0). An alignment behind the batch puts the unit's end where it was, modulo 16 KB; it costs 16 KB of RDRAM. The checking builds do not have it, and their images are byte for byte the ones the runs above were made with.
+
+## The window's end behind a single write, as built
+
+(2026-12-23; `unit/passend.n64`.) Twenty-three checking runs - the twenty-one of the copy batch and two images of new sections - are identical to their references in the guest digest, every shown picture, the final picture, the sound and every line of the grid digest, with 0 bad sections. 110,342 ends were passed singly; the judge asked every condition again at each and stopped none. In a control build that took a due 100 cycles too near for far enough it stopped the cartridge with the number of that condition, 49.
+
+| Run | Passed singly | Refused: not a 4-cycle store | an interrupt with I clear | the PPU's lines | the APU's due | the NMI's or the frame's due | a wait-loop rule |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| the UxROM game | 29,184 | 0 | 0 | 146 | 0 | 99 | 0 |
+| the MMC1 game | 2,560 | 0 | 0 | 13 | 4 | 33 | 0 |
+| `make_copy_test.py --single`, boards 2, 1 | 31,956, 31,979 | 255 | 0 | 202, 181 | 60 | 185, 181 | 15 |
+| `--more`, boards 2, 1 | 4,419, 4,421 | 0 | 0 | 59, 63 | 4 | 132, 137 | 0 |
+| `make_copy_test.py`, boards 2, 1 | 1,717, 1,718 | 0 | 0 | 181, 174 | 21 | 460, 465 | 0 |
+| the upload images, boards 2, 1 | 549 | 0 | 41 | 140 | 20 | 174, 172 | 0 |
+| the decode images, boards 2, 1, 13 | 64 | 0 | 0 | 27-32 | 0 | 111-113 | 0 |
+| MMC3 images, the fill images, the CNROM and the reference game | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The UxROM game's own loop, 28,953 writes no batch takes, is in its first row. **New sections:** `make_copy_test.py --single` (15): STX and STY; stores of 5 and 6 cycles and the read-modify-write instructions on `$2007`; one write with the interrupt up, then 0-95 NOPs and CLI, PLP or RTI at both parities; a wait loop and a poll right behind a write; OAM DMA on either side of one; the loop that is no form with the interrupt due inside it, through a whole frame, and out of the pattern tables; two writes 100 to 157 cycles apart. References from the code before the copy batch: board 2, 128,847 events, 900DD945B790335D; board 1, 128,649, D109F4B85F130B17.
+
+The UxROM game on the shipped cartridge, pictures 4-6, cycles a write without the sleep: 991 to **937**. The window's end 122 to 48, the new end 39, the bus and the call-out 96 to 81. Of the 937 the guest's own loop is now the largest part by far (304), then the rest of the frame (169), the look-up and the short fills of the copy batch (87) and the tile's flush (59). The MMC1 game, whose loop is a form, is unchanged. Record cartridge: no underrun in either game; the UxROM game's upload frames 5-8 from 15.4, 12.5, 15.9, 12.4 to 14.7, 11.9, 15.3, 11.9 ms and 654-661 at most 17.2; frames over 16.64 ms 5 before and after, of them one an upload (659: 17.2).
+
+**The guard for the code behind the unit** (`cache_sets.py`, run by `build.py` for the shipped and the record cartridge). The invariant: the first code behind the hot unit lies 2,112 bytes past a multiple of 16 KB, and 23 procedures that an ordinary frame runs there begin on the I-cache sets they had when those frames were measured. The alignment in `unit/upload.n64` holds the first part by itself, whatever is in front of it; the second can be broken by a change of the code behind, of the compiler's order or of the library. A build that breaks it is refused with every procedure that moved, its set and the one it was measured on. Seen to refuse: a compile without the alignment.
+
+*The 16 KB could be nothing at all.* The unit's front has an alignment of its own (`CpuRunPin`), and 15,556 bytes of it are empty in both cartridges. The copy batch and this end are 1,896 bytes and are entered and left by jumps; placed there they would move nothing behind the unit, and the padding could go. Not done in this step.
+
+**Two times that had been called shifts, traced.** *The power-on picture, 3.1 ms longer:* the cartridge's boot loader reads the image, 16,384 bytes more since the padding, at 5.3 MB a second. Once, before the first guest frame. *Frames 3019, 3235, 3455, 3895, 4027 and 4115 of the UxROM game, 0.3 to 1.2 ms longer:* each writes patterns and waits until the RDP has drawn the picture before. In the older run the frame in front of five of them had been shown a field late (their period 37 ms, not 21), so the drawing had a start and the wait was 0.8 to 1.1 ms shorter. The late field comes about every 220 frames in both runs, at other frames (3055, 3275, 3495, 3935): the game's 60.1 frames against the display's 59.8. The sixth, 4027, and every one of the 220 frames of that kind were 0.19 ms longer in earnest: the test of the byte behind the store, at each write of a loop that is no form. Passing the end behind those writes gives back 0.07 of it.
